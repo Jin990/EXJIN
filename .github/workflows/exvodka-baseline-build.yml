@@ -67,6 +67,14 @@ jobs:
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
           .\scripts\build-release.ps1 -ReferenceZip $reference -RebuildReferenceCore
+      - name: Test shader-cache distrust and recovery
+        run: |
+          cargo test --locked -p larp-gpu --lib shader_cache::tests::preparation_
+          if ($LASTEXITCODE -ne 0) { throw 'Shader preparation regression tests failed' }
+          cargo test --locked -p larp-gpu --lib shader_cache::tests::distrust_marker_persists
+          if ($LASTEXITCODE -ne 0) { throw 'Shader cache marker persistence test failed' }
+          cargo test --locked -p larp-gpu --lib shader_cache::tests::canary_mismatch_distrusts
+          if ($LASTEXITCODE -ne 0) { throw 'Shader cache canary integrity test failed' }
       - name: Test launcher settings, profiles and updater
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'

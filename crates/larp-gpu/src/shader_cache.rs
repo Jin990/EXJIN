@@ -787,6 +787,8 @@ impl Opened {
 struct Trust {
     marker: PathBuf,
     rejected: AtomicBool,
+    // A profile blocked before this process used it is safe to prepare using source keys only.
+    initially_rejected: bool,
     publication: Mutex<()>,
 }
 impl Trust {
@@ -796,19 +798,25 @@ impl Trust {
             &sources[..16],
             key::hex(&signature)
         ));
-        let trust = Self {
+        let initially_rejected = Self::marker_blocks(&marker);
+        if initially_rejected {
+            tracing::warn!(signature=%key::hex(&signature), "shader cache: previously distrusted translation profile; using source-bound cache keys");
+        }
+        Self {
             marker,
-            rejected: AtomicBool::new(false),
+            rejected: AtomicBool::new(initially_rejected),
+            initially_rejected,
             publication: Mutex::new(()),
-        };
-        trust.check_marker();
-        trust
+        }
     }
     fn trusted(&self) -> bool {
         !self.rejected.load(Ordering::Acquire)
     }
+    fn marker_blocks(marker: &Path) -> bool {
+        !matches!(std::fs::symlink_metadata(marker), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
     fn check_marker(&self) {
-        if !matches!(std::fs::symlink_metadata(&self.marker),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+        if Self::marker_blocks(&self.marker) {
             let _guard = self.publication.lock().unwrap();
             self.rejected.store(true, Ordering::Release);
         }
@@ -1039,14 +1047,31 @@ impl Canaries {
             .clone()
     }
 }
-pub fn finish_canaries() -> Result<usize, String> {
-    let count = CACHE.canaries.finish()?;
-    if let Some(disk) = CACHE.disk.get()
-        && disk.trusts.lock().unwrap().iter().any(|(_, t)| !t.trusted())
-    {
-        return Err("translation manifest distrusted".into());
+impl ShaderCache {
+    fn finish_preparation(&self) -> Result<usize, String> {
+        let canaries = self.canaries.finish();
+        if let Some(disk) = self.disk.get() {
+            let trusts = disk.trusts.lock().unwrap();
+            // An external marker may have appeared since the initial lookup.
+            for (_, trust) in trusts.iter() {
+                trust.check_marker();
+            }
+            if trusts.iter().any(|(_, t)| !t.initially_rejected && !t.trusted()) {
+                // Some work may have used output keys before the rejection. It
+                // must not be certified warm. A fresh process uses only source
+                // keys for the blocked profile and can complete preparation.
+                let detail = canaries.err().map(|e| format!(" ({e})")).unwrap_or_default();
+                return Err(format!(
+                    "translation manifest distrusted{detail}; run Prepare Shaders again to complete source-bound preparation. Existing cache files are kept."
+                ));
+            }
+        }
+        canaries
     }
-    Ok(count)
+}
+
+pub fn finish_canaries() -> Result<usize, String> {
+    CACHE.finish_preparation()
 }
 
 /// The cache file format's name. `VSH5`: adds promoted root/table bindings,
@@ -2153,6 +2178,58 @@ mod tests {
         blocked.reject(b"container", Variant::Base, lookup.basis, None);
         assert!(!blocked.trusted());
         assert!(!blocked.marker.exists());
+    }
+
+    #[test]
+    fn preparation_recovers_with_source_keys_after_persisted_distrust() {
+        let f = Fixture::new("prepare-recovery");
+        let lookup = verified(&f, 99);
+        f.cache.cached(b"container", Variant::Base, || lookup.clone(), |_| Ok(shader())).unwrap();
+        let error = f.cache.finish_preparation().unwrap_err();
+        assert!(error.contains("run Prepare Shaders again"));
+        let marker = &lookup.trust.as_ref().unwrap().marker;
+        assert!(marker.is_file());
+
+        // A new process reopens the same cache. The rejected output key may
+        // never be read, but existing source-key translations remain usable.
+        let reopened = ShaderCache::new();
+        reopened.open(f.root.clone());
+        let disk = reopened.disk.get().unwrap();
+        let trust = disk.trust([5; 16]);
+        assert!(trust.initially_rejected);
+        assert!(!trust.trusted());
+        let mut blocked = lookup.clone();
+        blocked.trust = Some(trust);
+        disk.cache.store(&blocked.key, &encode(&blocked.key, &shader())).unwrap();
+        assert!(reopened.cached_dxil(|| blocked).is_none());
+        assert_eq!(reopened.test_cached(b"container", Fixture::key, |_| panic!("source cache should be reused")), Ok(shader()));
+        assert_eq!(reopened.finish_preparation(), Ok(0));
+        assert!(marker.is_file());
+    }
+
+    #[test]
+    fn preparation_fails_if_trust_is_withdrawn_during_run() {
+        let f = Fixture::new("prepare-external-marker");
+        let lookup = verified(&f, body_digest(&shader()));
+        let trust = lookup.trust.as_ref().unwrap();
+        assert!(!trust.initially_rejected);
+        assert!(trust.trusted());
+        std::fs::File::create_new(&trust.marker).unwrap();
+        assert!(f.cache.finish_preparation().unwrap_err().contains("translation manifest distrusted"));
+        assert!(!trust.trusted());
+    }
+
+    #[test]
+    fn preparation_keeps_unrelated_profiles_under_verification() {
+        let f = Fixture::new("prepare-other-profile");
+        let prior = Trust::new(&f.root, key::SOURCES_DIGEST, [5; 16]);
+        std::fs::File::create_new(&prior.marker).unwrap();
+        let disk = f.cache.disk.get().unwrap();
+        assert!(!disk.trust([5; 16]).trusted());
+        let other = disk.trust([6; 16]);
+        assert!(other.trusted());
+        std::fs::File::create_new(&other.marker).unwrap();
+        assert!(f.cache.finish_preparation().is_err());
     }
 
     #[test]

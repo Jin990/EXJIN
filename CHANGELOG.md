@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4
+
+**Experimental testing release candidate.**
+
+- Fix Prepare Shaders repeatedly failing with `translation manifest distrusted` for a previously blocked shader translation profile. Keep the integrity marker, never reuse the rejected profile's output-key entries, and allow a source-bound preparation pass to complete. A new rejection still fails safely and instructs the user to retry, rather than certifying an incomplete cache.
+- Add targeted regression tests and run them in the Windows release workflow. No renderer, graphics defaults, replacement shaders, profiles, saves or runtime DLLs are changed. The conservative source-key fingerprint includes the edited cache code, so affected source-key translations may require a one-time rebuild; compatible driver blobs can still be reused.
+- Root cause of the first output-digest rejection requires the original warning and adapter-specific reproduction. Keep this build in draft until Full preparation, a warm restart and gameplay have been verified.
+
 ## 0.1.3
 
 **Experimental testing release:** Not fully optimized. Stuttering, crashes, graphical glitches and compatibility issues may occur. Performance and stability improvements are ongoing.
