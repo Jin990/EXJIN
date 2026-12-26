@@ -160,7 +160,7 @@ function getTopbarSubtitle(): string {
     case 'Benchmark':
       return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      return t('ExVodka backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -1018,7 +1018,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const websiteTitle = tx('Open the official VODKA website (vodka.build)')
+  const websiteTitle = tx('Open the ExVodka GitHub repository')
   const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="ExVodka"><rect x="8" y="8" width="240" height="240" rx="40" fill="#141210"/><path fill="#ff7412" d="M42 65H119V86H64V116H110V137H64V170H119V191H42Z M130 65H157L179 105L201 65H228L193 127L230 191H203L179 149L155 191H128L165 127Z"/></svg>`
   closeDropdown(app)
   app.innerHTML = `
@@ -1044,15 +1044,15 @@ function mountShell(): void {
         <div class="rail-links">
           <button type="button" class="rail-link website" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
             <span class="rail-link-icon">${icons.website}</span>
-            <span class="rail-link-text"><strong dir="ltr">vodka.build</strong><small>${tx('Official website')}</small></span>
+            <span class="rail-link-text"><strong dir="ltr">ExVodka GitHub</strong><small>${tx('Official website')}</small></span>
           </button>
           <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" aria-label="${tx('Join Fluxer')}" title="${tx('Join the VODKA server on Fluxer')}">
             <span class="rail-link-icon">${icons.fluxer}</span>
-            <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
+            <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('Upstream community')}</small></span>
           </button>
-          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support VODKA')}" title="${tx('Support VODKA on Ko-fi')}">
+          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support upstream VODKA')}" title="${tx('Support upstream VODKA on Ko-fi')}">
             <span class="rail-link-icon">${icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
+            <span class="rail-link-text"><strong>${tx('Support upstream VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
           </button>
         </div>
       </header>

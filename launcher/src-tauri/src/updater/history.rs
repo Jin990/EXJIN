@@ -32,6 +32,8 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 }
 
 fn fetch<T: DeserializeOwned>(suffix: &str) -> Result<T> {
+    // Private fork: upstream releases are not compatible ExVodka updates.
+    ensure!(false, "Automatic updates are disabled for ExVodka test builds. Use the ExVodka GitHub Releases page.");
     let client = http_client(Duration::from_secs(20))?;
     let request = client.get(format!("{RELEASE_API}{suffix}")).header("Accept", "application/json");
     let name = RELEASE_HOST;
