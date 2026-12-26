@@ -160,7 +160,7 @@ function getTopbarSubtitle(): string {
     case 'Benchmark':
       return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
-      return t('EXJIN backs up your saves before every import or update.')
+      return t('VODKA backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -1016,7 +1016,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const websiteTitle = tx('Open the EXJIN GitHub repository')
+  const websiteTitle = 'EXJIN · GitHub'
   const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#151d28"/><path fill="#8dc5ff" d="M40 62H71L105 113L139 62H170L121 129L167 194H136L105 145L72 194H40L89 129Z M184 62H216V154L185 194H163L184 164Z"/></svg>`
   closeDropdown(app)
   app.innerHTML = `

@@ -84,9 +84,15 @@ export function listSeparator(): string {
   return language === 'ar' ? '، ' : /^(zh|ja)/.test(language) ? '、' : ', '
 }
 
+export function hasTranslation(source: string): boolean {
+  return Object.hasOwn(messages, source) || Object.hasOwn(messages, source.replace(/\bexvodka\.exe\b/g, 'exjin.exe'))
+}
+
 export function t(source: string, ...args: (string | number)[]): string {
-  const original = Object.hasOwn(messages, source) ? messages[source] : source
-  const text = original.replace(/\bVODKA\b(?![-_])/g, 'EXJIN').replace(/\bExVodka\b(?![.\/\\-])/g, 'EXJIN')
+  const legacyExeKey = source.replace(/\bexvodka\.exe\b/g, 'exjin.exe')
+  const original = Object.hasOwn(messages, source) ? messages[source]
+    : Object.hasOwn(messages, legacyExeKey) ? messages[legacyExeKey] : source
+  const text = original.replace(/\bVODKA\b(?!_)/g, 'EXJIN').replace(/\bExVodka\b(?![.\/\\-])/g, 'EXJIN')
   if (!args.length) return text
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).

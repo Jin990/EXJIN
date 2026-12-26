@@ -43,6 +43,8 @@ EXJIN checks its own GitHub releases in the launcher. Public stable releases nee
 
 ### Upgrading from EX Vodka 0.1.4 or earlier
 
+**One-time manual transition:** the v0.1.4 updater requires `exvodka-win64.zip` and the old executable names and cannot install an EXJIN-named archive. Do not rename the new archive or executables to bypass that check. After the validated v0.1.5 release is published, download `exjin-win64.zip` and `SHA256SUMS.txt` from this repository and verify the ZIP checksum first. Future EXJIN releases use the EXJIN updater.
+
 Close the old launcher and runtime before extracting the verified EXJIN release in the same isolated install directory. The new pair is `exjin.exe` and `exjin-launcher.exe`; open the latter. Existing portable configs, profiles, settings, data and cache paths remain in place, and the launcher checks the build stamp before selecting the renamed sibling runtime. After testing the new pair, remove the obsolete `exvodka.exe` and `exvodka-launcher.exe` yourself if desired. Do not rename or remove data/cache folders. No EXE backup is required. Version 0.1.4 and earlier remain in GitHub Releases and must be restored manually because their executable names differ. If reverting, select the matching old runtime in the old launcher.
 
 Fresh installations use `%LOCALAPPDATA%\\EXJIN`; upgrades of the legacy installer retain its existing folder. Internal legacy configuration filenames and app identifiers are intentionally retained to preserve settings and rollback compatibility.

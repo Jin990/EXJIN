@@ -1,4 +1,4 @@
-import { getLanguage, t } from './i18n'
+import { getLanguage, hasTranslation, t } from './i18n'
 
 // The native launcher sends these formatted status strings over IPC. Localize
 // known messages for display only; the diagnostic log still receives the original.
@@ -25,7 +25,7 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Downloading VODKA v([^\s]+)…$/, 'Downloading VODKA v{0}…'],
   [/^Installing VODKA v([^\s]+)…$/, 'Installing VODKA v{0}…'],
   // As `updater.rs` sends it: an ASCII hyphen and three dots.
-  [/^Installed v([^\s]+) - restarting VODKA\.\.\.$/, 'Updated to v{0} — restarting VODKA…'],
+  [/^Installed v([^\s]+) - restarting (?:VODKA|EXJIN)\.\.\.$/, 'Updated to v{0} — restarting VODKA…'],
   [/^Verifying (.+)$/, 'Verifying {0}'],
   [/^System managed, but only ([\d.]+) GB free on (.+?) — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455\.$/, "System managed, but only {0} GB free on {1} — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455."],
   [/^Custom and small \(up to (\d+) GB; commit limit ~(\d+) GB\)\. The game and shader compiler can crash with os error 1455 \/ 0xC0000409 when commit runs out\.$/, "Custom and small (up to {0} GB; commit limit ~{1} GB). The game and shader compiler can crash with os error 1455 / 0xC0000409 when commit runs out."],
@@ -117,9 +117,12 @@ export function backendText(source: string): string {
     const detail = failure ? t('VIrage failed ({0})', failure[1]) : t(missingReport[1])
     return t('{0}. Open the run folder to inspect runner-errors.log.', detail)
   }
-  let text = t(source)
+  if (hasTranslation(source)) return t(source)
+  let text = source
+  let matched = false
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {
+      matched = true
       const values = args.slice(0, -2).map(String)
       if (template.startsWith('Recommended for ') || template.startsWith('Matches the recommendation ')) {
         values[1] = t(values[1])
@@ -129,5 +132,5 @@ export function backendText(source: string): string {
       return t(template, ...values)
     })
   }
-  return text
+  return matched ? text : t(source)
 }
