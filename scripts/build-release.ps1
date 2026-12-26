@@ -1,32 +1,32 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (exvodka.exe and exvodka-launcher.exe).
+Builds and packages the portable Windows x64 release (exjin.exe and exjin-launcher.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-exvodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
+exjin.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
 .PARAMETER ReferenceZip
 Use the original, SHA-256-pinned VODKA v0.9.2 Windows ZIP for the unmodified
-runtime and all 184 replacements. Only the ExVodka launcher is compiled.
+runtime and all 184 replacements. Only the EXJIN launcher is compiled.
 The shared build ID identifies this upstream core; the new launcher also
 carries the distinct checkout commit and launcher version for provenance.
 .PARAMETER RebuildReferenceCore
-Rebuild the ExVodka runtime from source while packaging the verified reference shader pack.
+Rebuild the EXJIN runtime from source while packaging the verified reference shader pack.
 Requires -ReferenceZip. This is a new executable; it is not byte-identical to upstream.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
 .PARAMETER PgoProfdata
-Merged LLVM profile for exvodka.exe only. The runtime toolchain needs llvm-tools to verify it.
+Merged LLVM profile for exjin.exe only. The runtime toolchain needs llvm-tools to verify it.
 If present, <profile>.meta.json must match rustc and the larp package version.
-The linked exvodka.pdb must share core crate symbols with the profile.
+The linked exjin.pdb must share core crate symbols with the profile.
 .PARAMETER AllowSlowToolchain
 Allow rustc 1.98.x for PGO despite the LLVM 22 stall. All compatibility checks still apply.
 .PARAMETER Toolchain
-Optional rustup toolchain for exvodka.exe only (for example, stable).
+Optional rustup toolchain for exjin.exe only (for example, stable).
 .PARAMETER SkipBuild
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
@@ -35,7 +35,7 @@ For packaging tests with dummy executables only. Requires -SkipBuild.
 .PARAMETER SkipInstaller
 Builds only portable packages and removes any previous installer from dist.
 .PARAMETER WithLinux
-Also package exvodka-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
+Also package exjin-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
 Omitting this switch removes any previous Linux archive from dist.
 .PARAMETER LinuxLauncher
 Path to the native x86-64 Tauri launcher from a trusted Linux build of this commit.
@@ -204,7 +204,7 @@ function Assert-PgoSymbolMatch([string]$ProfilePath, [string]$PdbPath) {
             throw "PGO symbol mismatch for $crate between '$ProfilePath' and '$PdbPath'. Retrain with the same toolchain and package version."
         }
     }
-    Write-Host 'Verified PGO symbol overlap for larp_hle and larp_loader in exvodka.pdb.'
+    Write-Host 'Verified PGO symbol overlap for larp_hle and larp_loader in exjin.pdb.'
 }
 
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
@@ -389,7 +389,7 @@ if ($WithLinux) {
     }
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\release\exvodka.exe"
+$exe = Join-Path $TargetDir "$targetTriple\release\exjin.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
 $referenceCoreHash = '286fd48de30c2ee1638cfd88cf37002e3e44a0b69317090cfb2f46845283426d'
@@ -415,9 +415,9 @@ if ($ReferenceZip) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $exe) -Force | Out-Null
     if (-not $RebuildReferenceCore) {
         Copy-Item -LiteralPath $referenceCore -Destination $exe -Force
-        Write-Host 'Using byte-identical upstream runtime; ExVodka launcher will be rebuilt.'
+        Write-Host 'Using byte-identical upstream runtime; EXJIN launcher will be rebuilt.'
     } else {
-        Write-Host 'Building ExVodka runtime from source; using the 184 verified upstream shaders.'
+        Write-Host 'Building EXJIN runtime from source; using the 184 verified upstream shaders.'
     }
 }
 
@@ -474,7 +474,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
     if (-not $ReferenceZip -or $RebuildReferenceCore) {
-    # exvodka.exe: fat LTO and one codegen unit, as the published builds are.
+    # exjin.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
     $flags = @('-C', 'target-cpu=x86-64-v3')
     if ($PgoProfdata) { $flags += @('-C', "profile-use=$PgoProfdata") }
@@ -504,7 +504,7 @@ if ($SkipBuild) {
         if ((Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash -ne $inputs.pgoProfdataSha256) {
             throw 'PGO profile changed during the runtime build.'
         }
-        Assert-PgoSymbolMatch -ProfilePath $profilePath -PdbPath (Join-Path $TargetDir "$targetTriple\release\exvodka.pdb")
+        Assert-PgoSymbolMatch -ProfilePath $profilePath -PdbPath (Join-Path $TargetDir "$targetTriple\release\exjin.pdb")
     }
     if ($Toolchain -or $PgoProfdata) {
         Write-Host "Runtime build inputs: $($inputs | ConvertTo-Json -Compress)"
@@ -522,7 +522,7 @@ if ($SkipBuild) {
     } { cargo build --release --locked }
 }
 
-Assert-BuildId 'exvodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+Assert-BuildId 'exjin.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
 if (-not $SkipManifestCheck) {
     $cleanEnv = @{}
     foreach ($variable in Get-ChildItem Env: | Where-Object Name -Like 'LARP_*') {
@@ -533,11 +533,11 @@ if (-not $SkipManifestCheck) {
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe shader-key
         if ($LASTEXITCODE -ne 0) {
-            throw "exvodka.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild exvodka.exe before packaging."
+            throw "exjin.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild exjin.exe before packaging."
         }
     }
 }
-Assert-BuildId 'exvodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'exjin-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 if ($ReferenceZip) {
     $launcherText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($launcherExe))
     if (-not $launcherText.Contains("VODKA-SOURCE:${commit}:${version};")) {
@@ -648,17 +648,17 @@ if ($actualShaderPack -cne $pinnedShaderPack) {
     throw "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Update SHADER_PACK_SHA256 before packaging."
 }
 
-$package = 'exvodka-win64'
+$package = 'exjin-win64'
 $zipName = "$package.zip"
-$setupName = 'ExVodka-Setup.exe'
-$linuxName = 'exvodka-linux-x86_64.tar.gz'
+$setupName = 'EXJIN-Setup.exe'
+$linuxName = 'exjin-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('exvodka.exe', 'exvodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('exjin.exe', 'exjin-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
@@ -720,8 +720,8 @@ try {
     foreach ($folder in $subfolders.Keys) {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'exvodka.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'exvodka-launcher.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'exjin.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'exjin-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -743,7 +743,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @('exvodka.exe', 'exvodka-launcher.exe') + @($copies.Keys) +
+    $entryNames = @('exjin.exe', 'exjin-launcher.exe') + @($copies.Keys) +
         @($shaderFiles.Keys | ForEach-Object { "shader-replace/$_" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -762,12 +762,12 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @('exvodka.exe', 'exvodka-launcher.exe')) {
+        foreach ($name in @('exjin.exe', 'exjin-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
             Assert-BuildId "zipped $name" $memory.ToArray() $buildId
-            if ($ReferenceZip -and -not $RebuildReferenceCore -and $name -eq 'exvodka.exe') {
+            if ($ReferenceZip -and -not $RebuildReferenceCore -and $name -eq 'exjin.exe') {
                 $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
                 try { $coreHash = ([BitConverter]::ToString($hashAlgorithm.ComputeHash($memory.ToArray())) -replace '-', '').ToLowerInvariant() }
                 finally { $hashAlgorithm.Dispose() }
@@ -784,7 +784,7 @@ try {
 
     $setup = $null
     if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'vodka-setup.nsi'
+        $nsi = Join-Path $PSScriptRoot 'exjin-setup.nsi'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
         # Derive the uninstaller from the ZIP allowlist. User scripts and

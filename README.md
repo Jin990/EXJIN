@@ -1,10 +1,10 @@
 # EXJIN
 
-[Latest release](https://github.com/Jin990/ExVodka/releases/latest) · [Report an issue](https://github.com/Jin990/ExVodka/issues)
+[Latest release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
 
 EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
 
-**License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/ExVodka/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
+**License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
 ## Development status — experimental testing launcher
 
@@ -14,6 +14,7 @@ The current goal is to retain the original VODKA rendering behavior and settings
 
 ## Features
 
+- Premium graphite and ice-blue launcher, unified F9 performance and F10 settings overlays, and a new XJ icon.
 - Independent launcher, configuration and release channel.
 - Graphics profiles, shader preparation, performance diagnostics and controller configuration inherited from upstream.
 - Support for compatible DLSS, XeSS and FSR options, subject to hardware and runtime availability.
@@ -21,7 +22,7 @@ The current goal is to retain the original VODKA rendering behavior and settings
 
 ## Feedback and known limitations
 
-Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/ExVodka/issues). Include your EX Vodka version, GPU, driver, RAM, settings, reproduction steps and sanitized diagnostics. Do not upload game files, private information or saves. Community testing and constructive feedback are welcome.
+Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues). Include your EXJIN version, GPU, driver, RAM, settings, reproduction steps and sanitized diagnostics. Do not upload game files, private information or saves. Community testing and constructive feedback are welcome.
 
 ## Requirements
 
@@ -33,18 +34,24 @@ Please report reproducible issues through [GitHub Issues](https://github.com/Jin
 
 ## Download and install
 
-1. Open [ExVodka Releases](https://github.com/Jin990/ExVodka/releases). Private drafts require authorized GitHub access. Public releases are listed under Latest. Download only the package for the intended version.
-2. When a tested release is available, download ExVodka-Setup.exe and SHA256SUMS.txt from that release. Check the SHA-256 using `Get-FileHash .\ExVodka-Setup.exe -Algorithm SHA256`.
-3. Install to the dedicated `%LOCALAPPDATA%\ExVodka` directory. Launch **EXJIN**, select your game folder, and configure settings for your own hardware.
-4. Keep ExVodka's data, cache, settings and bindings separate. Copy saves rather than sharing writable save directories. Do not install into the original VODKA or game folder.
+1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Private drafts require authorized GitHub access. Public releases are listed under Latest. Download only the package for the intended version.
+2. When a tested release is available, download EXJIN-Setup.exe and SHA256SUMS.txt from that release. Check the SHA-256 using `Get-FileHash .\EXJIN-Setup.exe -Algorithm SHA256`.
+3. Install to the dedicated `%LOCALAPPDATA%\EXJIN` directory. Launch **EXJIN**, select your game folder, and configure settings for your own hardware.
+4. Keep EXJIN's data, cache, settings and bindings separate. Copy saves rather than sharing writable save directories. Do not install into the original VODKA or game folder.
 
-ExVodka checks its own GitHub releases in the launcher. Public stable releases need no GitHub account or CLI. Private test drafts use an authenticated GitHub CLI. Updates verify SHA-256 and paired executable versions; they preserve the data, cache, settings and runtime folders. Never update an original Vodka installation with ExVodka packages.
+EXJIN checks its own GitHub releases in the launcher. Public stable releases need no GitHub account or CLI. Private test drafts use an authenticated GitHub CLI. Updates verify SHA-256 and paired executable versions; they preserve the data, cache, settings and runtime folders. Never update an original Vodka installation with EXJIN packages.
+
+### Upgrading from EX Vodka 0.1.4 or earlier
+
+Close the old launcher and runtime before extracting the verified EXJIN release in the same isolated install directory. The new pair is `exjin.exe` and `exjin-launcher.exe`; open the latter. Existing portable configs, profiles, settings, data and cache paths remain in place, and the launcher checks the build stamp before selecting the renamed sibling runtime. After testing the new pair, remove the obsolete `exvodka.exe` and `exvodka-launcher.exe` yourself if desired. Do not rename or remove data/cache folders. No EXE backup is required. Version 0.1.4 and earlier remain in GitHub Releases and must be restored manually because their executable names differ. If reverting, select the matching old runtime in the old launcher.
+
+Fresh installations use `%LOCALAPPDATA%\\EXJIN`; upgrades of the legacy installer retain its existing folder. Internal legacy configuration filenames and app identifiers are intentionally retained to preserve settings and rollback compatibility.
 
 ## Credits and disclaimer
 
-EX Vodka is an independent community fork. Full credit goes to skuza and the original VODKA contributors for the upstream engine and launcher. Existing copyright, attribution and third-party license notices remain applicable. Third-party components are subject to their respective licenses.
+EXJIN is an independent community fork. Full credit goes to skuza and the original VODKA contributors for the upstream engine and launcher. Existing copyright, attribution and third-party license notices remain applicable. Third-party components are subject to their respective licenses.
 
-EX Vodka is not affiliated with or endorsed by Rockstar Games, Take-Two, NVIDIA, AMD, Intel, Microsoft or the original VODKA project. The software is provided without warranty under its applicable licenses.
+EXJIN is not affiliated with or endorsed by Rockstar Games, Take-Two, NVIDIA, AMD, Intel, Microsoft or the original VODKA project. The software is provided without warranty under its applicable licenses.
 
 ## Build from source
 
@@ -53,7 +60,7 @@ Use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, No
 
 ### Windows builds and release qualification
 
-ExVodka is a GPL-3.0 fork with independent launcher branding and settings. Version 0.1.2 was a byte-identical upstream core reference; version 0.1.3 rebuilds the runtime from this source with independent branding, and packages the 184 original replacement shaders from the upstream ZIP with SHA-256 `8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c`. Original upstream attribution is retained. Both ExVodka executables are compiled from this checkout for 0.1.3. The runtime is not byte-identical to the old executable; driver cache warm-up and gameplay must be tested. The imported upstream source is retained in the repository history. A match of core and shader-pack hashes is not a gameplay qualification. Do not distribute the private test build until corresponding-source provenance and runtime tests are complete.
+EXJIN is a GPL-3.0 fork with independent launcher branding and settings. Version 0.1.2 was a byte-identical upstream core reference; version 0.1.3 rebuilds the runtime from this source with independent branding, and packages the 184 original replacement shaders from the upstream ZIP with SHA-256 `8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c`. Original upstream attribution is retained. Since 0.1.3 both executables are compiled from source; v0.1.5 changes their filenames and the visual identity, not rendering settings. The runtime is not byte-identical to the old executable; driver cache warm-up and gameplay must be tested. The imported upstream source is retained in the repository history. A match of core and shader-pack hashes is not a gameplay qualification. Do not distribute the private test build until corresponding-source provenance and runtime tests are complete.
 
 To reproduce with the verified archive locally: ` .\\scripts\\build-release.ps1 -ReferenceZip <path-to-verified-zip> -RebuildReferenceCore `.
 

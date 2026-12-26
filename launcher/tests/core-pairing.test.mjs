@@ -11,8 +11,8 @@ const names = ['sameCoreMismatch', 'pairKey', 'updateCoreMismatch', 'keepSelecte
 const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
 assert.equal(functions.length, names.length)
 const script = new Script(launcherScript(functions.map(node => node.getText().replace(/^export /, '')).join('\n')))
-const old = 'F:/old & custom/exvodka.exe'
-const bundled = 'F:/current/exvodka.exe'
+const old = 'F:/old & custom/exjin.exe'
+const bundled = 'F:/current/exjin.exe'
 const mismatch = { selected: old, selectedBuild: 'old', launcherBuild: 'current', bundled }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -58,7 +58,7 @@ test('startup publishes both paths before automatic installs, switch commits onl
   assert.equal(s.host.hidden, false)
   assert.match(s.host.innerHTML, /old &amp; custom/)
   assert.ok(s.host.innerHTML.includes(bundled))
-  assert.match(s.host.innerHTML, /Use bundled exvodka.exe/)
+  assert.match(s.host.innerHTML, /Use bundled exjin.exe/)
   assert.match(s.host.innerHTML, /Keep selected core/)
   for (const trigger of ['startup', 'change', 'play']) assert.equal(s.automaticRuntimeIds(trigger, s, s.packages).length, 0)
   const first = Promise.withResolvers()
@@ -104,7 +104,7 @@ test('a changed bundle offers the picker, and a failed save leaves the warning a
   assert.ok(!s.saved)
   assert.match(s.host.innerHTML, /Locate core/)
   assert.doesNotMatch(s.host.innerHTML, /Use bundled/)
-  s.choice = 'F:/manual/exvodka.exe'
+  s.choice = 'F:/manual/exjin.exe'
   s.failSave = true
   await s.resolveCoreMismatch('pick')
   assert.ok(s.calls.includes('picker'))
@@ -118,8 +118,8 @@ test('all launcher catalogs cover the native navigation and pairing messages', a
   const files = readdirSync(dir).filter(f => f.endsWith('.ts'))
   assert.equal(files.length, 14)
   const native = readFileSync(new URL('../src-tauri/src/process/runner.rs', import.meta.url), 'utf8')
-  const match = native.match(/"(The selected exvodka\.exe is from an older release[^"]+)"/)
-  assert.ok(match, 'Native ExVodka older-core hint is missing')
+  const match = native.match(/"(The selected exjin\.exe is from an older release[^"]+)"/)
+  assert.ok(match, 'Native EXJIN older-core hint is missing')
   const hint = match[1]
   for (const file of files) {
     const { default: catalog } = await import(new URL(file, dir))

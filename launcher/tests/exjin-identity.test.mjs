@@ -19,3 +19,12 @@ test('benchmark is absent from normal navigation and legacy link falls back', ()
   assert.match(shell, /case 'Benchmark': return 'System'/)
   assert.doesNotMatch(shell, /\['Health', 'Runtimes', 'Benchmark', 'Logs'\]/)
 })
+
+test('new build, packaging and launcher agree on executable names', () => {
+  assert.match(file('apps/larp/Cargo.toml'), /name = "exjin"/)
+  assert.match(file('scripts/build-release.ps1'), /'exjin-launcher\.exe'/)
+  assert.match(file('scripts/build-release.ps1'), /'EXJIN-Setup\.exe'/)
+  assert.match(file('launcher/src-tauri/src/updater.rs'), /ASSET_NAME: &str = "exjin-win64\.zip"/)
+  assert.match(file('launcher/src-tauri/src/config.rs'), /eq_ignore_ascii_case\("exvodka\.exe"\)/)
+  assert.match(file('launcher/src-tauri/src/config.rs'), /parent\.join\("exjin\.exe"\)/)
+})

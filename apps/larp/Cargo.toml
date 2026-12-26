@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "exvodka"
+name = "exjin"
 path = "src/main.rs"
 
 [dependencies]

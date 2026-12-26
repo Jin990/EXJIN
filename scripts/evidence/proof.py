@@ -171,7 +171,7 @@ def tree(root):
 
 def file_role(name):
     return "sidecar" if name.startswith("shader-replace/") else (
-        "executable" if name in ("exvodka.exe", "exvodka-launcher.exe") else "file")
+        "executable" if name in ("exjin.exe", "exjin-launcher.exe") else "file")
 
 
 def file_list(root):
@@ -202,7 +202,7 @@ def inventory(files):
     require(names == sorted(names, key=str.encode) and len(folded) == len(names), "duplicate or unsorted file")
     for name in folded:
         require(not any(p.as_posix() in folded for p in Path(name).parents), "file shadows directory")
-    require({"exvodka.exe", "exvodka-launcher.exe"} <= set(names) and
+    require({"exjin.exe", "exjin-launcher.exe"} <= set(names) and
             any(n.startswith("shader-replace/") for n in names), "incomplete package")
     full, sides = hashlib.sha256(), hashlib.sha256()
     for f in files:

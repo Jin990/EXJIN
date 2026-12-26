@@ -55,10 +55,10 @@ export function drawCoreMismatch(): void {
       <div>${tx('VODKA core')} (${esc(pair.selectedBuild)}) · <bdi>${esc(pair.selected)}</bdi></div>
       <div>${tx('Launcher')} (${esc(pair.launcherBuild)}) · ${pair.bundled
         ? `<bdi>${esc(pair.bundled)}</bdi>`
-        : tx('No matching bundled exvodka.exe found.')}</div>
+        : tx('No matching bundled exjin.exe found.')}</div>
     </div>
     <div class="notice-actions">
-      <button class="btn sm primary" data-core="${pair.bundled ? 'switch' : 'pick'}"${disabled}>${pair.bundled ? tx('Use bundled exvodka.exe') : tx('Locate core')}</button>
+      <button class="btn sm primary" data-core="${pair.bundled ? 'switch' : 'pick'}"${disabled}>${pair.bundled ? tx('Use bundled exjin.exe') : tx('Locate core')}</button>
       <button class="btn sm" data-core="keep"${disabled}>${tx('Keep selected core')}</button>
     </div>`
 }

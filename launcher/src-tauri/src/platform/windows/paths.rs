@@ -38,7 +38,7 @@ pub fn initial(base: &Path) -> Config {
         })
         .unwrap_or_default();
     let larp_exe = beside
-        .map(|dir| dir.join("exvodka.exe"))
+        .map(|dir| dir.join("exjin.exe"))
         .filter(|file| file.is_file())
         .unwrap_or_default();
     let data_dir = base.join("data");

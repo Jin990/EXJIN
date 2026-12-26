@@ -36,7 +36,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
-    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside exvodka.exe.
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside exjin.exe.
     pub mods_dir: PathBuf,
 }
 
@@ -898,14 +898,15 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
         if let Some(name) = candidate.file_name() {
             ensure!(
                 !name.eq_ignore_ascii_case("vodka.exe") && !name.eq_ignore_ascii_case("vodka-launcher.exe"),
-                "Select the separate ExVodka runtime, not the original VODKA installation."
+                "Select the separate EXJIN runtime, not the original VODKA installation."
             );
             ensure!(
                 !name.eq_ignore_ascii_case(GAME_EXE),
                 "Check the VODKA core in Settings → Launcher → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("exvodka-launcher.exe")
+                !name.eq_ignore_ascii_case("exjin-launcher.exe")
+                    && !name.eq_ignore_ascii_case("exvodka-launcher.exe")
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );
@@ -988,11 +989,11 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe") || n.eq_ignore_ascii_case("exvodka.exe"));
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("exvodka.exe");
+        let sibling = parent.join("exjin.exe");
         if replacement(&sibling) {
             paths.larp_exe = sibling;
             return true;
@@ -1001,7 +1002,7 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("exvodka.exe");
+        let beside_vodka = dir.join("exjin.exe");
         if replacement(&beside_vodka) {
             paths.larp_exe = beside_vodka;
             return true;
@@ -1096,12 +1097,12 @@ mod tests {
     fn runner_check_uses_both_selected_and_resolved_names() {
         let alias = Path::new("custom-runner.exe");
         let game = Path::new(GAME_EXE);
-        let launcher = Path::new("exvodka-launcher.exe");
+        let launcher = Path::new("exjin-launcher.exe");
         assert!(check_runner_names(alias, Some(game)).is_err());
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
-        assert!(check_runner_names(alias, Some(Path::new("exvodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new("exjin.exe"))).is_ok());
     }
 
     #[test]
@@ -1291,10 +1292,11 @@ mod tests {
     #[test]
     fn release_migration_never_persists_an_unverified_replacement() {
         let dir = tempfile::tempdir().unwrap();
-        let bundled = dir.path().join("exvodka.exe");
+        let bundled = dir.path().join("exjin.exe");
         let current = "926b76cb0a93-20261215054955";
-        for name in ["missing.exe", "larp.exe"] {
+        for name in ["missing.exe", "larp.exe", "exvodka.exe"] {
             let original = dir.path().join(name);
+            if name == "exvodka.exe" { fs::write(&original, b"old executable").unwrap(); }
             let mut paths = Paths { larp_exe: original.clone(), ..Paths::default() };
             for bytes in ["unstamped", "MZ\0VODKA-BUILD-ID:88d765f72692-20261211220843;"] {
                 fs::write(&bundled, bytes).unwrap();
@@ -1388,7 +1390,7 @@ mod tests {
     fn migrates_legacy_larp_exe_to_vodka_exe() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("exvodka.exe");
+        let vodka = dir.path().join("exjin.exe");
         fs::write(&legacy, b"old").unwrap();
         fs::write(&vodka, format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"))).unwrap();
         let mut paths = Paths {

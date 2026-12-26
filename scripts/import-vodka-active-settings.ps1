@@ -1,6 +1,6 @@
-# Import the working Vodka active settings into ExVodka without sharing data/cache.
+# Import the working Vodka active settings into EXJIN without sharing data/cache.
 # Requires Windows PowerShell 5.1 or newer. Close both launchers and the game first.
-# Default: inspect only. -Apply replaces ExVodka's active settings (no backup).
+# Default: inspect only. -Apply replaces EXJIN's active settings (no backup).
 [CmdletBinding()]
 param([switch]$Apply)
 
@@ -19,7 +19,7 @@ if (-not $src.launch -or -not $dst.launch -or -not $src.paths.dataDir -or -not $
 }
 $expectedData = [IO.Path]::GetFullPath((Join-Path $dstBase 'data')).TrimEnd('\')
 $actualData = [IO.Path]::GetFullPath($dst.paths.dataDir).TrimEnd('\')
-if ($actualData -ne $expectedData) { throw 'ExVodka data folder is not the isolated default. Aborting.' }
+if ($actualData -ne $expectedData) { throw 'EXJIN data folder is not the isolated default. Aborting.' }
 $srcIni = Join-Path $src.paths.dataDir '7952987A\settings.ini'
 $dstIni = Join-Path $actualData '7952987A\settings.ini'
 if (-not (Test-Path -LiteralPath $srcIni -PathType Leaf)) { throw "Missing active Vodka settings: $srcIni" }
@@ -34,10 +34,10 @@ foreach ($p in @($dstBase, $dstConfig, $actualData, (Split-Path $dstIni -Parent)
         }
     }
 }
-if ([IO.Path]::GetFileName($dst.paths.larpExe) -ne 'exvodka.exe') {
-    throw 'Target does not select the ExVodka runtime.'
+if ([IO.Path]::GetFileName($dst.paths.larpExe) -ne 'exjin.exe') {
+    throw 'Target does not select the EXJIN runtime.'
 }
-$running = @(Get-Process -Name 'vodka','vodka-launcher','exvodka','exvodka-launcher','larp' -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name 'vodka','vodka-launcher','exjin','exjin-launcher','exvodka','exvodka-launcher','larp' -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
     throw 'Close both launchers and the game before importing.'
 }
@@ -50,7 +50,7 @@ Write-Host "Target active profile: $($dst.activeProfile)"
 Write-Host "Explicit source INI entries: $sourceCount"
 Write-Host "Source INI SHA256: $srcIniHash"
 if (-not $Apply) {
-    Write-Host 'Inspection only. Run again with -Apply to replace the active ExVodka settings.'
+    Write-Host 'Inspection only. Run again with -Apply to replace the active EXJIN settings.'
     return
 }
 
@@ -64,7 +64,7 @@ foreach ($key in @('mfgUnlocker','ultimateEdition','viceCityPack')) {
     }
 }
 $dst.launch = $src.launch
-if (-not $dst.activeProfile) { throw 'ExVodka has no active profile.' }
+if (-not $dst.activeProfile) { throw 'EXJIN has no active profile.' }
 if ($dst.profiles -and $dst.profiles.PSObject.Properties[$dst.activeProfile]) {
     $dst.profiles.PSObject.Properties.Remove($dst.activeProfile)
 }
@@ -96,6 +96,6 @@ if ((Get-FileHash -LiteralPath $srcConfig -Algorithm SHA256).Hash -ne $srcConfig
 }
 Write-Host "SUCCESS: $sourceCount active INI entries copied; exact SHA256 match." -ForegroundColor Green
 Write-Host 'Launch settings verified; installation-local edition selections and DLL path preserved.'
-Write-Host 'ExVodka paths unchanged; original Vodka files unchanged.'
+Write-Host 'EXJIN paths unchanged; original Vodka files unchanged.'
 Write-Host 'No backups created; no cache or game files touched.'
 Write-Host "Active profile: $($check.activeProfile)"
