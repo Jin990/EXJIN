@@ -2,6 +2,8 @@
 
 ## 0.1.3
 
+**Experimental testing release:** Not fully optimized. Stuttering, crashes, graphical glitches and compatibility issues may occur. Performance and stability improvements are ongoing.
+
 - ExVodka release branding in the rebuilt runtime, including its own EX overlay mark, displayed version and diagnostics heading.
 - Preserve the upstream v0.9.2 rendering/settings implementation and all 184 verified replacement shader files. No automatic profile edits, cache deletion or runtime-folder changes.
 - Check and download stable public GitHub releases directly; retain authenticated GitHub CLI support for private test releases. Validate downloaded SHA-256, build pairing and launcher version before installation.
