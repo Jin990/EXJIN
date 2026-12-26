@@ -6,7 +6,6 @@ on:
     paths: ['.github/workflows/exjin-build.yml', 'launcher/src-tauri/tauri.conf.json']
   pull_request:
     branches: [main]
-    paths: ['launcher/**', 'crates/larp-overlay/**', 'apps/larp/**', 'scripts/**', '.github/workflows/exjin-build.yml']
   workflow_dispatch:
     inputs:
       draft_release:
@@ -21,10 +20,36 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: exjin-release-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded candidates, but allow a main-branch draft/publish to finish.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  policy:
+    name: Agent context and offline PR checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Require tests in each offline suite
+        shell: bash
+        run: |
+          set -eo pipefail
+          for suite in scripts/tests/pr-*.test.mjs evals/*.test.mjs scripts/tests/issue-logs.test.mjs scripts/tests/anti-malware.test.mjs; do
+            node --test --test-reporter=tap "$suite" | tee "$RUNNER_TEMP/suite.tap"
+            grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/suite.tap"
+          done
+
   windows-exjin:
+    needs: policy
     runs-on: windows-2025
-    timeout-minutes: 150
+    timeout-minutes: 180
     outputs:
       version: ${{ steps.identity.outputs.version }}
     defaults:
@@ -70,34 +95,81 @@ jobs:
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
           .\scripts\build-release.ps1 -ReferenceZip $reference -RebuildReferenceCore
-      - name: Test shader-cache distrust and recovery
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install offline fixture dependencies
         run: |
-          cargo test --locked -p larp-gpu --lib shader_cache::tests::preparation_
-          if ($LASTEXITCODE -ne 0) { throw 'Shader preparation regression tests failed' }
-          cargo test --locked -p larp-gpu --lib shader_cache::tests::distrust_marker_persists
-          if ($LASTEXITCODE -ne 0) { throw 'Shader cache marker persistence test failed' }
-          cargo test --locked -p larp-gpu --lib shader_cache::tests::canary_mismatch_distrusts
-          if ($LASTEXITCODE -ne 0) { throw 'Shader cache canary integrity test failed' }
-      - name: Test launcher settings, profiles and updater
+          python -m pip install --require-hashes -r scripts/evidence/requirements.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install ffmpeg --version=7.1.1 -y --no-progress
+      - name: Exercise evidence and media fixtures
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        shell: bash
+        run: |
+          set -eo pipefail
+          check_suite() {
+            python -I -B "$@" 2>&1 | tee "$RUNNER_TEMP/suite.log"
+            grep -Eq '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/suite.log"
+            grep -Eq '^OK$' "$RUNNER_TEMP/suite.log"
+          }
+          check_suite scripts/tests/evidence/test_contract.py
+          check_suite scripts/virage/test-virage.py
+          check_suite -m unittest discover -s scripts/tests -p test_visual_compare.py
+          check_suite -m unittest discover -s scripts/tests -p test_replay_stats.py
+      - name: Verify release fixtures
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        run: .\scripts\tests\release-check.ps1
+      - name: Verify mock playtest and rollback
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        run: .\scripts\tests\stage-playtest.ps1
+      - name: Select the Windows SDK compiler and DXIL validator
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $compiler = Get-ChildItem -LiteralPath $kits -Directory | Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'x64\dxc.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $compiler) { throw 'Release DXC unavailable' }
+          "DXC=$($compiler.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $validator = Join-Path $compiler.DirectoryName dxil.dll
+          if (-not (Test-Path -LiteralPath $validator)) { throw 'DXIL validator unavailable' }
+          "LARP_DXIL=$validator" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run complete runtime and shader-cache regression suites
+        run: .\scripts\check.ps1 -Scope Runtime
+      - name: Test all launcher settings, profiles and updater behavior
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
-          foreach ($suite in @('settings::tests', 'profiles::tests', 'updater::github::tests')) {
-            cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- $suite
-            if ($LASTEXITCODE -ne 0) { throw "Launcher test suite failed: $suite" }
-          }
+          cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher native tests failed' }
           $env:VODKA_TEST_RELEASE_ZIP = Join-Path $PWD 'dist\exjin-win64.zip'
           $env:VODKA_TEST_RELEASE_TAG = 'v${{ steps.identity.outputs.version }}'
           cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- verify_downloaded_history_fixture --ignored
           if ($LASTEXITCODE -ne 0) { throw 'Real package install/rollback validation failed' }
-      - name: Test launcher UI pairing and update actions
+      - name: Run complete launcher UI test suite
         working-directory: launcher
         run: |
-          pnpm exec node --test tests/core-pairing.test.mjs tests/rollback.test.mjs tests/theme-contrast.test.mjs tests/exjin-identity.test.mjs
+          pnpm test
           if ($LASTEXITCODE -ne 0) { throw 'Launcher UI tests failed' }
       - name: Test overlay theme and drawing
         run: |
           cargo test --locked -p larp-overlay --lib
           if ($LASTEXITCODE -ne 0) { throw 'Overlay tests failed' }
+      - name: Require each exact test and DXIL validation, report hardware separately
+        run: |
+          $index = node scripts/regressions.mjs --list --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$index.Count) { throw 'Empty regression index' }
+          $report = node scripts/regressions.mjs --run --json | ConvertFrom-Json
+          $report | ConvertTo-Json -Depth 6
+          if ($LASTEXITCODE -ne 2 -or $report.status -ne 'unverified' -or $report.results.Count -ne $index.Count) {
+            throw 'Expected executable coverage with hardware still unverified'
+          }
+          foreach ($row in $report.results) {
+            if ($row.execution -ne 'passed' -or $row.validation -eq 'unverified') { throw $row.id }
+          }
+          Write-Host 'No live GPU or private-loader evidence collected.'
+          exit 0
+
       - name: Verify every packaged runtime shader against the reference
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
@@ -122,9 +194,62 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  linux-portable:
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: |
+          for script in linux/*.sh linux/tests/*.sh; do bash -n "$script"; done
+          shellcheck -x linux/*.sh linux/tests/*.sh
+      - name: Test launcher and compiler setup without a game or network
+        run: bash linux/tests/launcher.sh
+      - name: Test Linux portable archives
+        run: python3 -B -m unittest discover -v -s linux/tests
+      - name: Test paths, decoders and conversion cache on Linux
+        run: cargo test --locked --lib -p larp-core -p larp-formats -p larp-pipeline -p larp-deflate -p larp-opus
+
+  native-launcher:
+    needs: policy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install native desktop build and smoke prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xauth dbus-x11 x11-utils
+          npm install --global pnpm@11.21.0
+          rustc --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-target" >> "$GITHUB_ENV"
+          echo "VODKA_BUILD_ID=${GITHUB_SHA:0:12}-$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_ENV"
+      - name: Build and smoke-test the packaged Tauri launcher from this checkout
+        run: |
+          bash linux/build-native.sh
+          native="$CARGO_TARGET_DIR/release/larp-launcher"
+          hash=$(sha256sum < "$native")
+          dbus-run-session -- xvfb-run -a python3 -B linux/tests/native_smoke.py \
+            "$native" "$GITHUB_SHA" "$VODKA_BUILD_ID" "${hash%% *}"
+      - name: Test native launcher on Linux
+        working-directory: launcher/src-tauri
+        run: cargo test --locked
+
   draft-release:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.draft_release || inputs.publish_latest) }}
-    needs: windows-exjin
+    needs: [windows-exjin, linux-portable, native-launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
