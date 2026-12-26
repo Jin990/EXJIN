@@ -1,4 +1,4 @@
-# ExVodka 0.9.2
+# ExVodka 0.1.0
 
 ExVodka is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
 
