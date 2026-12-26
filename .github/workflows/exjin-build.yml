@@ -135,8 +135,8 @@ jobs:
           $validator = Join-Path $compiler.DirectoryName dxil.dll
           if (-not (Test-Path -LiteralPath $validator)) { throw 'DXIL validator unavailable' }
           "LARP_DXIL=$validator" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Run complete runtime and shader-cache regression suites
-        run: .\scripts\check.ps1 -Scope Runtime
+      - name: Run hosted runtime and shader-cache regression suites (hardware unverified)
+        run: .\scripts\check.ps1 -Scope Runtime -HostedRunner
       - name: Test all launcher settings, profiles and updater behavior
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
@@ -280,6 +280,7 @@ jobs:
           $tag = "v${{ needs.windows-exjin.outputs.version }}"
           $publish = '${{ inputs.publish_latest }}' -eq 'true'
           $arguments = @('release','create',$tag,'release/EXJIN-Setup.exe','release/exjin-win64.zip','release/SHA256SUMS.txt','--repo',$env:GITHUB_REPOSITORY,'--target',$env:GITHUB_SHA,'--title',"EXJIN $tag",'--notes','EXJIN (formerly ExVodka), based on upstream 0.9.2. UI-only branding, matching overlays, original replacement shaders and preserved settings. Windows gameplay and visual qualification required before publishing.')
-          if ($publish) { $arguments += '--latest' } else { $arguments += '--draft' }
+          if ($publish) { throw 'Hosted CI does not qualify hardware. Publish the draft manually only after local full Runtime checks and gameplay validation.' }
+          $arguments += '--draft'
           gh @arguments
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed. Do not overwrite an existing release; review its assets before publishing.' }

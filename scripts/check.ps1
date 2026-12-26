@@ -18,7 +18,8 @@ the Tauri workspace. Full (the default) runs both.
 [CmdletBinding()]
 param(
     [ValidateSet('Runtime', 'Launcher', 'Full')]
-    [string]$Scope = 'Full'
+    [string]$Scope = 'Full',
+    [switch]$HostedRunner
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,7 +49,42 @@ try {
             '-p', 'larp-shader', '-p', 'larp-hle', '-p', 'larp-game', '-p', 'larp-ultrawide'
         )
         # GPU tests share process-global device state. Serialize and expose child diagnostics.
-        Invoke-Check $cargo @('test', '--locked', '--lib', '-p', 'larp-gpu', '--', '--test-threads=1', '--nocapture')
+        $gpuArgs = @('test', '--locked', '--lib', '-p', 'larp-gpu', '--', '--test-threads=1', '--nocapture')
+        if ($HostedRunner) {
+            # Standard hosted Windows runners do not provide a qualified gameplay GPU.
+            # Keep CPU and shader checks mandatory; defer only device-backed fixtures.
+            # The default local Runtime scope still executes the complete suite.
+            $deviceTests = @(
+                'resource::idle::tests::default_off_skips_stamps',
+                'resource::idle::tests::only_noted_idle_copies_lower_and_next_use_raises_once',
+                'resource::placed_unmap_tests::last_anchor_detaches_views_and_tick_reaps_after_copy_release',
+                'rr::tests::gather_clears_stale_gap_even_when_rr_is_off',
+                'rrraw::distance::tests::',
+                'rrraw::energy::tests::',
+                'rrraw_finish_reports_serial_when_the_list_drops_after_signal_hooks',
+                'rrraw_every_completed_readback_is_reported_once_with_its_serial_and_verdict',
+                'rrraw_readback_errors_keep_the_serial',
+                'rrraw_present_prunes_routes_past_eight_frames',
+                'rrraw_drawn_routes_use_viewport_and_choose_the_latest_compatible_note',
+                'rrraw_hit_route_matches_depth_size_frame_and_jitter_and_counts_stale_stamp',
+                'rrraw_indirect_predicate_skips_zero_gpu_counts_and_reports_nonzero',
+                'rrraw_indirect_counts_a_dispatch_only_with_groups_in_all_three_dimensions',
+                'a_slot_is_one_dispatchs_until_its_list_has_run_or_was_thrown_away',
+                'a_compute_trace_of_the_cards_own_count_is_neither_copied_nor_stamped',
+                'rrraw::layers::tests::',
+                'rrraw_resolve_output_takes_what_the_program_writes_and_refuses_views_and_counters',
+                'a_layout_comes_from_the_list_and_its_program_never_from_another_list',
+                'rrraw_gpu_water_bias_uses_a_dedicated_snapshot',
+                'a_texture_read_through_bindings_that_disagree_needs_a_barrier_of_the_list',
+                'a_copy_behind_a_count_of_zero_leaves_its_target_and_is_not_counted',
+                'own_layer_outputs_record_water_and_alpha_successes'
+            )
+            foreach ($test in $deviceTests) {
+                Write-Warning "HARDWARE UNVERIFIED (run locally): $test"
+                $gpuArgs += @('--skip', $test)
+            }
+        }
+        Invoke-Check $cargo $gpuArgs
         Invoke-Check $cargo @('test', '--locked', '-p', 'larp')
 
         # The CLI build normally populates target/shader-replace. Skip only
