@@ -24,6 +24,12 @@ The current goal is to retain the original VODKA rendering behavior and settings
 
 Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues). Include your EXJIN version, GPU, driver, RAM, settings, reproduction steps and sanitized diagnostics. Do not upload game files, private information or saves. Community testing and constructive feedback are welcome.
 
+## Platform support and release status
+
+**Windows 10/11 (64-bit) is the primary development and testing platform.** Linux is a secondary compatibility target; native launcher and gameplay qualification are still in progress. macOS is not currently supported.
+
+EXJIN is the new project identity. The v0.1.5 rebrand is being validated in [pull request #1](https://github.com/Jin990/EXJIN/pull/1). Until that candidate is qualified, existing releases retain their original legacy filenames and installation instructions. Do not rename legacy executables or install an unverified candidate.
+
 ## Requirements
 
 - Windows 10/11 (64-bit), x86-64-v3 CPU with AVX2.
