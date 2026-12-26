@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- ExVodka release branding in the rebuilt runtime, including its own EX overlay mark, displayed version and diagnostics heading.
+- Preserve the upstream v0.9.2 rendering/settings implementation and all 184 verified replacement shader files. No automatic profile edits, cache deletion or runtime-folder changes.
+- Check and download stable public GitHub releases directly; retain authenticated GitHub CLI support for private test releases. Validate downloaded SHA-256, build pairing and launcher version before installation.
+- Package as a draft candidate by default; publishing a qualified release marks it Latest. A rebuilt runtime needs warm-cache and gameplay validation before public release.
+
 ## 0.1.2
 
 - Windows reference build: the verified upstream VODKA v0.9.2 runtime and all 184 official replacement shader files are packaged unchanged.

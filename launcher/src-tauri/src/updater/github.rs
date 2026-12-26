@@ -1,5 +1,5 @@
-//! Private fork updates through the user's existing GitHub CLI login.
-//! Only release metadata and asset IDs from the fixed ExVodka repository are used.
+//! Public ExVodka releases use HTTPS without login; private test releases use GitHub CLI.
+//! Only metadata and assets from the fixed ExVodka repository are accepted.
 //! The launcher does not receive or store a GitHub token.
 use super::*;
 use std::process::{Command, Stdio};
@@ -90,20 +90,78 @@ fn info(release: Release) -> Result<UpdateInfo> {
     })
 }
 
-fn read_releases() -> Result<Vec<UpdateInfo>> {
+fn public_client() -> Result<Client> {
+    Client::builder()
+        .https_only(true)
+        .referer(false)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .user_agent(format!("ExVodka/{CURRENT_VERSION}"))
+        .redirect(Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() <= 3
+                && url.scheme() == "https"
+                && url.username().is_empty() && url.password().is_none()
+                && url.port().is_none()
+                && matches!(url.host_str(), Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
+            {
+                attempt.follow()
+            } else {
+                attempt.error("Unexpected GitHub asset redirect")
+            }
+        }))
+        .build().context("Creating ExVodka public updater")
+}
+
+fn public_url(version: &str, name: &str) -> Result<String> {
+    let tag = format!("v{version}");
+    ensure!(known_version(&tag).is_some(), "Invalid ExVodka release version");
+    ensure!(matches!(name, ASSET_NAME | CHECKSUMS_NAME), "Invalid ExVodka asset name");
+    Ok(format!("{PAGE}/download/{tag}/{name}"))
+}
+
+fn public_releases() -> Result<Vec<UpdateInfo>> {
+    let response = public_client()?
+        .get(format!("https://{HOST}/{REPO}/releases?per_page=100"))
+        .header("Accept", "application/vnd.github+json").send()?
+        .error_for_status()?;
+    let mut bytes = Vec::new();
+    response.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 8 * 1024 * 1024, "Release metadata exceeds size limit");
+    let releases: Vec<Release> = serde_json::from_slice(&bytes).context("Reading public releases")?;
+    collect_releases(releases, true)
+}
+
+fn collect_releases(releases: Vec<Release>, public: bool) -> Result<Vec<UpdateInfo>> {
+    let mut versions = std::collections::BTreeMap::new();
+    for release in releases {
+        if public && release.draft { continue; }
+        let Some(version) = known_version(&release.tag_name) else { continue };
+        if let Ok(mut entry) = info(release) {
+            if public {
+                entry.asset_url = Some(public_url(&entry.latest_version, ASSET_NAME)?);
+                entry.checksums_url = Some(public_url(&entry.latest_version, CHECKSUMS_NAME)?);
+            }
+            ensure!(versions.insert(version, entry).is_none(), "Duplicate ExVodka release version");
+        }
+    }
+    Ok(versions.into_values().rev().collect())
+}
+
+fn private_releases() -> Result<Vec<UpdateInfo>> {
     let output = cli()?.arg(format!("{REPO}/releases?per_page=100")).output()
         .context("Starting GitHub CLI")?;
     ensure!(output.status.success(), "Cannot access private ExVodka releases. Run gh auth status and check repository access.");
     ensure!(output.stdout.len() <= 8 * 1024 * 1024, "Release metadata exceeds size limit");
     let releases: Vec<Release> = serde_json::from_slice(&output.stdout).context("Reading GitHub releases")?;
-    let mut versions = std::collections::BTreeMap::new();
-    for release in releases {
-        let Some(version) = known_version(&release.tag_name) else { continue };
-        if let Ok(entry) = info(release) {
-            ensure!(versions.insert(version, entry).is_none(), "Duplicate ExVodka release version");
-        }
+    collect_releases(releases, false)
+}
+
+fn read_releases() -> Result<Vec<UpdateInfo>> {
+    match public_releases() {
+        Ok(entries) if !entries.is_empty() => Ok(entries),
+        _ => private_releases().context("No complete public ExVodka release found; private tests require GitHub CLI"),
     }
-    Ok(versions.into_values().rev().collect())
 }
 
 pub(super) fn latest() -> Result<UpdateInfo> {
@@ -115,7 +173,7 @@ pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
     ensure!(version < parse_semver(CURRENT_VERSION).context("Invalid current version")?,
         "Choose an older ExVodka release");
     read_releases()?.into_iter().find(|entry| format!("v{}", entry.latest_version) == tag)
-        .context("The requested private ExVodka release is unavailable")
+        .context("The requested ExVodka release is unavailable")
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
@@ -132,7 +190,17 @@ fn asset_id(url: &str) -> Result<u64> {
     Ok(id)
 }
 
-fn download_asset(url: &str, dir: &Path, max: u64) -> Result<NamedTempFile> {
+fn download_asset(url: &str, version: &str, name: &str, dir: &Path, max: u64) -> Result<NamedTempFile> {
+    if url == public_url(version, name)? {
+        let response = public_client()?.get(url).send()?.error_for_status()?;
+        if let Some(size) = response.content_length() {
+            ensure!((1..=max).contains(&size), "Invalid public asset size");
+        }
+        let mut temp = NamedTempFile::new_in(dir).or_else(|_| NamedTempFile::new())?;
+        let size = std::io::copy(&mut response.take(max + 1), temp.as_file_mut())?;
+        ensure!((1..=max).contains(&size), "Invalid downloaded asset size");
+        return Ok(temp);
+    }
     let id = asset_id(url)?;
     let temp = NamedTempFile::new_in(dir).or_else(|_| NamedTempFile::new())?;
     let output = cli()?
@@ -150,11 +218,11 @@ pub(super) fn download(app: &AppHandle, info: &UpdateInfo, dir: &Path) -> Result
     let sums_url = info.checksums_url.as_deref().context("Missing checksum asset")?;
     let zip_url = info.asset_url.as_deref().context("Missing archive asset")?;
     emit_progress(app, "checking", "Fetching ExVodka checksums…", 0, info.asset_size);
-    let sums = download_asset(sums_url, dir, 64 * 1024)?;
+    let sums = download_asset(sums_url, &info.latest_version, CHECKSUMS_NAME, dir, 64 * 1024)?;
     let expected = parse_checksum(&fs::read_to_string(sums.path())?, ASSET_NAME)
         .context("Release does not contain a valid archive checksum")?;
     emit_progress(app, "downloading", "Downloading ExVodka update…", 0, info.asset_size);
-    let mut zip = download_asset(zip_url, dir, MAX_RELEASE_ZIP)?;
+    let mut zip = download_asset(zip_url, &info.latest_version, ASSET_NAME, dir, MAX_RELEASE_ZIP)?;
     let size = zip.as_file().metadata()?.len();
     ensure!(Some(size) == info.asset_size, "Release download size differs from metadata");
     zip.as_file_mut().seek(SeekFrom::Start(0))?;
@@ -187,8 +255,24 @@ mod tests {
         }
     }
     #[test]
+    fn public_downloads_use_fixed_release_urls() {
+        assert_eq!(public_url("0.1.3", ASSET_NAME).unwrap(),
+            "https://github.com/Jin990/ExVodka/releases/download/v0.1.3/exvodka-win64.zip");
+        assert!(public_url("0.1.3/../", ASSET_NAME).is_err());
+        assert!(public_url("0.1.3", "other.zip").is_err());
+        let draft = r#"{"tag_name":"v0.1.3","draft":true,"prerelease":false,
+            "name":"Test","body":null,"assets":[
+            {"id":123,"name":"exvodka-win64.zip","size":42},
+            {"id":456,"name":"SHA256SUMS.txt","size":90}]}"#;
+        assert!(collect_releases(vec![serde_json::from_str(draft).unwrap()], true).unwrap().is_empty());
+        let public = draft.replace("\"draft\":true", "\"draft\":false");
+        let entries = collect_releases(vec![serde_json::from_str(&public).unwrap()], true).unwrap();
+        assert_eq!(entries[0].asset_url.as_deref(), Some("https://github.com/Jin990/ExVodka/releases/download/v0.1.3/exvodka-win64.zip"));
+    }
+
+    #[test]
     fn metadata_requires_exact_assets() {
-        let fixture = r#"{"tag_name":"v0.1.3","draft":true,"prerelease":false,
+        let fixture = r#"{"tag_name":"v99.1.3","draft":true,"prerelease":false,
             "name":"Test","body":null,"assets":[
               {"id":123,"name":"exvodka-win64.zip","size":42},
               {"id":456,"name":"SHA256SUMS.txt","size":90}]}"#;

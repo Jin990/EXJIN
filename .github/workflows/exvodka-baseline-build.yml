@@ -1,15 +1,19 @@
-name: Build ExVodka v0.1.2 reference
+name: Build ExVodka release
 
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/exvodka-baseline-build.yml']
+    paths: ['.github/workflows/exvodka-baseline-build.yml', 'launcher/src-tauri/tauri.conf.json']
   workflow_dispatch:
     inputs:
       draft_release:
         description: 'Create a draft GitHub release after successful packaging'
         type: boolean
         default: true
+      publish_latest:
+        description: 'Publish as Latest only after you have qualified this version; otherwise create a draft'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +21,9 @@ permissions:
 jobs:
   windows-exvodka:
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 150
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
     defaults:
       run:
         shell: powershell
@@ -26,10 +32,13 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
-      - name: Verify branch identity
+      - name: Verify branch identity and release version
+        id: identity
         run: |
           $config = Get-Content launcher/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           if ($config.identifier -ne 'app.jin990.exvodka') { throw 'Not ExVodka source' }
+          if ($config.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable release version' }
+          "version=$($config.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -54,17 +63,21 @@ jobs:
           if ((Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash -ine '8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c') {
             throw 'Reference ZIP hash mismatch; refusing to build'
           }
-      - name: Build ExVodka launcher with original core and shaders
+      - name: Build ExVodka runtime and launcher with original shader pack
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
-          .\scripts\build-release.ps1 -ReferenceZip $reference
-      - name: Test launcher settings, profiles and private updater
+          .\scripts\build-release.ps1 -ReferenceZip $reference -RebuildReferenceCore
+      - name: Test launcher settings, profiles and updater
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
           foreach ($suite in @('settings::tests', 'profiles::tests', 'updater::github::tests')) {
             cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- $suite
             if ($LASTEXITCODE -ne 0) { throw "Launcher test suite failed: $suite" }
           }
+          $env:VODKA_TEST_RELEASE_ZIP = Join-Path $PWD 'dist\exvodka-win64.zip'
+          $env:VODKA_TEST_RELEASE_TAG = 'v${{ steps.identity.outputs.version }}'
+          cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- verify_downloaded_history_fixture --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Real package install/rollback validation failed' }
       - name: Test launcher UI pairing and update actions
         working-directory: launcher
         run: |
@@ -73,7 +86,7 @@ jobs:
       - name: Verify every packaged runtime shader against the reference
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
-          python -c "import zipfile,hashlib,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); n=sorted(x for x in a.namelist() if x.startswith('shader-replace/')); assert len(n)==184; assert n==sorted(x for x in b.namelist() if x.startswith('shader-replace/')); assert a.read('vodka.exe')==b.read('exvodka.exe'); assert all(a.read(x)==b.read(x) for x in n); assert a.testzip() is None and b.testzip() is None; print('Byte-identical upstream core and all 184 shader files verified')" $reference 'dist/exvodka-win64.zip'
+          python -c "import zipfile,hashlib,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); n=sorted(x for x in a.namelist() if x.startswith('shader-replace/')); assert len(n)==184; assert n==sorted(x for x in b.namelist() if x.startswith('shader-replace/')); assert a.read('vodka.exe')!=b.read('exvodka.exe'); assert all(a.read(x)==b.read(x) for x in n); assert a.testzip() is None and b.testzip() is None; print('Rebuilt ExVodka core and all 184 byte-identical shader files verified')" $reference 'dist/exvodka-win64.zip'
           if ($LASTEXITCODE -ne 0) { throw 'Reference parity verification failed' }
       - name: Check release outputs exist and print SHA256
         run: |
@@ -85,7 +98,7 @@ jobs:
       - name: Retain validation artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: exvodka-v0.1.2-reference
+          name: exvodka-release-candidate
           path: |
             dist/exvodka-win64.zip
             dist/ExVodka-Setup.exe
@@ -95,7 +108,7 @@ jobs:
           compression-level: 0
 
   draft-release:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.draft_release) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.draft_release || inputs.publish_latest) }}
     needs: windows-exvodka
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -105,7 +118,7 @@ jobs:
       - name: Download validated build outputs
         uses: actions/download-artifact@v4
         with:
-          name: exvodka-v0.1.2-reference
+          name: exvodka-release-candidate
           path: release
       - name: Verify package checksums
         shell: pwsh
@@ -124,6 +137,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.2"
-          gh release create $tag 'release/ExVodka-Setup.exe' 'release/exvodka-win64.zip' 'release/SHA256SUMS.txt' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --title "ExVodka v0.1.2 - private reference test" --notes "GPL-3.0 ExVodka fork. Windows launcher built and focused tests passed. Runtime and all 184 shader files are byte-identical to verified VODKA v0.9.2. Installation, full preparation, warm restart and in-game graphics behavior still require testing. Not an official upstream release."
-          if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }
+          $tag = "v${{ needs.windows-exvodka.outputs.version }}"
+          $publish = '${{ inputs.publish_latest }}' -eq 'true'
+          $arguments = @('release','create',$tag,'release/ExVodka-Setup.exe','release/exvodka-win64.zip','release/SHA256SUMS.txt','--repo',$env:GITHUB_REPOSITORY,'--target',$env:GITHUB_SHA,'--title',"ExVodka $tag",'--notes','Independent GPL-3.0 ExVodka fork based on upstream 0.9.2. Rebuilt branding, verified replacement shaders, and checked package installation. Preserve existing settings and caches. See CHANGELOG.md and upstream attribution. Gameplay verification is required before publishing.')
+          if ($publish) { $arguments += '--latest' } else { $arguments += '--draft' }
+          gh @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed. Do not overwrite an existing release; review its assets before publishing.' }

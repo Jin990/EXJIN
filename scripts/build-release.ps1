@@ -13,6 +13,9 @@ Use the original, SHA-256-pinned VODKA v0.9.2 Windows ZIP for the unmodified
 runtime and all 184 replacements. Only the ExVodka launcher is compiled.
 The shared build ID identifies this upstream core; the new launcher also
 carries the distinct checkout commit and launcher version for provenance.
+.PARAMETER RebuildReferenceCore
+Rebuild the ExVodka runtime from source while packaging the verified reference shader pack.
+Requires -ReferenceZip. This is a new executable; it is not byte-identical to upstream.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
@@ -52,6 +55,7 @@ Packages a checkout with uncommitted changes, including untracked files (test bu
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [string]$ReferenceZip,
+    [switch]$RebuildReferenceCore,
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$WithLinux,
@@ -71,6 +75,7 @@ if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
 }
+if ($RebuildReferenceCore -and -not $ReferenceZip) { throw '-RebuildReferenceCore requires -ReferenceZip.' }
 if ($ReferenceZip -and ($SkipBuild -or $WithLinux -or $BuildId -or $PgoProfdata -or $Toolchain -or $SkipManifestCheck)) {
     throw '-ReferenceZip is a Windows-only, fresh launcher build with a fixed upstream runtime.'
 }
@@ -341,6 +346,10 @@ $versions = [ordered]@{
     'launcher/src-tauri/tauri.conf.json' = (Get-Content -Raw -LiteralPath (Join-Path $launcherDir 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
     'launcher/package.json' = (Get-Content -Raw -LiteralPath (Join-Path $launcherDir 'package.json') | ConvertFrom-Json).version
 }
+if ($RebuildReferenceCore) {
+    $versions['apps/larp/Cargo.toml'] = Get-PackageVersion (Join-Path $repo 'apps\larp\Cargo.toml') 'larp'
+    $versions['Cargo.lock'] = Get-PackageVersion (Join-Path $repo 'Cargo.lock') 'larp'
+}
 $mismatches = @($versions.Values | Where-Object { $_ -isnot [string] -or $_ -cne $version })
 $changelogOk = ($changelogVersion -ceq $version) -or ($version -cmatch '-(?:beta|rc)\.\d+$' -and $changelogVersion -ceq $baseVersion)
 if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$' -or $mismatches.Count -or -not $changelogOk) {
@@ -404,8 +413,12 @@ if ($ReferenceZip) {
         throw 'Expected exactly 184 official shader-pack members.'
     }
     New-Item -ItemType Directory -Path (Split-Path -Parent $exe) -Force | Out-Null
-    Copy-Item -LiteralPath $referenceCore -Destination $exe -Force
-    Write-Host 'Using byte-identical VODKA v0.9.2 runtime; ExVodka launcher will be rebuilt.'
+    if (-not $RebuildReferenceCore) {
+        Copy-Item -LiteralPath $referenceCore -Destination $exe -Force
+        Write-Host 'Using byte-identical upstream runtime; ExVodka launcher will be rebuilt.'
+    } else {
+        Write-Host 'Building ExVodka runtime from source; using the 184 verified upstream shaders.'
+    }
 }
 
 if ($SkipBuild) {
@@ -421,7 +434,7 @@ if ($SkipBuild) {
     if ($BuildId -and $BuildId -cne $ids[0]) { throw 'BuildId differs from the staged Windows build.' }
     $buildId = $ids[0]
 } else {
-    if ($ReferenceZip) {
+    if ($ReferenceZip -and -not $RebuildReferenceCore) {
         $buildId = $referenceBuildId
     } else {
         if ($BuildId) { $buildId = $BuildId } else {
@@ -460,7 +473,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
-    if (-not $ReferenceZip) {
+    if (-not $ReferenceZip -or $RebuildReferenceCore) {
     # exvodka.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
     $flags = @('-C', 'target-cpu=x86-64-v3')
@@ -754,7 +767,7 @@ try {
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
             Assert-BuildId "zipped $name" $memory.ToArray() $buildId
-            if ($ReferenceZip -and $name -eq 'exvodka.exe') {
+            if ($ReferenceZip -and -not $RebuildReferenceCore -and $name -eq 'exvodka.exe') {
                 $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
                 try { $coreHash = ([BitConverter]::ToString($hashAlgorithm.ComputeHash($memory.ToArray())) -replace '-', '').ToLowerInvariant() }
                 finally { $hashAlgorithm.Dispose() }
