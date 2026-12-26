@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Start independent ExVodka versioning.
+- Remove upstream community and donation buttons from the launcher header.
+- Private test build; automatic updates remain disabled pending validation.
+
 ## 0.9.2 - Flat frame pacing, DualSense support, mod profiles and Vietnamese
 
 ⚠️ AMD Radeon support is experimental (RDNA 2 or newer). Even high-end GPUs may crash, show missing textures or fail to start. Start with FSR and frame generation off.
