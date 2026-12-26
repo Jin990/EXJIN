@@ -8,6 +8,11 @@ the script checks that both executables carry that ID, so an executable left ove
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
 exvodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
+.PARAMETER ReferenceZip
+Use the original, SHA-256-pinned VODKA v0.9.2 Windows ZIP for the unmodified
+runtime and all 184 replacements. Only the ExVodka launcher is compiled.
+The shared build ID identifies this upstream core; the new launcher also
+carries the distinct checkout commit and launcher version for provenance.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
@@ -46,6 +51,7 @@ Packages a checkout with uncommitted changes, including untracked files (test bu
 [CmdletBinding()]
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [string]$ReferenceZip,
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$WithLinux,
@@ -64,6 +70,9 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
+}
+if ($ReferenceZip -and ($SkipBuild -or $WithLinux -or $BuildId -or $PgoProfdata -or $Toolchain -or $SkipManifestCheck)) {
+    throw '-ReferenceZip is a Windows-only, fresh launcher build with a fixed upstream runtime.'
 }
 if ($SkipManifestCheck -and -not $SkipBuild) {
     throw '-SkipManifestCheck requires -SkipBuild and is only for packaging tests.'
@@ -374,6 +383,31 @@ if ($WithLinux) {
 $exe = Join-Path $TargetDir "$targetTriple\release\exvodka.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
+$referenceCoreHash = '286fd48de30c2ee1638cfd88cf37002e3e44a0b69317090cfb2f46845283426d'
+$referenceBuildId = '91e3fde53d93-20261223170129'
+$referenceShaders = $null
+if ($ReferenceZip) {
+    $ReferenceZip = (Resolve-Path -LiteralPath $ReferenceZip).ProviderPath
+    if ((Get-FileHash -LiteralPath $ReferenceZip -Algorithm SHA256).Hash -ine '8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c') {
+        throw 'Reference archive does not match the verified original VODKA v0.9.2 release.'
+    }
+    $refDir = Join-Path $TargetDir ('reference-v092-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $refDir -Force | Out-Null
+    Expand-Archive -LiteralPath $ReferenceZip -DestinationPath $refDir
+    $referenceCore = Join-Path $refDir 'vodka.exe'
+    if ((Get-FileHash -LiteralPath $referenceCore -Algorithm SHA256).Hash -ine $referenceCoreHash) {
+        throw 'Reference core hash mismatch.'
+    }
+    Assert-BuildId 'upstream vodka.exe' ([IO.File]::ReadAllBytes($referenceCore)) $referenceBuildId
+    $referenceShaders = Join-Path $refDir 'shader-replace'
+    if (@(Get-ChildItem -LiteralPath $referenceShaders -Recurse -File).Count -ne 184) {
+        throw 'Expected exactly 184 official shader-pack members.'
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $exe) -Force | Out-Null
+    Copy-Item -LiteralPath $referenceCore -Destination $exe -Force
+    Write-Host 'Using byte-identical VODKA v0.9.2 runtime; ExVodka launcher will be rebuilt.'
+}
+
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -387,12 +421,16 @@ if ($SkipBuild) {
     if ($BuildId -and $BuildId -cne $ids[0]) { throw 'BuildId differs from the staged Windows build.' }
     $buildId = $ids[0]
 } else {
-    if (-not $BuildId) {
-        $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+    if ($ReferenceZip) {
+        $buildId = $referenceBuildId
+    } else {
+        if ($BuildId) { $buildId = $BuildId } else {
+            $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+        }
+        $dxc = Find-Dxc
+        & $dxc -help | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
     }
-    $dxc = Find-Dxc
-    & $dxc -help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
 
     # Probe from the same folder and with the same non-interactive environment
     # as install/build. A pnpm shim on PATH can itself be backed by Corepack.
@@ -422,6 +460,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
+    if (-not $ReferenceZip) {
     # exvodka.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
     $flags = @('-C', 'target-cpu=x86-64-v3')
@@ -458,12 +497,15 @@ if ($SkipBuild) {
         Write-Host "Runtime build inputs: $($inputs | ConvertTo-Json -Compress)"
     }
 
+    }
+
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         VODKA_BUILD_ID = $buildId
+        VODKA_SOURCE_COMMIT = $commit
     } { cargo build --release --locked }
 }
 
@@ -473,6 +515,7 @@ if (-not $SkipManifestCheck) {
     foreach ($variable in Get-ChildItem Env: | Where-Object Name -Like 'LARP_*') {
         $cleanEnv[$variable.Name] = $null
     }
+    if ($ReferenceZip) { $cleanEnv['LARP_SHADER_REPLACE'] = $referenceShaders }
     Invoke-Build $repo $cleanEnv {
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe shader-key
@@ -482,10 +525,16 @@ if (-not $SkipManifestCheck) {
     }
 }
 Assert-BuildId 'exvodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+if ($ReferenceZip) {
+    $launcherText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($launcherExe))
+    if (-not $launcherText.Contains("VODKA-SOURCE:${commit}:${version};")) {
+        throw 'Launcher does not carry this checkout and version; refusing stale launcher.'
+    }
+}
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
-$shaderOutput = Join-Path $repo 'target\shader-replace'
+$shaderOutput = if ($ReferenceZip) { $referenceShaders } else { Join-Path $repo 'target\shader-replace' }
 # Exclude shaders listed in RETIRED (crates/larp-gpu/src/retired_shaders.rs) so clean installs
 # do not ship retired replacements or log "is retired" lines on boot (#227).
 $shaderReplaceRs = Get-Content -Raw -LiteralPath (Join-Path $repo 'crates\larp-gpu\src\retired_shaders.rs')
@@ -516,7 +565,9 @@ function Get-ShaderOutput([IO.FileInfo]$source, [string]$name) {
     $path = Join-Path $shaderOutput $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shader output '$path'." }
     $output = Get-Item -LiteralPath $path
-    if ($source.Extension -eq '.hlsl') {
+    if ($ReferenceZip) {
+        if ($output.Length -lt 1) { throw "Empty reference shader '$name'." }
+    } elseif ($source.Extension -eq '.hlsl') {
         if ($output.Length -lt 32 -or $output.LastWriteTimeUtc -lt $source.LastWriteTimeUtc -or
             ($latestInclude -and $output.LastWriteTimeUtc -lt $latestInclude.LastWriteTimeUtc)) {
             throw "Shader output '$path' is incomplete or stale. Rebuild before packaging."
@@ -579,6 +630,7 @@ try {
     $packHasher.Dispose()
     $fileHasher.Dispose()
 }
+if ($ReferenceZip -and $shaderFiles.Count -ne 184) { throw 'Source manifest does not match the official reference shader count.' }
 if ($actualShaderPack -cne $pinnedShaderPack) {
     throw "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Update SHADER_PACK_SHA256 before packaging."
 }
@@ -702,6 +754,12 @@ try {
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
             Assert-BuildId "zipped $name" $memory.ToArray() $buildId
+            if ($ReferenceZip -and $name -eq 'exvodka.exe') {
+                $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
+                try { $coreHash = ([BitConverter]::ToString($hashAlgorithm.ComputeHash($memory.ToArray())) -replace '-', '').ToLowerInvariant() }
+                finally { $hashAlgorithm.Dispose() }
+                if ($coreHash -cne $referenceCoreHash) { throw 'Packaged reference core differs from official binary.' }
+            }
         }
     } finally {
         $archive.Dispose()

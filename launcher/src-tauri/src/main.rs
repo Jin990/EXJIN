@@ -1041,8 +1041,7 @@ fn main() {
     }
     #[cfg(all(target_os = "linux", not(test)))]
     platform::prefer_software_webview();
-    // Keep the release identity in stripped ELF binaries under linker GC.
-    #[cfg(target_os = "linux")]
+    // Keep the launcher source identity in the release binary independently of the paired core.
     std::hint::black_box(concat!(
         "VODKA-SOURCE:", env!("VODKA_SOURCE_COMMIT"), ":", env!("CARGO_PKG_VERSION"), ";"
     ));

@@ -450,6 +450,8 @@ pub(crate) async fn build_diagnostics(
 }
 
 fn runtime_version<'a>(build: Option<&str>, launcher_build: &str, version: &'a str) -> &'a str {
+    // The reference core retains upstream version and original build stamp.
+    if build == Some("91e3fde53d93-20261223170129") { return "0.9.2"; }
     // Only a paired release stamp identifies the runtime's release version.
     if build == Some(launcher_build) && launcher_build != "dev" {
         version

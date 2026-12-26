@@ -1,4 +1,4 @@
-# ExVodka 0.1.1
+# ExVodka 0.1.2
 
 ExVodka is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
 
@@ -24,3 +24,10 @@ ExVodka uses manual updates from its own repository. The original auto-updater i
 ## Build from source
 
 Use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, Node.js 24, pnpm 11.21.0, DXC and NSIS. Run `scripts/build-release.ps1` from a clean checkout, or use the manual GitHub Actions build once free runner quota is confirmed.
+
+
+### Windows reference build (0.1.2)
+
+ExVodka is a GPL-3.0 fork with independent launcher branding and settings. Its Windows reference build uses the original VODKA v0.9.2 runtime (renamed on disk only) and original replacement shaders from the upstream ZIP with SHA-256 `8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c`. The original upstream core retains its own internal v0.9.2 version and attribution. The ExVodka launcher is compiled from this checkout. The imported upstream source is retained in the repository history. A match of core and shader-pack hashes is not a gameplay qualification. Do not distribute the private test build until corresponding-source provenance and runtime tests are complete.
+
+To reproduce with the verified archive locally: ` .\\scripts\\build-release.ps1 -ReferenceZip <path-to-verified-zip> `.

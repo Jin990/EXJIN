@@ -19,7 +19,8 @@ use crate::config::Config;
 
 mod history;
 mod install;
-pub use history::previous_releases;
+mod github;
+pub use github::previous_releases;
 
 /// Read the release stamp without executing the configured runtime.
 pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
@@ -317,7 +318,7 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 pub fn check() -> Result<UpdateInfo> {
-    history::release(None)
+    github::latest()
 }
 
 fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes: u64, total: Option<u64>) {
@@ -797,7 +798,7 @@ impl UpdateTarget<'_> {
 /// Resolve the selected tag again from GTA Hub before installing.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
     let info = match version {
-        Some(tag) => history::rollback(tag)?,
+        Some(tag) => github::rollback(tag)?,
         None => check()?,
     };
     if version.is_none() && !info.update_available {
@@ -813,11 +814,11 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     };
     let install_dir = target.root()?;
 
-    let client = http_client(Duration::from_secs(300))?;
-    let temp = download_verified_zip(app, &client, &info, &install_dir)?;
+    let temp = github::download(app, &info, &install_dir)?;
     let shaders = shader_inventory(temp.reopen()?)?;
     let archive = temp.reopen().context("Reopening downloaded update archive")?;
-    let package = install::unpack(archive, version)?;
+    let tag = format!("v{}", info.latest_version);
+    let package = install::unpack(archive, Some(&tag))?;
     drop(temp);
 
     let transaction = begin_file_transaction()?;

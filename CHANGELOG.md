@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Windows reference build: the verified upstream VODKA v0.9.2 runtime and all 184 official replacement shader files are packaged unchanged.
+- The independently branded ExVodka launcher is rebuilt from source; active graphics configuration and shader caches remain separate from the original installation.
+- Not gameplay-qualified until graphics changes, full preparation and warm restart are verified on the target PC.
+
 ## 0.1.1
 
 - Start independent ExVodka versioning.
