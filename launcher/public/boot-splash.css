@@ -1,6 +1,6 @@
 html, body {
   margin: 0;
-  background: #0c0b0a;
+  background: #0d1118;
 }
 
 .boot-splash {
@@ -9,7 +9,7 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+  background: linear-gradient(180deg, var(--bg-elevated, #151d28), var(--bg, #0d1118) 55%);
   opacity: 1;
 }
 
@@ -26,13 +26,13 @@ html, body {
   display: block;
   width: 124px;
   height: 124px;
-  aspect-ratio: 360 / 363;
+  aspect-ratio: 1;
 }
 
 .boot-splash-word {
-  font: italic 900 34px/1 Archivo, system-ui, sans-serif;
+  font: 700 34px/1 system-ui, sans-serif;
   letter-spacing: 0.04em;
-  color: var(--fg, #f5f2ee);
+  color: var(--fg, #eef3fa);
 }
 
 @media (prefers-reduced-motion: no-preference) {

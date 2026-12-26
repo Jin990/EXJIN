@@ -1,14 +1,14 @@
-# EX Vodka
+# EXJIN
 
 [Latest release](https://github.com/Jin990/ExVodka/releases/latest) · [Report an issue](https://github.com/Jin990/ExVodka/issues)
 
-ExVodka is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
+EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/ExVodka/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
 ## Development status — experimental testing launcher
 
-> **EX Vodka is still in active development and is not fully optimized.** You may experience stuttering, FPS drops, shader compilation delays, graphical glitches, startup failures or crashes. Performance varies by hardware, drivers and settings. We are working to improve stability, compatibility and performance over time.
+> **EXJIN is still in active development and is not fully optimized.** You may experience stuttering, FPS drops, shader compilation delays, graphical glitches, startup failures or crashes. Performance varies by hardware, drivers and settings. We are working to improve stability, compatibility and performance over time.
 
 The current goal is to retain the original VODKA rendering behavior and settings while developing independent launcher branding and updates. This is not a claim of improved FPS or complete feature parity. GPUs with 6 GB VRAM are below the upstream recommendation and may experience additional memory pressure.
 
@@ -35,7 +35,7 @@ Please report reproducible issues through [GitHub Issues](https://github.com/Jin
 
 1. Open [ExVodka Releases](https://github.com/Jin990/ExVodka/releases). Private drafts require authorized GitHub access. Public releases are listed under Latest. Download only the package for the intended version.
 2. When a tested release is available, download ExVodka-Setup.exe and SHA256SUMS.txt from that release. Check the SHA-256 using `Get-FileHash .\ExVodka-Setup.exe -Algorithm SHA256`.
-3. Install to the dedicated `%LOCALAPPDATA%\ExVodka` directory. Launch **ExVodka**, select your game folder, and configure settings for your own hardware.
+3. Install to the dedicated `%LOCALAPPDATA%\ExVodka` directory. Launch **EXJIN**, select your game folder, and configure settings for your own hardware.
 4. Keep ExVodka's data, cache, settings and bindings separate. Copy saves rather than sharing writable save directories. Do not install into the original VODKA or game folder.
 
 ExVodka checks its own GitHub releases in the launcher. Public stable releases need no GitHub account or CLI. Private test drafts use an authenticated GitHub CLI. Updates verify SHA-256 and paired executable versions; they preserve the data, cache, settings and runtime folders. Never update an original Vodka installation with ExVodka packages.

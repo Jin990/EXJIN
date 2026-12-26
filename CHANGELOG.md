@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 — EXJIN identity
+
+**Experimental UI-only release candidate.**
+
+- EXJIN display branding, a new XJ mark and a graphite/ice-blue default palette in the launcher and F9/F10 overlays. Saved alternative themes and custom colors remain supported.
+- Cleaner flat controls and a simplified System navigation without the Benchmark tab. Benchmark internals remain available for developer qualification.
+- Existing executable names, configuration paths, application identifier, gameplay settings and graphics defaults remain unchanged for in-place upgrade compatibility. Replacement shaders are verified by the existing release pipeline. A rebuilt runtime may require cache warm-up; gameplay and Windows visual qualification are pending.
+
 ## 0.1.4
 
 **Experimental testing release candidate.**

@@ -991,6 +991,7 @@ export default {
   "Damage models": "Modelli di danno",
   "Dark screen edges": "Bordi dello schermo scuri",
   "Dark volcanic charcoal & orange": "Grigio antracite vulcanico e arancione",
+  "Graphite and ice blue": "Grafite e blu ghiaccio",
   "Darkens corners when aiming or driving fast.": "Scurisce gli angoli quando prendi la mira o guidi ad alta velocità.",
   "Darkens the corners of the screen.": "Scurisce gli angoli dello schermo.",
   "Data": "Dati",

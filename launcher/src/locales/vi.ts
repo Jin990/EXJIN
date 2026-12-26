@@ -957,6 +957,7 @@ export default {
   "Damage models": "Mô hình hư hại",
   "Dark screen edges": "Viền màn hình tối",
   "Dark volcanic charcoal & orange": "Than núi lửa tối & cam",
+  "Graphite and ice blue": "Than chì và xanh băng",
   "Darkens corners when aiming or driving fast.": "Làm tối các góc khi ngắm hoặc lái xe nhanh.",
   "Darkens the corners of the screen.": "Làm tối các góc màn hình.",
   "Data": "Dữ liệu",

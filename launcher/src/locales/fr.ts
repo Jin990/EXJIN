@@ -1018,6 +1018,7 @@ export default {
   "Damage models of vehicles and objects.": "Modèles de dégâts des véhicules et des objets.",
   "Dark screen edges": "Assombrissement des bords de l’écran",
   "Dark volcanic charcoal & orange": "Anthracite volcanique et orange",
+  "Graphite and ice blue": "Graphite et bleu glacier",
   "Darkens corners when aiming or driving fast.": "Assombrit les coins de l’écran quand vous visez ou roulez vite.",
   "Darkens the corners of the screen.": "Assombrit les coins de l’écran.",
   "Data": "Données",

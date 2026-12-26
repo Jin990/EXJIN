@@ -23,12 +23,13 @@ Unicode True
 !endif
 
 !define APP_NAME "ExVodka"
-!define PUBLISHER "ExVodka contributors (based on VODKA by skuza)"
+!define DISPLAY_NAME "EXJIN"
+!define PUBLISHER "EXJIN contributors (based on VODKA by skuza)"
 !define WEBSITE "https://github.com/Jin990/ExVodka"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
-Name "${APP_NAME} ${VERSION}"
+Name "${DISPLAY_NAME} ${VERSION}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallDir"
@@ -41,10 +42,10 @@ ShowUnInstDetails show
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
-!define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
+!define MUI_WELCOMEPAGE_TITLE "Install ${DISPLAY_NAME} ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "This wizard installs ${DISPLAY_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${DISPLAY_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\exvodka-launcher.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch ${DISPLAY_NAME}"
 !define MUI_FINISHPAGE_NOAUTOCLOSE
 
 !insertmacro MUI_PAGE_WELCOME
@@ -90,7 +91,7 @@ Section "Install" SecInstall
   ; minutes on an upgrade and delays the shortcuts and registry entries below.
   SectionGetSize ${SecInstall} $0
 
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${DISPLAY_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "${WEBSITE}"

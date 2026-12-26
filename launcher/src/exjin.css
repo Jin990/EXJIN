@@ -1,0 +1,44 @@
+/* EXJIN identity layer. No setting values or layout behavior are changed.
+ * Existing themes still supply every color; controls retain their accessibility and events. */
+:root { --sk: 0deg; --slab: var(--accent); --inset: clamp(16px, 3vw, 48px); }
+.app-frame { background: var(--bg); }
+.app-frame .titlebar { background: var(--bg-elevated); }
+.app-frame .top { background: var(--bg-elevated); border-bottom: 1px solid var(--border); gap: 12px; }
+.brand .brand-mark { aspect-ratio: 1; width: 33px; height: 33px; }
+.brand b { font: 750 23px/1 var(--font-sans); font-stretch: normal; letter-spacing: .035em; }
+.top .nav { border-radius: 10px; background: var(--bg); height: 42px; padding: 4px; border: 1px solid var(--border); }
+.slab { background: var(--surface-hover); border-radius: 7px; box-shadow: inset 0 -2px 0 var(--accent); }
+.top .nv { font: 650 14px/1 var(--font-sans); font-stretch: normal; text-transform: none; padding-inline: 15px; }
+.top .nv[aria-selected=true] { color: var(--fg); }
+.top.compact-links .nv { font-size: 13px; padding-inline: 9px; }
+.top .rail-link, .top .rail-link:hover { transform: none; border-radius: 8px; box-shadow: none; background: var(--surface); color: var(--fg); }
+.top .rail-link:hover { background: var(--surface-hover); }
+.top .rail-link > * { transform: none; }
+.top .rail-link-text strong { font: 600 12px/1.2 var(--font-sans); }
+.tabs { background: var(--bg-elevated); }
+.tab { font-weight: 600; }
+.verdict h1, .page-head h1, #breadcrumb strong { font-stretch: normal; font-weight: 720; letter-spacing: -.02em; }
+.looks { padding: 0; gap: 8px; }
+.looks .look { transform: none; border-radius: 9px; min-height: 52px; padding-inline: 14px 9px; box-shadow: inset 0 0 0 1px var(--border); }
+.looks .look span { transform: none; font: 650 15px/1.3 var(--font-sans); font-stretch: normal; letter-spacing: 0; }
+.looks .look canvas { transform: none; opacity: .28; }
+.looks .look[aria-checked=true], .looks button.look[aria-checked=true]:hover:enabled { background: var(--surface-hover); color: var(--fg); box-shadow: inset 0 0 0 1px var(--accent); }
+.looks .look.custom[aria-checked=true] { background: var(--surface-hover); color: var(--fg); }
+#settings-content .setting-row { border-radius: 8px; }
+#settings-content .setting-row:hover { background: var(--bg-elevated); }
+#settings-content .setting-row.focused { background: var(--surface); box-shadow: inset 2px 0 var(--accent), var(--outline); }
+#settings-content .setting-label { font-size: 15px; font-weight: 550; }
+#settings-content .settings-group > h2 { font-size: 18px; font-weight: 700; }
+.btn { box-shadow: inset 0 0 0 1px var(--border); border-radius: 8px; }
+.btn.primary { box-shadow: none; }
+.btn.ghost { box-shadow: none; }
+.actionbar { background: var(--bg-elevated); }
+#topbar-launch, #launch-more { transform: none; border-radius: 9px; }
+#topbar-launch { font: 750 18px/1 var(--font-sans); font-stretch: normal; letter-spacing: .03em; }
+#topbar-launch > * { transform: none; }
+#launch-more svg { transform: rotate(180deg); }
+.boot-splash-mark { animation: none; }
+.boot-splash.is-playing .boot-splash-mark { animation: exjin-in 240ms ease-out both; }
+@keyframes exjin-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .boot-splash.is-playing .boot-splash-mark { animation: none; } }
+@media (max-width: 660px) { .top.icon-links { gap: 6px; } .top.icon-links .nv { padding-inline: 6px; font-size: 12px; } }

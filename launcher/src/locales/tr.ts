@@ -938,6 +938,7 @@ export default {
   "Damage models": "Hasar modelleri",
   "Dark screen edges": "Ekran kenarlarını karart",
   "Dark volcanic charcoal & orange": "Koyu volkanik antrasit ve turuncu",
+  "Graphite and ice blue": "Grafit ve buz mavisi",
   "Darkens corners when aiming or driving fast.": "Nişan alırken veya hızlı araç sürerken köşeleri karartır.",
   "Darkens the corners of the screen.": "Ekranın köşelerini karartır.",
   "Data": "Veri",

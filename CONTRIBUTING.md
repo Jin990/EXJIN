@@ -1,6 +1,6 @@
-# Contributing to EX Vodka
+# Contributing to EXJIN
 
-EX Vodka is an experimental testing launcher. Stability and reproducible bug fixes take priority over new features. Stutters, crashes and graphics issues are possible; please report them with evidence rather than assuming all hardware behaves the same. Preserve upstream credits and avoid changing graphics defaults without a documented reason.
+EXJIN is an experimental testing launcher. Stability and reproducible bug fixes take priority over new features. Stutters, crashes and graphics issues are possible; please report them with evidence rather than assuming all hardware behaves the same. Preserve upstream credits and avoid changing graphics defaults without a documented reason.
 
 The most useful contribution is a problem you can reproduce and a change someone else can verify. A good report, independent test or confirmation that a bug is fixed on the latest release can save as much review time as a patch.
 

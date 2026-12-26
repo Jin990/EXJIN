@@ -938,6 +938,7 @@ export default {
   "Damage models": "نماذج الضرر",
   "Dark screen edges": "تعتيم حواف الشاشة",
   "Dark volcanic charcoal & orange": "فحمي بركاني داكن وبرتقالي",
+  "Graphite and ice blue": "جرافيت وأزرق جليدي",
   "Darkens corners when aiming or driving fast.": "يعتّم الزوايا عند التصويب أو القيادة بسرعة.",
   "Darkens the corners of the screen.": "يعتّم زوايا الشاشة.",
   "Data": "البيانات",

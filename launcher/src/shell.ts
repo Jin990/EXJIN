@@ -415,9 +415,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
-    return state.boot?.platform.actions.includes('benchmark')
-      ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
-      : ['Health', 'Runtimes', 'Logs']
+    return ['Health', 'Runtimes', 'Logs']
   },
 }
 
@@ -621,7 +619,7 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
-    case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
+    case 'Benchmark': return 'System'
     case 'Play':
     case 'Settings':
     case 'Saves':
@@ -1019,7 +1017,7 @@ function mountShell(): void {
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
   const websiteTitle = tx('Open the ExVodka GitHub repository')
-  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="ExVodka"><rect x="8" y="8" width="240" height="240" rx="40" fill="#141210"/><path fill="#ff7412" d="M42 65H119V86H64V116H110V137H64V170H119V191H42Z M130 65H157L179 105L201 65H228L193 127L230 191H203L179 149L155 191H128L165 127Z"/></svg>`
+  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#151d28"/><path fill="#8dc5ff" d="M40 62H71L105 113L139 62H170L121 129L167 194H136L105 145L72 194H40L89 129Z M184 62H216V154L185 194H163L184 164Z"/></svg>`
   closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
@@ -1032,7 +1030,7 @@ function mountShell(): void {
       </div>
 
       <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>ExVodka</b></div>
+        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>EXJIN</b></div>
         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
@@ -1044,7 +1042,7 @@ function mountShell(): void {
         <div class="rail-links">
           <button type="button" class="rail-link website" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
             <span class="rail-link-icon">${icons.website}</span>
-            <span class="rail-link-text"><strong dir="ltr">ExVodka GitHub</strong><small>${tx('Official website')}</small></span>
+            <span class="rail-link-text"><strong dir="ltr">EXJIN GitHub</strong></span>
           </button>
         </div>
       </header>
