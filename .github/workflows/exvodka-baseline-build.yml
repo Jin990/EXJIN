@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Verify the unmodified source tree
         run: |
-          $tree = (git rev-parse HEAD^{tree}).Trim()
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
           if ($tree -ne 'f298391192a514a1f11ae6a69754fc774bd2d2e1') { throw "Unexpected source tree: $tree" }
       - uses: actions/setup-node@v4
         with:
