@@ -137,6 +137,18 @@ jobs:
           "LARP_DXIL=$validator" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run hosted runtime and shader-cache regression suites (hardware unverified)
         run: .\scripts\check.ps1 -Scope Runtime -HostedRunner
+      - name: Capture 0xc0000005 stack (diagnostic only, not hardware validation)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path -LiteralPath $cdb)) { Write-Host '::warning::cdb unavailable; no crash stack collected'; exit 0 }
+          $exe = cargo test --locked --lib -p larp-gpu --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'larp_gpu' -and $_.executable } |
+            Select-Object -ExpandProperty executable -First 1
+          if (-not $exe) { throw 'larp-gpu test executable not found' }
+          & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture
       - name: Test all launcher settings, profiles and updater behavior
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
@@ -177,7 +189,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Reference parity verification failed' }
       - name: Check release outputs exist and print SHA256
         run: |
-          $files = @('dist\exjin-win64.zip','dist\EXJIN-Setup.exe','dist\SHA256SUMS.txt')
+          $files = @('dist\exjin-win64.zip','dist\EXJIN-Setup.exe','dist\exjin-win64\exjin.exe','dist\exjin-win64\exjin-launcher.exe','dist\SHA256SUMS.txt')
           foreach ($file in $files) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing output: $file" }
             Get-FileHash -LiteralPath $file -Algorithm SHA256
@@ -189,6 +201,8 @@ jobs:
           path: |
             dist/exjin-win64.zip
             dist/EXJIN-Setup.exe
+            dist/exjin-win64/exjin.exe
+            dist/exjin-win64/exjin-launcher.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 3
