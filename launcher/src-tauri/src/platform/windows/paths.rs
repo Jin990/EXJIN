@@ -37,36 +37,13 @@ pub fn initial(base: &Path) -> Config {
                 .map(Path::to_owned)
         })
         .unwrap_or_default();
-    let larp_exe = [beside, cwd.as_deref(), Some(game_dir.as_path())]
-        .into_iter()
-        .flatten()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .flat_map(|dir| {
-            [
-                dir.join("vodka.exe"),
-                dir.join("bin").join("vodka.exe"),
-                dir.join("larp.exe"),
-                dir.join("bin").join("larp.exe"),
-            ]
-        })
-        .find(|file| file.is_file())
+    let larp_exe = beside
+        .map(|dir| dir.join("exvodka.exe"))
+        .filter(|file| file.is_file())
         .unwrap_or_default();
-    let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| {
-        let file = game_dir.join("bindings.ini");
-        if file.is_absolute() && file.is_file() {
-            file
-        } else {
-            PathBuf::new()
-        }
-    });
-    let data_dir = from_env("LARP_DATA_DIR")
-        .or_else(|| existing_subdir(&game_dir, "data"))
-        .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
-        .unwrap_or_else(|| base.join("data"));
-    // A portable install keeps its cache beside the launcher (#709).
-    let cache_dir = from_env("LARP_CACHE_DIR")
-        .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
-        .unwrap_or_else(|| base.join("cache"));
+    let data_dir = base.join("data");
+    let cache_dir = base.join("cache");
+    let bindings = data_dir.join("bindings.ini");
     Config {
         paths: Paths {
             game_dir,
@@ -74,7 +51,7 @@ pub fn initial(base: &Path) -> Config {
             data_dir,
             bindings,
             cache_dir,
-            shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+            shader_replace: PathBuf::new(),
             mods_dir: PathBuf::new(),
         },
         ..Config::default()
@@ -82,6 +59,7 @@ pub fn initial(base: &Path) -> Config {
 }
 /// `<dir>/<name>` when `dir` is absolute and already holds that folder:
 /// the `data` and `cache` folders of a packaged or portable install.
+#[cfg(test)]
 pub(crate) fn existing_subdir(dir: &Path, name: &str) -> Option<PathBuf> {
     let sub = dir.join(name);
     (sub.is_absolute() && sub.is_dir()).then_some(sub)
@@ -134,14 +112,11 @@ pub(crate) fn base_dir(
     launcher: &Path,
     fallback: impl FnOnce() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    use crate::{portable_directory, use_legacy_directory};
-    let legacy = Path::new("F:/UserData/larp-launcher");
+    use crate::portable_directory;
     let portable = launcher.parent().map(Path::to_owned)
         .filter(|dir| portable_directory(dir));
     let base = if let Some(dir) = portable {
         dir
-    } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
-        legacy.to_owned()
     } else {
         fallback()?
     };

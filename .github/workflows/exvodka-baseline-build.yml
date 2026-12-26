@@ -1,4 +1,4 @@
-name: Build original VODKA v0.9.2 (validation only)
+name: Build ExVodka v0.9.2 (validation only)
 
 on:
   workflow_dispatch:
@@ -7,22 +7,21 @@ permissions:
   contents: read
 
 jobs:
-  windows-baseline:
+  windows-exvodka:
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
       run:
         shell: powershell
     steps:
-      - name: Check out the exact archived baseline
+      - name: Check out selected ExVodka commit
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 2e453692053439febd63b4a730f6c82969aa6fc0
           persist-credentials: false
-      - name: Verify the unmodified source tree
+      - name: Verify branch identity
         run: |
-          $tree = (git rev-parse 'HEAD^{tree}').Trim()
-          if ($tree -ne 'f298391192a514a1f11ae6a69754fc774bd2d2e1') { throw "Unexpected source tree: $tree" }
+          $config = Get-Content launcher/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.identifier -ne 'app.jin990.exvodka') { throw 'Not ExVodka source' }
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -39,11 +38,11 @@ jobs:
           }
       - name: Test release packaging fixtures
         run: .\scripts\tests\build-release.ps1
-      - name: Build runtime, launcher and original installer
+      - name: Build ExVodka runtime, launcher and installer
         run: .\scripts\build-release.ps1
       - name: Check release outputs exist and print SHA256
         run: |
-          $files = @('dist\vodka-win64.zip','dist\VODKA-Setup.exe','dist\SHA256SUMS.txt')
+          $files = @('dist\exvodka-win64.zip','dist\ExVodka-Setup.exe','dist\SHA256SUMS.txt')
           foreach ($file in $files) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing output: $file" }
             Get-FileHash -LiteralPath $file -Algorithm SHA256
@@ -51,10 +50,10 @@ jobs:
       - name: Retain validation artifacts only (not a production release)
         uses: actions/upload-artifact@v4
         with:
-          name: original-vodka-v0.9.2-validation-not-side-by-side
+          name: exvodka-v0.9.2-validation
           path: |
-            dist/vodka-win64.zip
-            dist/VODKA-Setup.exe
+            dist/exvodka-win64.zip
+            dist/ExVodka-Setup.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 3

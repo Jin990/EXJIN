@@ -291,7 +291,7 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to exvodka.exe ({}). Extract the full exvodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -325,8 +325,6 @@ fn build_for_adapter(
         child.env("LARP_DATA_DIR", data);
         let bindings_file = if saved_bindings {
             Some(paths.bindings.clone())
-        } else if ctx.inherited("LARP_MNK_BINDINGS").is_some() {
-            None
         } else if !write {
             Some(crate::bindings::resolve_path(
                 Path::new(""),
@@ -620,7 +618,7 @@ mod sdl_switch_tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("exvodka.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

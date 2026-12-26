@@ -167,7 +167,7 @@ pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
 // A suffix alone does not prove this is a self-update artifact. The runner
 // also carries a build ID, so require the launcher's config filename as well.
 pub(super) fn launcher_backup(bytes: &[u8]) -> bool {
-    const CONFIG: &[u8] = b"launcher-config.json";
+    const CONFIG: &[u8] = b"exvodka-config.json";
     build_stamp(bytes).is_ok() && bytes.windows(CONFIG.len()).any(|word| word == CONFIG)
 }
 

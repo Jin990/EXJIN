@@ -26,7 +26,7 @@ pub struct SaveSource {
 
 /// `previous` are the data folders the launcher used before. Without them only
 /// `extra`, the folder the player picked, is looked at. `configs` are the
-/// folders launcher-config.json can live in, `launcher` that of the running
+/// folders exvodka-config.json can live in, `launcher` that of the running
 /// launcher.
 pub fn find_saves(
     current: &Path,
@@ -99,8 +99,8 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
         .filter(|(name, dir)| {
             name.contains("vodka")
                 || name.contains("larp")
-                || dir.join("launcher-config.json").is_file()
-                || dir.join("vodka.exe").is_file()
+                || dir.join("exvodka-config.json").is_file()
+                || dir.join("exvodka.exe").is_file()
         })
         .map(|(_, dir)| dir)
         .take(50)
@@ -109,7 +109,7 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
 
 /// A path that the launcher configuration in `folder` names.
 fn remembered(folder: &Path, key: &str) -> Option<PathBuf> {
-    let file = folder.join("launcher-config.json");
+    let file = folder.join("exvodka-config.json");
     // Not a link, a pipe or a device. A longer file does not parse.
     if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
         return None;
@@ -250,12 +250,12 @@ mod tests {
         for data in [&nested, &renamed, &chosen, &unrelated] {
             story(data);
         }
-        fs::write(downloads.join("before/vodka.exe"), b"").unwrap();
+        fs::write(downloads.join("before/exvodka.exe"), b"").unwrap();
         let config = temp.path().join("config");
         fs::create_dir(&config).unwrap();
         let json = serde_json::json!({ "paths": { "dataDir": chosen, "gameDir": "relative" } });
         fs::write(
-            config.join("launcher-config.json"),
+            config.join("exvodka-config.json"),
             format!("\u{feff}{json}"),
         )
         .unwrap();
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn only_a_small_regular_configuration_is_read() {
         let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("launcher-config.json");
+        let file = temp.path().join("exvodka-config.json");
         let mut text = serde_json::json!({ "paths": { "dataDir": temp.path() } }).to_string();
         fs::write(&file, &text).unwrap();
         assert_eq!(remembered(temp.path(), "dataDir").unwrap(), temp.path());

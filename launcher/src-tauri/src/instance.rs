@@ -297,7 +297,7 @@ mod tests {
         let mut config = crate::Config::default();
         // The updater has already moved the old executable aside. A missing
         // fixture also makes it impossible for this test to invoke elevation.
-        config.paths.larp_exe = root.join("vodka.exe");
+        config.paths.larp_exe = root.join("exvodka.exe");
         let pack = other.path().join("shader-replace");
         fs::create_dir(&pack).unwrap();
         let marker = pack.join(".shader-pack-version");
@@ -394,7 +394,7 @@ mod tests {
             return;
         }
         let install = tempfile::tempdir().unwrap();
-        let path = install.path().join(".vodka-install.lock");
+        let path = install.path().join(".exvodka-install.lock");
         fs::write(&path, []).unwrap();
         let initial = path.metadata().unwrap().permissions();
         let mut permissions = initial.clone();

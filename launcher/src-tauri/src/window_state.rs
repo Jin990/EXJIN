@@ -1373,7 +1373,7 @@ mod tests {
         config.save(base).unwrap();
         // Loading a legacy config can persist migrations before geometry is saved.
         assert!(!Config::load(base).unwrap().remember_window_state);
-        let path = base.join("launcher-config.json");
+        let path = base.join("exvodka-config.json");
         let bytes = fs::read(&path).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["rememberWindowState"],

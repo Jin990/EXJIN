@@ -1669,15 +1669,15 @@ fn resolve_bindings_path(
         candidates.push(dir.join("bindings.ini"));
     }
     if let Some(lad) = local_app_data {
-        candidates.push(lad.join("larp").join("bindings.ini"));
+        candidates.push(lad.join("exvodka").join("bindings.ini"));
     }
     for cand in &candidates {
         if cand.is_file() {
             return (cand.clone(), true);
         }
     }
-    // None exist yet: prefer package root if `vodka.exe` lives in `bin\` beside
-    // `options.ini` or `series-x.cmd`, else beside `vodka.exe`, else `%LOCALAPPDATA%\larp`.
+    // None exist yet: prefer package root if `exvodka.exe` lives in `bin\` beside
+    // `options.ini` or `series-x.cmd`, else beside `exvodka.exe`, else `%LOCALAPPDATA%\larp`.
     if let Some(root) = parent_root
         && (root.join("options.ini").is_file() || root.join("series-x.cmd").is_file())
     {
@@ -1687,7 +1687,7 @@ fn resolve_bindings_path(
         return (dir.join("bindings.ini"), false);
     }
     if let Some(lad) = local_app_data {
-        return (lad.join("larp").join("bindings.ini"), false);
+        return (lad.join("exvodka").join("bindings.ini"), false);
     }
     (PathBuf::from("bindings.ini"), false)
 }
@@ -1756,7 +1756,7 @@ fn store() -> Option<&'static LiveStore> {
             {
                 // An explicit override bypasses the normal search. Only seed a missing
                 // fallback. An existing profile must go through the usual read and parse.
-                let fallback = base.join("larp").join("bindings.ini");
+                let fallback = base.join("exvodka").join("bindings.ini");
                 match std::fs::metadata(&fallback) {
                     Ok(meta) if meta.is_dir() => {} // Neither path is usable. Keep defaults in memory.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -4216,7 +4216,7 @@ pub(crate) mod tests {
         if let Some(base) = std::env::var_os(CHILD) {
             let base = PathBuf::from(base);
             assert_eq!(base.parent(), Some(std::env::temp_dir().as_path()));
-            let path = base.join("larp").join("bindings.ini");
+            let path = base.join("exvodka").join("bindings.ini");
             assert_eq!(bindings_path(), Some(path));
             assert_eq!(format_binding("MoveUp"), "Z");
             assert_eq!(load_bindings().unwrap().axes[5], vec![b'Z']);
@@ -4225,8 +4225,8 @@ pub(crate) mod tests {
 
         let root = std::env::temp_dir().join(format!("vodka-fallback-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        let fallback = root.join("larp").join("bindings.ini");
-        std::fs::create_dir(root.join("larp")).unwrap();
+        let fallback = root.join("exvodka").join("bindings.ini");
+        std::fs::create_dir(root.join("exvodka")).unwrap();
         let original = "# custom profile\r\nMoveUp = Z\r\n";
         std::fs::write(&fallback, original).unwrap();
         // A regular file in place of the parent makes the override unwritable.

@@ -36,7 +36,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
-    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside vodka.exe.
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside exvodka.exe.
     pub mods_dir: PathBuf,
 }
 
@@ -429,7 +429,7 @@ impl Config {
     /// Read saved settings without migrating anything. Updates use this while they
     /// own settings, and window restoration uses it before bootstrap takes the lock.
     pub fn read_saved(base: &Path) -> Result<Option<Self>> {
-        let path = base.join("launcher-config.json");
+        let path = base.join("exvodka-config.json");
         match fs::read(&path) {
             Ok(bytes) => Self::parse_saved(&bytes)
                 .map(Some)
@@ -663,7 +663,7 @@ impl Config {
         let saved = self;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
-        write_config(&base.join("launcher-config.json"), &bytes, backup_unreadable)
+        write_config(&base.join("exvodka-config.json"), &bytes, backup_unreadable)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -816,9 +816,9 @@ fn backup_unreadable(path: &Path, bytes: &[u8]) -> Result<()> {
 
     for index in 0u64.. {
         let name = if index == 0 {
-            "launcher-config.json.bak".to_owned()
+            "exvodka-config.json.bak".to_owned()
         } else {
-            format!("launcher-config.json.bak.{index}")
+            format!("exvodka-config.json.bak.{index}")
         };
         let backup = path.with_file_name(name);
         let context = || format!("Preserving unreadable {} as {}", path.display(), backup.display());
@@ -897,11 +897,15 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             ensure!(
+                !name.eq_ignore_ascii_case("vodka.exe") && !name.eq_ignore_ascii_case("vodka-launcher.exe"),
+                "Select the separate ExVodka runtime, not the original VODKA installation."
+            );
+            ensure!(
                 !name.eq_ignore_ascii_case(GAME_EXE),
                 "Check the VODKA core in Settings → Launcher → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                !name.eq_ignore_ascii_case("exvodka-launcher.exe")
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );
@@ -988,7 +992,7 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
+        let sibling = parent.join("exvodka.exe");
         if replacement(&sibling) {
             paths.larp_exe = sibling;
             return true;
@@ -997,7 +1001,7 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
+        let beside_vodka = dir.join("exvodka.exe");
         if replacement(&beside_vodka) {
             paths.larp_exe = beside_vodka;
             return true;
@@ -1015,7 +1019,7 @@ mod tests {
         for json in [r#"{"launch":{"rainFix":false}}"#, r#"{"launch":{}}"#] {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path();
-            fs::write(base.join("launcher-config.json"), json).unwrap();
+            fs::write(base.join("exvodka-config.json"), json).unwrap();
 
             let mut config = Config::load(base).unwrap();
             assert!(config.launch.rain_fix);
@@ -1040,7 +1044,7 @@ mod tests {
                 "rainFixDefaultV090": true,
                 "launch": { "rainFix": enabled }
             });
-            fs::write(dir.path().join("launcher-config.json"), json.to_string()).unwrap();
+            fs::write(dir.path().join("exvodka-config.json"), json.to_string()).unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert!(loaded.rain_fix_default_v090);
             assert_eq!(loaded.launch.rain_fix, enabled);
@@ -1063,7 +1067,7 @@ mod tests {
     fn game_display_round_trips_and_bad_values_fall_back_to_last_used() {
         const ID: &str = r"\\?\DISPLAY#DEL41A8#uid1";
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("launcher-config.json");
+        let file = dir.path().join("exvodka-config.json");
         let load = |launch: serde_json::Value| {
             fs::write(&file, serde_json::json!({ "launch": launch }).to_string()).unwrap();
             Config::load(dir.path()).unwrap()
@@ -1092,12 +1096,12 @@ mod tests {
     fn runner_check_uses_both_selected_and_resolved_names() {
         let alias = Path::new("custom-runner.exe");
         let game = Path::new(GAME_EXE);
-        let launcher = Path::new("VODKA-Launcher.exe");
+        let launcher = Path::new("exvodka-launcher.exe");
         assert!(check_runner_names(alias, Some(game)).is_err());
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
-        assert!(check_runner_names(alias, Some(Path::new("vodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new("exvodka.exe"))).is_ok());
     }
 
     #[test]
@@ -1154,7 +1158,7 @@ mod tests {
         let path = settings::path(&data);
         settings::atomic_write(&path, b"[picture]\nupscaler = dlss\n").unwrap();
         let legacy = serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
-        fs::write(dir.path().join("launcher-config.json"), legacy.to_string()).unwrap();
+        fs::write(dir.path().join("exvodka-config.json"), legacy.to_string()).unwrap();
 
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.active_profile, "Profile 1");
@@ -1168,7 +1172,7 @@ mod tests {
     fn migrates_launch_or_ini_customizations_independently_and_skips_local_paths() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
-        let file = base.join("launcher-config.json");
+        let file = base.join("exvodka-config.json");
         let data = base.join("data");
         for (launch, ini, expected) in [
             (serde_json::json!({"mfgUnlocker":"local.dll"}), "", "Default"),
@@ -1210,7 +1214,7 @@ mod tests {
     #[test]
     fn launcher_language_follows_windows_unless_explicitly_chosen() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         for (json, expected) in [
             ("{}", "auto"),
             (r#"{"language":"en"}"#, "en"),
@@ -1264,7 +1268,7 @@ mod tests {
             "launch": { "console": "series-x" }
         });
         for prefix in ["\u{feff}", "\u{feff}\u{feff}"] {
-            fs::write(dir.path().join("launcher-config.json"), format!("{prefix}{json}")).unwrap();
+            fs::write(dir.path().join("exvodka-config.json"), format!("{prefix}{json}")).unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert_eq!(loaded.paths.data_dir, data);
             assert_eq!(loaded.language, "de");
@@ -1276,7 +1280,7 @@ mod tests {
     fn migrates_legacy_rt_off_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
-            dir.path().join("launcher-config.json"),
+            dir.path().join("exvodka-config.json"),
             r#"{"launch": {"rt": "off"}}"#,
         )
         .unwrap();
@@ -1287,7 +1291,7 @@ mod tests {
     #[test]
     fn release_migration_never_persists_an_unverified_replacement() {
         let dir = tempfile::tempdir().unwrap();
-        let bundled = dir.path().join("vodka.exe");
+        let bundled = dir.path().join("exvodka.exe");
         let current = "926b76cb0a93-20261215054955";
         for name in ["missing.exe", "larp.exe"] {
             let original = dir.path().join(name);
@@ -1306,7 +1310,7 @@ mod tests {
     #[test]
     fn invalid_saved_values_are_repaired_before_they_block_saves() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         fs::write(
             &path,
             r##"{"language":"obsolete","launch":{"console":"series-z","resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":1e39,"streamBudget":511,"cardBudget":18446744073709551615,"dstorageCacheGb":18446744073709551615},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz","bg":"#123abc","obsolete":"#abcdef"}}}"##,
@@ -1348,7 +1352,7 @@ mod tests {
     #[test]
     fn repairs_legacy_default_before_profile_migration_and_repairs_inactive_profiles() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         fs::write(
             &path,
             r##"{"launch":{"resolution":"9999x9999"},"profiles":{"Old":{"launch":{"resolution":"8888x8888","dlssPreset":"Q","streamBudget":18446744073709551615,"cardBudget":511,"dstorageCacheGb":18446744073709551615,"dsTriggerStrength":"max","dsLightbar":"strobe","keptMipsMb":0},"settings":{}}}}"##,
@@ -1384,7 +1388,7 @@ mod tests {
     fn migrates_legacy_larp_exe_to_vodka_exe() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
+        let vodka = dir.path().join("exvodka.exe");
         fs::write(&legacy, b"old").unwrap();
         fs::write(&vodka, format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"))).unwrap();
         let mut paths = Paths {
@@ -1423,8 +1427,8 @@ mod tests {
     #[test]
     fn save_preserves_an_unparseable_config_before_overwriting_it() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
-        let backup = dir.path().join("launcher-config.json.bak");
+        let path = dir.path().join("exvodka-config.json");
+        let backup = dir.path().join("exvodka-config.json.bak");
         // One trailing comma makes every profile and path in here unreadable.
         let corrupt = br#"{"activeProfile":"Profile 1","profiles":{"Profile 1":{}},}"#;
         fs::write(&path, corrupt).unwrap();
@@ -1440,14 +1444,14 @@ mod tests {
         config.language = "de".into();
         config.save(dir.path()).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), corrupt);
-        assert!(!dir.path().join("launcher-config.json.bak.1").exists());
+        assert!(!dir.path().join("exvodka-config.json.bak.1").exists());
 
         // Corrupting it again preserves the new bytes beside the old copy.
         fs::write(&path, b"{").unwrap();
         config.save(dir.path()).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), corrupt);
         assert_eq!(
-            fs::read(dir.path().join("launcher-config.json.bak.1")).unwrap(),
+            fs::read(dir.path().join("exvodka-config.json.bak.1")).unwrap(),
             b"{"
         );
     }
@@ -1456,10 +1460,10 @@ mod tests {
     fn save_preserves_invalid_utf8_config_bytes_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = [0xff, 0xfe, b'{', 0x80, b'}'];
-        fs::write(dir.path().join("launcher-config.json"), bytes).unwrap();
+        fs::write(dir.path().join("exvodka-config.json"), bytes).unwrap();
         Config::default().save(dir.path()).unwrap();
         assert_eq!(
-            fs::read(dir.path().join("launcher-config.json.bak")).unwrap(),
+            fs::read(dir.path().join("exvodka-config.json.bak")).unwrap(),
             bytes
         );
         assert!(Config::read_saved(dir.path()).unwrap().is_some());
@@ -1468,14 +1472,14 @@ mod tests {
     #[test]
     fn save_creates_no_backup_for_a_missing_or_parseable_config() {
         let dir = tempfile::tempdir().unwrap();
-        let backup = dir.path().join("launcher-config.json.bak");
+        let backup = dir.path().join("exvodka-config.json.bak");
         Config::default().save(dir.path()).unwrap();
         assert!(!backup.exists());
 
         // Parseable JSON with an invalid value is repaired on load, not
         // backed up on every save.
         fs::write(
-            dir.path().join("launcher-config.json"),
+            dir.path().join("exvodka-config.json"),
             concat!("\u{feff}\u{feff}", r#"{"launch":{"console":"bogus"}}"#),
         )
         .unwrap();
@@ -1486,11 +1490,11 @@ mod tests {
     #[test]
     fn failed_backup_leaves_unreadable_config_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         fs::write(&path, b"{").unwrap();
         let error = write_config(&path, b"{}", |_, bytes| {
             // A regular file cannot serve as the backup directory.
-            backup_unreadable(&path.join("launcher-config.json"), bytes)
+            backup_unreadable(&path.join("exvodka-config.json"), bytes)
         })
         .unwrap_err();
         assert!(error.to_string().contains("Preserving unreadable"));
@@ -1500,7 +1504,7 @@ mod tests {
     #[test]
     fn save_refuses_to_overwrite_a_config_changed_after_backup() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         fs::write(&path, b"{").unwrap();
         let edited = br#"{"language":"de"}"#;
         let error = write_config(&path, b"{}", |path, bytes| {
@@ -1511,7 +1515,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("changed while saving"));
         assert_eq!(fs::read(path).unwrap(), edited);
-        assert_eq!(fs::read(dir.path().join("launcher-config.json.bak")).unwrap(), b"{");
+        assert_eq!(fs::read(dir.path().join("exvodka-config.json.bak")).unwrap(), b"{");
     }
 
     #[cfg(windows)]
@@ -1557,10 +1561,10 @@ mod tests {
         config.launch.kept_mips_mb = Some(1);
         assert!(config.validate().is_ok());
 
-        // Existing launcher-config.json with a saved small value (e.g. `8`)
+        // Existing exvodka-config.json with a saved small value (e.g. `8`)
         // resets to None (Default) on load so the user auto-recovers.
         fs::write(
-            dir.path().join("launcher-config.json"),
+            dir.path().join("exvodka-config.json"),
             r#"{"launch": {"cardBudget": 8, "streamBudget": 16}}"#,
         )
         .unwrap();

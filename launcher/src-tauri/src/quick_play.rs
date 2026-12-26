@@ -264,17 +264,17 @@ mod tests {
             });
             assert_eq!(result.unwrap_err(), "preflight failed");
         }
-        std::fs::write(dir.path().join("launcher-config.json"), "{").unwrap();
+        std::fs::write(dir.path().join("exvodka-config.json"), "{").unwrap();
         let error =
             guarded_start(&state, None, |_| panic!("launched with invalid config")).unwrap_err();
-        assert!(error.contains("launcher-config.json"));
+        assert!(error.contains("exvodka-config.json"));
     }
 
     #[test]
     fn forwarded_play_cannot_migrate_or_start_during_update_or_handoff() {
         let dir = tempfile::tempdir().unwrap();
         let state = Launcher::new(dir.path().to_owned());
-        let path = dir.path().join("launcher-config.json");
+        let path = dir.path().join("exvodka-config.json");
         let original = br#"{"language":"obsolete"}"#;
         std::fs::write(&path, original).unwrap();
         let forwarded = || guarded_start(&state, None, |_| panic!("launched during update"));

@@ -482,8 +482,8 @@ pub(crate) fn export(config: Config, path: &Path) -> Result<()> {
     ensure!(
         !path
             .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("launcher-config.json")),
-        "Choose a different name from launcher-config.json."
+            .is_some_and(|name| name.eq_ignore_ascii_case("exvodka-config.json")),
+        "Choose a different name from exvodka-config.json."
     );
     // Default too: F10 can change settings.ini while it stays selected.
     let settings = if config.paths.data_dir.as_os_str().is_empty() {
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(file["name"], "Default");
         assert_eq!(file["settings"]["frame_rate"], "40");
         // Export changes nothing: Default stays selected and nothing is saved.
-        assert!(!root.path().join("launcher-config.json").exists());
+        assert!(!root.path().join("exvodka-config.json").exists());
     }
 
     #[test]
@@ -919,7 +919,7 @@ mod tests {
         let original = b"[picture]\nupscaler = dlss\n";
         settings::atomic_write(&path, original).unwrap();
         let (config, _) = edit(root.path(), config, Action::Create("New".into())).unwrap();
-        let bad_base = root.path().join("launcher-config.json");
+        let bad_base = root.path().join("exvodka-config.json");
         assert!(edit(&bad_base, config, Action::Select("Default".into())).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
     }
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(edit(base, config.clone(), Action::Rename("éCO".into())).is_err());
         assert!(edit(base, config.clone(), Action::Select("Missing".into())).is_err());
         assert_eq!(stored(Config::load(base).unwrap()), config);
-        assert!(export(config, &base.join("launcher-config.json")).is_err());
+        assert!(export(config, &base.join("exvodka-config.json")).is_err());
     }
 
     #[test]
@@ -1079,7 +1079,7 @@ mod tests {
         fs::write(&path, "[] trailing").unwrap();
         let error = edit(root.path(), Config::default(), Action::Import(path)).unwrap_err();
         assert_eq!(error.to_string(), "invalid-profile");
-        assert!(!root.path().join("launcher-config.json").exists());
+        assert!(!root.path().join("exvodka-config.json").exists());
     }
 
     #[test]
@@ -1113,7 +1113,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
         fs::write(
-            base.join("launcher-config.json"),
+            base.join("exvodka-config.json"),
             r#"{"activeProfile":"Mine","launch":{"cardBudget":8,"streamBudget":512},
                 "profiles":{"Old":{"launch":{"cardBudget":511,"streamBudget":16,"keptMipsMb":1},"settings":{}}}}"#,
         ).unwrap();
@@ -1257,7 +1257,7 @@ mod tests {
             error(&" ".repeat(MAX_PROFILE_BYTES as usize + 1)),
             "invalid-profile"
         );
-        assert!(!root.path().join("launcher-config.json").exists());
+        assert!(!root.path().join("exvodka-config.json").exists());
     }
 
     #[test]
@@ -1320,7 +1320,7 @@ mod tests {
         ] {
             fs::write(&path, bytes).unwrap();
             assert!(edit(base, Config::default(), Action::Import(path.clone())).is_err());
-            assert!(!base.join("launcher-config.json").exists());
+            assert!(!base.join("exvodka-config.json").exists());
         }
     }
 
@@ -1336,7 +1336,7 @@ mod tests {
         let original = b"[picture]\nframe_rate = 60\n";
         settings::atomic_write(&ini, original).unwrap();
         let (config, _) = edit(base, config, Action::Create("Current".into())).unwrap();
-        let saved = fs::read(base.join("launcher-config.json")).unwrap();
+        let saved = fs::read(base.join("exvodka-config.json")).unwrap();
         for launch in [
             json!({"unknown":true}),
             json!({"console":"unknown"}),
@@ -1386,7 +1386,7 @@ mod tests {
             );
         }
         assert_eq!(fs::read(&ini).unwrap(), original);
-        assert_eq!(fs::read(base.join("launcher-config.json")).unwrap(), saved);
+        assert_eq!(fs::read(base.join("exvodka-config.json")).unwrap(), saved);
     }
 
     #[test]
@@ -1485,7 +1485,7 @@ mod tests {
         let data = config.paths.data_dir.clone();
         let ini = settings::path(&data);
         config.save(base).unwrap();
-        let file = base.join("launcher-config.json");
+        let file = base.join("exvodka-config.json");
         let before = fs::read(&file).unwrap();
 
         settings::save(&data, &Values::from([("controller_speaker".into(), "both".into())])).unwrap();
@@ -1566,7 +1566,7 @@ mod tests {
         let saved_dir = root.path().join("saved");
         fs::create_dir_all(&saved_dir).unwrap();
         fs::write(
-            saved_dir.join("launcher-config.json"),
+            saved_dir.join("exvodka-config.json"),
             r#"{"activeProfile":"Default","profiles":{"Clean":{"launch":{},"settings":{"raw_reflections":"off","frame_rate":"60"}},"Keep":{"launch":{},"settings":{"raw_reflections":"on"}}}}"#,
         )
         .unwrap();
