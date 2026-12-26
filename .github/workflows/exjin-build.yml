@@ -138,17 +138,30 @@ jobs:
       - name: Run hosted runtime and shader-cache regression suites (hardware unverified)
         run: .\scripts\check.ps1 -Scope Runtime -HostedRunner
       - name: Capture 0xc0000005 stack (diagnostic only, not hardware validation)
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 10
         run: |
+          $log = Join-Path $env:RUNNER_TEMP 'crash-diagnostic.log'
+          'Diagnostic only. This is NOT hardware validation.' | Tee-Object -FilePath $log
+          'Diagnostic only, NOT hardware validation. Skipped GPU tests and access violations are not passes.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          if (-not (Test-Path -LiteralPath $cdb)) { Write-Host '::warning::cdb unavailable; no crash stack collected'; exit 0 }
+          if (-not (Test-Path -LiteralPath $cdb)) { '::warning::cdb unavailable; no crash stack collected' | Tee-Object -FilePath $log -Append; exit 0 }
           $exe = cargo test --locked --lib -p larp-gpu --no-run --message-format=json |
             ForEach-Object { $_ | ConvertFrom-Json } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'larp_gpu' -and $_.executable } |
             Select-Object -ExpandProperty executable -First 1
           if (-not $exe) { throw 'larp-gpu test executable not found' }
-          & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture
+          & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $log -Append
+          if (Select-String -LiteralPath $log -Pattern 'code c0000005' -Quiet) { Write-Host '::error::Access violation reproduced; see the crash diagnostic artifact' }
+      - name: Retain crash diagnostic log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exjin-crash-diagnostic
+          path: ${{ runner.temp }}/crash-diagnostic.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: Test all launcher settings, profiles and updater behavior
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
