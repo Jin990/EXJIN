@@ -1403,7 +1403,15 @@ mod tests {
         )
         .unwrap();
         let error = edit(&file, config, Action::Import(file.clone())).unwrap_err();
-        assert!(error.to_string().contains("Creating"), "{error:#}");
+        // The same file-as-directory fixture fails during config read on Linux
+        // and may fail during parent creation on Windows. Either way it must
+        // be the config save that fails, and the newly written INI is removed.
+        let message = error.to_string();
+        assert!(
+            (message.starts_with("Opening ") || message.starts_with("Creating "))
+                && message.contains(file.to_string_lossy().as_ref()),
+            "{error:#}"
+        );
         assert!(!ini.exists());
     }
 

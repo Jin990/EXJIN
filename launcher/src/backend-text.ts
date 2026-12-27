@@ -1,4 +1,4 @@
-import { getLanguage, t } from './i18n'
+import { getLanguage, hasTranslation, t } from './i18n'
 
 // The native launcher sends these formatted status strings over IPC. Localize
 // known messages for display only; the diagnostic log still receives the original.
@@ -25,7 +25,7 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Downloading VODKA v([^\s]+)…$/, 'Downloading VODKA v{0}…'],
   [/^Installing VODKA v([^\s]+)…$/, 'Installing VODKA v{0}…'],
   // As `updater.rs` sends it: an ASCII hyphen and three dots.
-  [/^Installed v([^\s]+) - restarting VODKA\.\.\.$/, 'Updated to v{0} — restarting VODKA…'],
+  [/^Installed v([^\s]+) - restarting (?:VODKA|EXJIN)\.\.\.$/, 'Updated to v{0} — restarting VODKA…'],
   [/^Verifying (.+)$/, 'Verifying {0}'],
   [/^System managed, but only ([\d.]+) GB free on (.+?) — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455\.$/, "System managed, but only {0} GB free on {1} — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455."],
   [/^Custom and small \(up to (\d+) GB; commit limit ~(\d+) GB\)\. The game and shader compiler can crash with os error 1455 \/ 0xC0000409 when commit runs out\.$/, "Custom and small (up to {0} GB; commit limit ~{1} GB). The game and shader compiler can crash with os error 1455 / 0xC0000409 when commit runs out."],
@@ -75,14 +75,14 @@ export function backendText(source: string): string {
   if (conflict) return t('The selected core differs from this installation. Select {0}.', conflict[1])
   const script = /^Missing or linked launcher script: (.+)$/.exec(source)
   if (script) return t('Missing or linked launcher script: {0}', script[1])
-  const widePack = /^(?:Warning: )?shader-replace matches launcher build (\S+) \(9-bit wide-tile format\)\. The selected vodka\.exe (.+)$/.exec(source)
+  const widePack = /^(?:Warning: )?shader-replace matches launcher build (\S+) \(9-bit wide-tile format\)\. The selected (?:exjin|exvodka|vodka)\.exe (.+)$/.exec(source)
   if (widePack) {
     const other = /^is (.+?)\. Mixing tile formats across releases /.exec(widePack[2])
-    if (other) return t('shader-replace uses 9-bit tiles (build {0}). The selected exvodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.', widePack[1], other[1])
-    if (widePack[2].startsWith('has no matching release stamp (custom/dev build).')) return t('shader-replace uses 9-bit tiles (build {0}). This custom/dev exvodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official exvodka.exe from this release.', widePack[1])
+    if (other) return t('shader-replace uses 9-bit tiles (build {0}). The selected exjin.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.', widePack[1], other[1])
+    if (widePack[2].startsWith('has no matching release stamp (custom/dev build).')) return t('shader-replace uses 9-bit tiles (build {0}). This custom/dev exjin.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official exjin.exe from this release.', widePack[1])
   }
-  const incomplete = /^Incomplete bundled shader pack \((\d+) missing\) in (.+)\. This is the shader-replace folder next to the selected vodka\.exe: .*Missing files: (.+)$/.exec(source)
-  if (incomplete) return t('Incomplete bundled shader pack ({0} missing) in {1}. Restore the matching pack or select the new exvodka.exe in Settings → Launcher → Folders → VODKA core. Missing files: {2}', incomplete[1], incomplete[2], incomplete[3])
+  const incomplete = /^Incomplete bundled shader pack \((\d+) missing\) in (.+)\. This is the shader-replace folder next to the selected (?:exjin|exvodka|vodka)\.exe: .*Missing files: (.+)$/.exec(source)
+  if (incomplete) return t('Incomplete bundled shader pack ({0} missing) in {1}. Restore the matching pack or select the new exjin.exe in Settings → Launcher → Folders → VODKA core. Missing files: {2}', incomplete[1], incomplete[2], incomplete[3])
   const oldShaders = /^(?:Warning: )?The selected shader folder (.+) holds files from an older VODKA release\. This version cannot start with them, and reinstalling does not change the setting\. (.+)$/s.exec(source)
   if (oldShaders) return t('The selected shader folder {0} holds files from an older VODKA release. This version cannot start with them, and reinstalling does not change the setting.', oldShaders[1]) + ' ' + t(oldShaders[2])
   const override = /^The environment variable LARP_SHADER_REPLACE selects the shader folder (.+)\. Remove the variable and restart VODKA to use the bundled shaders\.$/s.exec(source)
@@ -94,9 +94,9 @@ export function backendText(source: string): string {
   const gpu = /^(\d+) adapter\(s\): (.+)\. Guest selection unverified\.$/.exec(source)
   if (gpu) return t('{0} adapter(s): {1}. Guest selection unverified.', gpu[1], gpu[2])
   // The expected directory can contain parentheses and is only shown here.
-  const missingShaders = /^Missing 'shader-replace' folder next to vodka\.exe \((.+)\)\. Extract the full exvodka-win64\.zip archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
+  const missingShaders = /^Missing 'shader-replace' folder next to (?:exjin|exvodka|vodka)\.exe \((.+)\)\. Extract the full exjin-win64\.zip archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
   if (missingShaders) {
-    return t('Missing shader-replace folder next to exvodka.exe. Extract the full exvodka-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
+    return t('Missing shader-replace folder next to exjin.exe. Extract the full exjin-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
   }
   const singleKey = /^([A-Za-z0-9_]+) accepts only one key\. Remove extra bindings before saving\.$/.exec(source)
   if (singleKey) return t('{0}: {1}', singleKey[1], t('Keep only one key for this action.'))
@@ -117,9 +117,12 @@ export function backendText(source: string): string {
     const detail = failure ? t('VIrage failed ({0})', failure[1]) : t(missingReport[1])
     return t('{0}. Open the run folder to inspect runner-errors.log.', detail)
   }
-  let text = t(source)
+  if (hasTranslation(source)) return t(source)
+  let text = source
+  let matched = false
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {
+      matched = true
       const values = args.slice(0, -2).map(String)
       if (template.startsWith('Recommended for ') || template.startsWith('Matches the recommendation ')) {
         values[1] = t(values[1])
@@ -129,5 +132,5 @@ export function backendText(source: string): string {
       return t(template, ...values)
     })
   }
-  return text
+  return matched ? text : t(source)
 }

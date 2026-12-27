@@ -18,7 +18,7 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// ExVodka's independent EX mark, matching the launcher artwork.
+/// EXJIN's independent XJ mark, matching the launcher artwork.
 pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
     if !size.is_finite() || size <= 0.0 {
         return;
@@ -26,15 +26,13 @@ pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
     let scale = size / 256.0;
     canvas.rounded(
         Rect::new(at.x + 8.0 * scale, at.y + 8.0 * scale, 240.0 * scale, 240.0 * scale),
-        40.0 * scale,
-        Rgb::hex(0x141210),
+        48.0 * scale,
+        Rgb::hex(0x151d28),
     );
-    // Same two closed polygons as the independent launcher EX icon.
-    let e = [(42,65),(119,65),(119,86),(64,86),(64,116),(110,116),
-        (110,137),(64,137),(64,170),(119,170),(119,191),(42,191)];
-    let x = [(130,65),(157,65),(179,105),(201,65),(228,65),(193,127),
-        (230,191),(203,191),(179,149),(155,191),(128,191),(165,127)];
-    for glyph in [&e[..], &x[..]] {
+    // Same closed X and J polygons as the launcher artwork.
+    let x = [(40,62),(71,62),(105,113),(139,62),(170,62),(121,129),(167,194),(136,194),(105,145),(72,194),(40,194),(89,129)];
+    let j = [(184,62),(216,62),(216,154),(185,194),(163,194),(184,164)];
+    for glyph in [&x[..], &j[..]] {
         let points: Vec<Point> = glyph.iter().map(|&(x, y)|
             Point::new(at.x + x as f32 * scale, at.y + y as f32 * scale)).collect();
         canvas.polygon(&points, theme.accent);

@@ -132,21 +132,21 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
             assert!(!use_legacy_directory(&install, false));
             fs::create_dir(install.join("cache")).unwrap();
             fs::create_dir(install.join("data")).unwrap();
-            fs::write(install.join("exvodka.exe"), "").unwrap();
+            fs::write(install.join("exjin.exe"), "").unwrap();
             fs::write(install.join(GAME_EXE), "").unwrap();
             assert_eq!(initial().game_dir, install);
             assert_eq!(initial().data_dir, base.join("data"));
 
             fs::write(game.join(GAME_EXE), "").unwrap();
             fs::write(game.join("bindings.ini"), "").unwrap();
-            fs::write(game.join("exvodka.exe"), "").unwrap();
+            fs::write(game.join("exjin.exe"), "").unwrap();
             fs::create_dir(game.join("data")).unwrap();
             fs::create_dir(game.join("cache")).unwrap();
             assert_eq!(
                 initial(),
                 Paths {
                     game_dir: game.clone(),
-                    larp_exe: install.join("exvodka.exe"),
+                    larp_exe: install.join("exjin.exe"),
                     bindings: base.join("data/bindings.ini"),
                     data_dir: base.join("data"),
                     cache_dir: base.join("cache"),
@@ -210,18 +210,18 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
     let stamp = format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"));
-    fs::write(old.join("exvodka.exe"), &stamp).unwrap();
-    fs::write(root.join("exvodka.exe"), &stamp).unwrap();
+    fs::write(old.join("exjin.exe"), &stamp).unwrap();
+    fs::write(root.join("exjin.exe"), &stamp).unwrap();
     let mut paths = Paths {
         larp_exe: old.join("LARP.EXE"),
         ..Paths::default()
     };
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, old.join("exvodka.exe"));
+    assert_eq!(paths.larp_exe, old.join("exjin.exe"));
     assert!(!config::migrate_core_exe(&mut paths, Some(root)));
     paths.larp_exe = old.join("missing.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, root.join("exvodka.exe"));
+    assert_eq!(paths.larp_exe, root.join("exjin.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
@@ -235,7 +235,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         )
         .unwrap();
         let loaded = Config::load(root).unwrap();
-        assert_eq!(loaded.paths.larp_exe, old.join("exvodka.exe"));
+        assert_eq!(loaded.paths.larp_exe, old.join("exjin.exe"));
         assert_eq!(loaded.language, "auto");
         assert_eq!(loaded.launch.game_language, "auto");
         assert_eq!(loaded.launch.rt, "hardware");
@@ -339,7 +339,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
         GAME_EXE,
         "custom.EXE",
         "larp-launcher.exe",
-        "exvodka-launcher.exe",
+        "exjin-launcher.exe",
         "file.INI",
         "file.DLL",
     ] {
@@ -403,7 +403,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
     }
     for name in [
         "larp-launcher.exe",
-        "exvodka-launcher.exe",
+        "exjin-launcher.exe",
         "file.INI",
         "missing.exe",
     ] {

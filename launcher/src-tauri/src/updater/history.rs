@@ -10,11 +10,11 @@ pub(super) fn stable(tag: &str) -> Option<SemVer> {
     (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
 }
 
-fn rollback_version(tag: &str) -> Result<SemVer> {
+fn rollback_version(tag: &str, current_version: &str) -> Result<SemVer> {
     let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
-            && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
+            && version < parse_semver(current_version).context("Invalid launcher version")?,
         "Choose an older VODKA release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
@@ -32,8 +32,8 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 }
 
 fn fetch<T: DeserializeOwned>(suffix: &str) -> Result<T> {
-    // Private fork: upstream releases are not compatible ExVodka updates.
-    ensure!(false, "Automatic updates are disabled for ExVodka test builds. Use the ExVodka GitHub Releases page.");
+    // Private fork: upstream releases are not compatible EXJIN updates.
+    ensure!(false, "Automatic updates are disabled for EXJIN test builds. Use the EXJIN GitHub Releases page.");
     let client = http_client(Duration::from_secs(20))?;
     let request = client.get(format!("{RELEASE_API}{suffix}")).header("Accept", "application/json");
     let name = RELEASE_HOST;
@@ -119,14 +119,14 @@ pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
-    rollback_version(tag)?;
+    rollback_version(tag, CURRENT_VERSION)?;
     release(Some(tag)).with_context(|| format!("Could not verify {tag}"))
 }
 
-fn eligible(releases: Vec<ReleaseMetadata>) -> Vec<UpdateInfo> {
+fn eligible(releases: Vec<ReleaseMetadata>, current_version: &str) -> Vec<UpdateInfo> {
     let mut versions = std::collections::BTreeMap::new();
     for release in releases {
-        if let Ok(version) = rollback_version(&release.tag_name)
+        if let Ok(version) = rollback_version(&release.tag_name, current_version)
             && let Ok(info) = info(release, None)
         {
             versions.entry(version).or_insert(info);
@@ -136,7 +136,7 @@ fn eligible(releases: Vec<ReleaseMetadata>) -> Vec<UpdateInfo> {
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
-    Ok(eligible(fetch("?limit=100")?))
+    Ok(eligible(fetch("?limit=100")?, CURRENT_VERSION))
 }
 
 // The checksum authenticates the ZIP against the release metadata. Check the
@@ -222,6 +222,10 @@ mod tests {
 
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
+        // The legacy upstream history has its own version range. EXJIN v0.1.5
+        // cannot roll back to those builds; test this dormant helper with a
+        // synthetic later upstream version rather than the EXJIN Cargo version.
+        const FIXTURE_CURRENT: &str = "0.6.0";
         for tag in [
             "0.5.0",
             "v0.5",
@@ -233,11 +237,12 @@ mod tests {
             "v0.5.1-beta",
             "v0.4.14",
             "v999.0.0",
-            &format!("v{CURRENT_VERSION}"),
+            &format!("v{FIXTURE_CURRENT}"),
         ] {
-            assert!(rollback_version(tag).is_err(), "{tag}");
+            assert!(rollback_version(tag, FIXTURE_CURRENT).is_err(), "{tag}");
         }
-        assert!(rollback_version("v0.4.15").is_ok());
+        assert!(rollback_version("v0.4.15", FIXTURE_CURRENT).is_ok());
+        assert!(rollback_version("v0.4.15", "0.1.5").is_err());
     }
 
     #[test]
@@ -252,7 +257,7 @@ mod tests {
         input[6].assets.pop();
         input[7].assets.remove(0);
         assert_eq!(
-            eligible(input)
+            eligible(input, "0.6.0")
                 .into_iter()
                 .map(|i| i.latest_version)
                 .collect::<Vec<_>>(),

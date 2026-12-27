@@ -1,14 +1,15 @@
-//! Public ExVodka releases use HTTPS without login; private test releases use GitHub CLI.
-//! Only metadata and assets from the fixed ExVodka repository are accepted.
+//! Public EXJIN releases use HTTPS without login; private test releases use GitHub CLI.
+//! Only metadata and assets from the fixed EXJIN repository are accepted.
 //! The launcher does not receive or store a GitHub token.
 use super::*;
 use std::process::{Command, Stdio};
 
-const REPO: &str = "repos/Jin990/ExVodka";
+const REPO: &str = "repos/Jin990/EXJIN";
 const HOST: &str = "api.github.com";
-const PAGE: &str = "https://github.com/Jin990/ExVodka/releases";
-const MIN_VERSION: &str = "0.1.2";
-const ASSET_PREFIX: &str = "https://api.github.com/repos/Jin990/ExVodka/releases/assets/";
+const PAGE: &str = "https://github.com/Jin990/EXJIN/releases";
+// Earlier releases have differently named executable pairs; install those manually.
+const MIN_VERSION: &str = "0.1.5";
+const ASSET_PREFIX: &str = "https://api.github.com/repos/Jin990/EXJIN/releases/assets/";
 
 #[derive(Deserialize)]
 struct Release {
@@ -40,7 +41,7 @@ fn cli() -> Result<Command> {
              root.join("Programs").join("GitHub CLI").join("gh.exe")]
         })
         .find(|path| path.is_absolute() && path.is_file())
-        .context("GitHub CLI is required for private ExVodka updates. Install GitHub CLI and run gh auth login.")?;
+        .context("GitHub CLI is required for private EXJIN updates. Install GitHub CLI and run gh auth login.")?;
     let mut command = Command::new(gh);
     #[cfg(windows)]
     {
@@ -62,7 +63,7 @@ fn known_version(tag: &str) -> Option<SemVer> {
 fn info(release: Release) -> Result<UpdateInfo> {
     let tag = &release.tag_name;
     ensure!(!release.prerelease && known_version(tag).is_some(),
-        "Not a versioned ExVodka release");
+        "Not a versioned EXJIN release");
     let asset = |name: &str, max: u64| -> Result<&Asset> {
         let mut matches = release.assets.iter().filter(|asset| asset.name.eq_ignore_ascii_case(name));
         let file = matches.next().with_context(|| format!("Missing {name}"))?;
@@ -96,7 +97,7 @@ fn public_client() -> Result<Client> {
         .referer(false)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
-        .user_agent(format!("ExVodka/{CURRENT_VERSION}"))
+        .user_agent(format!("EXJIN/{CURRENT_VERSION}"))
         .redirect(Policy::custom(|attempt| {
             let url = attempt.url();
             if attempt.previous().len() <= 3
@@ -110,13 +111,13 @@ fn public_client() -> Result<Client> {
                 attempt.error("Unexpected GitHub asset redirect")
             }
         }))
-        .build().context("Creating ExVodka public updater")
+        .build().context("Creating EXJIN public updater")
 }
 
 fn public_url(version: &str, name: &str) -> Result<String> {
     let tag = format!("v{version}");
-    ensure!(known_version(&tag).is_some(), "Invalid ExVodka release version");
-    ensure!(matches!(name, ASSET_NAME | CHECKSUMS_NAME), "Invalid ExVodka asset name");
+    ensure!(known_version(&tag).is_some(), "Invalid EXJIN release version");
+    ensure!(matches!(name, ASSET_NAME | CHECKSUMS_NAME), "Invalid EXJIN asset name");
     Ok(format!("{PAGE}/download/{tag}/{name}"))
 }
 
@@ -142,7 +143,7 @@ fn collect_releases(releases: Vec<Release>, public: bool) -> Result<Vec<UpdateIn
                 entry.asset_url = Some(public_url(&entry.latest_version, ASSET_NAME)?);
                 entry.checksums_url = Some(public_url(&entry.latest_version, CHECKSUMS_NAME)?);
             }
-            ensure!(versions.insert(version, entry).is_none(), "Duplicate ExVodka release version");
+            ensure!(versions.insert(version, entry).is_none(), "Duplicate EXJIN release version");
         }
     }
     Ok(versions.into_values().rev().collect())
@@ -151,7 +152,7 @@ fn collect_releases(releases: Vec<Release>, public: bool) -> Result<Vec<UpdateIn
 fn private_releases() -> Result<Vec<UpdateInfo>> {
     let output = cli()?.arg(format!("{REPO}/releases?per_page=100")).output()
         .context("Starting GitHub CLI")?;
-    ensure!(output.status.success(), "Cannot access private ExVodka releases. Run gh auth status and check repository access.");
+    ensure!(output.status.success(), "Cannot access private EXJIN releases. Run gh auth status and check repository access.");
     ensure!(output.stdout.len() <= 8 * 1024 * 1024, "Release metadata exceeds size limit");
     let releases: Vec<Release> = serde_json::from_slice(&output.stdout).context("Reading GitHub releases")?;
     collect_releases(releases, false)
@@ -160,20 +161,20 @@ fn private_releases() -> Result<Vec<UpdateInfo>> {
 fn read_releases() -> Result<Vec<UpdateInfo>> {
     match public_releases() {
         Ok(entries) if !entries.is_empty() => Ok(entries),
-        _ => private_releases().context("No complete public ExVodka release found; private tests require GitHub CLI"),
+        _ => private_releases().context("No complete public EXJIN release found; private tests require GitHub CLI"),
     }
 }
 
 pub(super) fn latest() -> Result<UpdateInfo> {
-    read_releases()?.into_iter().next().context("No complete versioned ExVodka release found")
+    read_releases()?.into_iter().next().context("No complete versioned EXJIN release found")
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
-    let version = known_version(tag).context("Invalid ExVodka release version")?;
+    let version = known_version(tag).context("Invalid EXJIN release version")?;
     ensure!(version < parse_semver(CURRENT_VERSION).context("Invalid current version")?,
-        "Choose an older ExVodka release");
+        "Choose an older EXJIN release");
     read_releases()?.into_iter().find(|entry| format!("v{}", entry.latest_version) == tag)
-        .context("The requested ExVodka release is unavailable")
+        .context("The requested EXJIN release is unavailable")
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
@@ -183,7 +184,7 @@ pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
 }
 
 fn asset_id(url: &str) -> Result<u64> {
-    let tail = url.strip_prefix(ASSET_PREFIX).context("Asset is outside the ExVodka repository")?;
+    let tail = url.strip_prefix(ASSET_PREFIX).context("Asset is outside the EXJIN repository")?;
     ensure!(!tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()), "Invalid asset ID");
     let id: u64 = tail.parse()?;
     ensure!(id > 0, "Invalid asset ID");
@@ -207,7 +208,7 @@ fn download_asset(url: &str, version: &str, name: &str, dir: &Path, max: u64) ->
         .arg(format!("{REPO}/releases/assets/{id}"))
         .args(["--header", "Accept: application/octet-stream"])
         .stdout(Stdio::from(temp.as_file().try_clone()?))
-        .output().context("Downloading private ExVodka release asset")?;
+        .output().context("Downloading private EXJIN release asset")?;
     ensure!(output.status.success(), "GitHub CLI could not download the private release asset");
     let size = temp.as_file().metadata()?.len();
     ensure!((1..=max).contains(&size), "Invalid downloaded asset size");
@@ -217,11 +218,11 @@ fn download_asset(url: &str, version: &str, name: &str, dir: &Path, max: u64) ->
 pub(super) fn download(app: &AppHandle, info: &UpdateInfo, dir: &Path) -> Result<NamedTempFile> {
     let sums_url = info.checksums_url.as_deref().context("Missing checksum asset")?;
     let zip_url = info.asset_url.as_deref().context("Missing archive asset")?;
-    emit_progress(app, "checking", "Fetching ExVodka checksums…", 0, info.asset_size);
+    emit_progress(app, "checking", "Fetching EXJIN checksums…", 0, info.asset_size);
     let sums = download_asset(sums_url, &info.latest_version, CHECKSUMS_NAME, dir, 64 * 1024)?;
     let expected = parse_checksum(&fs::read_to_string(sums.path())?, ASSET_NAME)
         .context("Release does not contain a valid archive checksum")?;
-    emit_progress(app, "downloading", "Downloading ExVodka update…", 0, info.asset_size);
+    emit_progress(app, "downloading", "Downloading EXJIN update…", 0, info.asset_size);
     let mut zip = download_asset(zip_url, &info.latest_version, ASSET_NAME, dir, MAX_RELEASE_ZIP)?;
     let size = zip.as_file().metadata()?.len();
     ensure!(Some(size) == info.asset_size, "Release download size differs from metadata");
@@ -229,7 +230,7 @@ pub(super) fn download(app: &AppHandle, info: &UpdateInfo, dir: &Path) -> Result
     let mut hasher = Sha256::new();
     std::io::copy(zip.as_file_mut(), &mut hasher)?;
     zip.as_file_mut().seek(SeekFrom::Start(0))?;
-    emit_progress(app, "verifying", "Verifying ExVodka SHA-256…", size, Some(size));
+    emit_progress(app, "verifying", "Verifying EXJIN SHA-256…", size, Some(size));
     verify_checksum(hasher, &expected)?;
     Ok(zip)
 }
@@ -238,8 +239,9 @@ pub(super) fn download(app: &AppHandle, info: &UpdateInfo, dir: &Path) -> Result
 mod tests {
     use super::*;
     #[test]
-    fn only_versioned_exvodka_builds() {
-        assert!(known_version("v0.1.2").is_some());
+    fn only_versioned_exjin_builds() {
+        assert!(known_version("v0.1.5").is_some());
+        assert!(known_version("v0.1.4").is_none());
         assert!(known_version("v0.1.1").is_none());
         assert!(known_version("exvodka-v0.1.1-build-5").is_none());
         assert!(known_version("v0.1.2-beta").is_none());
@@ -249,36 +251,36 @@ mod tests {
     fn only_private_repo_asset_ids() {
         assert_eq!(asset_id(&format!("{ASSET_PREFIX}123")).unwrap(), 123);
         for url in ["https://evil.example/123", "https://api.github.com/repos/other/repo/releases/assets/123",
-                    "https://api.github.com/repos/Jin990/ExVodka/releases/assets/1?x=2",
-                    "https://api.github.com/repos/Jin990/ExVodka/releases/assets/0"] {
+                    "https://api.github.com/repos/Jin990/EXJIN/releases/assets/1?x=2",
+                    "https://api.github.com/repos/Jin990/EXJIN/releases/assets/0"] {
             assert!(asset_id(url).is_err());
         }
     }
     #[test]
     fn public_downloads_use_fixed_release_urls() {
-        assert_eq!(public_url("0.1.3", ASSET_NAME).unwrap(),
-            "https://github.com/Jin990/ExVodka/releases/download/v0.1.3/exvodka-win64.zip");
-        assert!(public_url("0.1.3/../", ASSET_NAME).is_err());
-        assert!(public_url("0.1.3", "other.zip").is_err());
-        let draft = r#"{"tag_name":"v0.1.3","draft":true,"prerelease":false,
+        assert_eq!(public_url("0.1.5", ASSET_NAME).unwrap(),
+            "https://github.com/Jin990/EXJIN/releases/download/v0.1.5/exjin-win64.zip");
+        assert!(public_url("0.1.5/../", ASSET_NAME).is_err());
+        assert!(public_url("0.1.5", "other.zip").is_err());
+        let draft = r#"{"tag_name":"v0.1.5","draft":true,"prerelease":false,
             "name":"Test","body":null,"assets":[
-            {"id":123,"name":"exvodka-win64.zip","size":42},
+            {"id":123,"name":"exjin-win64.zip","size":42},
             {"id":456,"name":"SHA256SUMS.txt","size":90}]}"#;
         assert!(collect_releases(vec![serde_json::from_str(draft).unwrap()], true).unwrap().is_empty());
         let public = draft.replace("\"draft\":true", "\"draft\":false");
         let entries = collect_releases(vec![serde_json::from_str(&public).unwrap()], true).unwrap();
-        assert_eq!(entries[0].asset_url.as_deref(), Some("https://github.com/Jin990/ExVodka/releases/download/v0.1.3/exvodka-win64.zip"));
+        assert_eq!(entries[0].asset_url.as_deref(), Some("https://github.com/Jin990/EXJIN/releases/download/v0.1.5/exjin-win64.zip"));
     }
 
     #[test]
     fn metadata_requires_exact_assets() {
         let fixture = r#"{"tag_name":"v99.1.3","draft":true,"prerelease":false,
             "name":"Test","body":null,"assets":[
-              {"id":123,"name":"exvodka-win64.zip","size":42},
+              {"id":123,"name":"exjin-win64.zip","size":42},
               {"id":456,"name":"SHA256SUMS.txt","size":90}]}"#;
         let valid = info(serde_json::from_str(fixture).unwrap()).unwrap();
         assert!(valid.update_available);
-        assert_eq!(valid.asset_url.as_deref(), Some("https://api.github.com/repos/Jin990/ExVodka/releases/assets/123"));
+        assert_eq!(valid.asset_url.as_deref(), Some("https://api.github.com/repos/Jin990/EXJIN/releases/assets/123"));
         assert!(info(serde_json::from_str(&fixture.replace("SHA256SUMS.txt", "other.txt")).unwrap()).is_err());
         assert!(info(serde_json::from_str(&fixture.replace("\"id\":456", "\"id\":123")).unwrap()).is_err());
     }
