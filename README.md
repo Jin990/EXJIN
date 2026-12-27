@@ -6,6 +6,24 @@ EXJIN is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the orig
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
+## Current stable release — v0.1.4 (ExVodka)
+
+The current stable release line is **v0.1.4**, published under the legacy ExVodka identity. It is the recommended existing release for users who want to try EXJIN without installing the experimental v0.1.5 candidate. [Download v0.1.4](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+
+### Budget gaming laptop — owner-reported gameplay test
+
+| Test hardware / metric | Observed result |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3050 Laptop GPU (6 GB VRAM) |
+| CPU | Intel Core i5-13420H |
+| System RAM | 16 GB |
+| Real rendering FPS (before frame generation) | Approximately 14–22 FPS |
+| Observed VRAM consumption | Below 4.5 GB during the reported test |
+
+The project owner tested gameplay on this budget gaming laptop and reported that the release was working. The results demonstrate that playable operation is possible on this configuration despite its VRAM being below the upstream recommendation. These are owner-reported observations, not independently reproduced benchmarks or a guarantee for all low-end systems. Exact test duration, scene selection, driver version, graphics settings and frame-generation output were not recorded for this report. The VRAM figure is an observation, not a guaranteed maximum in every scene.
+
+The stable designation refers to the existing release channel and reported working configuration, not a guarantee of crash-free gameplay. The upcoming v0.1.5 rebrand remains under validation and is not covered by these results.
+
 ## Development status — experimental testing launcher
 
 > **EXJIN is still in active development and is not fully optimized.** You may experience stuttering, FPS drops, shader compilation delays, graphical glitches, startup failures or crashes. Performance varies by hardware, drivers and settings. We are working to improve stability, compatibility and performance over time.
