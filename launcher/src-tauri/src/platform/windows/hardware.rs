@@ -11,62 +11,88 @@ pub(super) struct Adapter {
     pub umd: Option<u64>,
 }
 
-// Keep setup, launch and diagnostics in the same DXGI preference order.
+// Mirror the runtime's DXGI ordering and hardware filter. If the preferred
+// enumeration is unavailable or empty, sort the basic list by dedicated VRAM.
 pub(super) fn adapters() -> Vec<Adapter> {
     use windows::{
         Win32::Graphics::Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-            IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
+            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
+            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice,
+            IDXGIFactory4, IDXGIFactory6,
         },
         core::Interface,
     };
 
     // SAFETY: DXGI owns the adapter handles and fills the descriptor and UMD version.
     unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
             return Vec::new();
         };
         let preferred = factory.cast::<IDXGIFactory6>().ok();
-        (0..)
-            .map_while(|index| {
-                match &preferred {
-                    Some(f) => f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-                        index,
-                        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                    ),
-                    None => factory.EnumAdapters1(index),
-                }
-                .ok()
-            })
-            .filter_map(|device| {
-                let desc = device.GetDesc1().ok()?;
-                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
-                    || (desc.DedicatedVideoMemory == 0
-                        && !matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086))
-                {
-                    return None;
-                }
-                // Never borrow another card's version when this query fails.
-                let umd = device
-                    .CheckInterfaceSupport(&IDXGIDevice::IID)
-                    .ok()
-                    .filter(|v| *v > 0)
-                    .map(|v| v as u64);
-                Some(Adapter {
-                    luid: desc.AdapterLuid,
-                    gpu: String::from_utf16_lossy(&desc.Description)
-                        .trim_end_matches('\0')
-                        .to_owned(),
-                    vendor: desc.VendorId,
-                    vram: desc.DedicatedVideoMemory,
-                    umd,
+        let enumerate = |high: bool| {
+            (0..)
+                .map_while(|index| {
+                    if let Some(f) = preferred.as_ref().filter(|_| high) {
+                        f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).ok()
+                    } else {
+                        factory.EnumAdapters1(index).ok()
+                    }
                 })
-            })
-            .collect()
+                .filter_map(|device| {
+                    let desc = device.GetDesc1().ok()?;
+                    if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                        || (desc.VendorId, desc.DeviceId) == (0x1414, 0x8c)
+                    {
+                        return None;
+                    }
+                    // Never borrow another card's version when this query fails.
+                    let umd = device.CheckInterfaceSupport(&IDXGIDevice::IID)
+                        .ok().filter(|v| *v > 0).map(|v| v as u64);
+                    Some(Adapter {
+                        luid: desc.AdapterLuid,
+                        gpu: String::from_utf16_lossy(&desc.Description)
+                            .trim_end_matches('\0').to_owned(),
+                        vendor: desc.VendorId,
+                        vram: desc.DedicatedVideoMemory,
+                        umd,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut cards = if preferred.is_some() { enumerate(true) } else { Vec::new() };
+        if cards.is_empty() {
+            cards = enumerate(false);
+            cards.sort_by_key(|card| std::cmp::Reverse(card.vram));
+        }
+        cards
     }
 }
 
+/// The host chooses the first usable discrete adapter in DXGI order, otherwise
+/// the first usable integrated adapter. Keep the unsupported first card only
+/// for PC Setup diagnostics, never for claiming GPU capabilities.
+pub(super) fn host_selection(
+    adapters: &[Adapter],
+    mut fit: impl FnMut(&Adapter) -> super::dxr::HostFit,
+) -> Option<(usize, bool)> {
+    use super::dxr::HostFit;
+    let mut integrated = None;
+    for (index, card) in adapters.iter().enumerate() {
+        match fit(card) {
+            HostFit::Discrete => return Some((index, true)),
+            HostFit::Integrated if integrated.is_none() => integrated = Some(index),
+            _ => {}
+        }
+    }
+    integrated.map(|index| (index, true))
+        .or_else(|| (!adapters.is_empty()).then_some((0, false)))
+}
+
 pub fn detect() -> Hardware {
+    detect_for_runner(None)
+}
+
+pub(crate) fn detect_for_runner(runner: Option<&std::path::Path>) -> Hardware {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
         Win32::System::SystemInformation::OSVERSIONINFOW,
@@ -89,16 +115,22 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
-    let mut hw = describe(adapters(), os);
+    let sibling = std::env::current_exe().ok();
+    let agility = runner.filter(|path| path.is_absolute() && path.is_file())
+        .or(sibling.as_deref()).and_then(super::dxr::agility_dir);
+    let cards = adapters();
+    let selected = host_selection(&cards, |card| {
+        super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart), agility.as_deref())
+    });
+    let mut hw = describe(cards, selected.filter(|&(_, usable)| usable).map(|(index, _)| index), os);
     (hw.display_width, hw.display_height) = super::primary_display().unzip();
     hw
 }
 
-fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
-    let mut cards = adapters.into_iter();
-    let primary = cards.next();
+fn describe(mut cards: Vec<Adapter>, selected: Option<usize>, os: String) -> Hardware {
+    let primary = selected.map(|index| cards.remove(index));
     let (driver, driver_version) = primary.as_ref().map(driver_versions).unwrap_or_default();
-    let additional_adapters = cards
+    let additional_adapters = cards.into_iter()
         .map(|card| AdditionalAdapter {
             driver_version: driver_versions(&card).1,
             gpu: card.gpu,
@@ -184,6 +216,50 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_info_and_optimizer_receive_the_usable_discrete_card() {
+        use super::super::dxr::HostFit::{Discrete, Integrated, Unusable};
+        for (vendor, name, arch) in [
+            (0x10de, "NVIDIA GeForce RTX 3050 6GB Laptop GPU", "ampere"),
+            (0x1002, "AMD Radeon RX 7600", "rdna3"),
+            (0x8086, "Intel Arc A770", "arc"),
+        ] {
+            let mut integrated = card(0x8086, None);
+            integrated.gpu = "Intel UHD Graphics".into();
+            integrated.vram = 128 << 20;
+            integrated.luid.LowPart = 1;
+            let mut discrete = card(vendor, Some((32u64 << 48) | (16 << 16) | 2147));
+            discrete.gpu = name.into();
+            discrete.vram = 6 << 30;
+            discrete.luid.LowPart = 2;
+            let cards = vec![integrated, discrete];
+            let pick = host_selection(&cards, |c| if c.luid.LowPart == 1 { Integrated } else { Discrete });
+            assert_eq!(pick, Some((1, true)));
+            assert_eq!(host_selection(&cards, |_| Unusable), Some((0, false)));
+            let hw = describe(cards, pick.filter(|&(_, usable)| usable).map(|(index, _)| index), "Windows".into());
+            assert_eq!(hw.gpu.as_deref(), Some(name));
+            assert_eq!(hw.vendor_id, Some(vendor));
+            assert_eq!(hw.arch, arch);
+            assert_eq!(hw.vram_bytes, Some(6 << 30));
+            assert_eq!(hw.additional_adapters.len(), 1);
+            assert_eq!(hw.additional_adapters[0].gpu, "Intel UHD Graphics");
+            if vendor == 0x10de {
+                assert_eq!(hw.driver.as_deref(), Some("621.47"));
+            }
+        }
+    }
+
+    #[test]
+    fn no_usable_adapter_does_not_advertise_unsupported_features() {
+        use super::super::dxr::HostFit::Unusable;
+        let cards = vec![card(0x10de, None)];
+        let selected = host_selection(&cards, |_| Unusable);
+        let hw = describe(cards, selected.filter(|&(_, usable)| usable).map(|(index, _)| index), "Windows".into());
+        assert!(hw.gpu.is_none() && hw.vendor_id.is_none() && hw.vram_bytes.is_none());
+        assert_eq!(hw.additional_adapters.len(), 1);
+        assert_eq!(host_selection(&[], |_| Unusable), None);
+    }
+
+    #[test]
     fn unavailable_versions_stay_with_their_own_adapter() {
         let hw = describe(
             vec![
@@ -191,6 +267,7 @@ mod tests {
                 card(0x10de, Some((32u64 << 48) | (15 << 16) | 7242)),
                 card(0x8086, Some(0)),
             ],
+            Some(0),
             "Windows".into(),
         );
         assert_eq!(hw.vendor_id, Some(0x1002));
@@ -203,7 +280,7 @@ mod tests {
             Some("32.0.15.7242 (NVIDIA 572.42)")
         );
         assert!(hw.additional_adapters[1].driver_version.is_none());
-        let empty = describe(vec![], "Windows".into());
+        let empty = describe(vec![], None, "Windows".into());
         assert!(empty.gpu.is_none() && empty.driver_version.is_none());
     }
 }

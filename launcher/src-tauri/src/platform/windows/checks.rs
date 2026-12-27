@@ -70,28 +70,13 @@ pub(crate) fn elevated_powershell(script: &str) -> Result<()> {
     Ok(())
 }
 
-/// The adapter the runtime's host device will use, as `crates/larp-gpu`'s
-/// `select_device` picks it: in DXGI's high-performance order (software
-/// adapters already left out), skip adapters that cannot make its device,
-/// and take the first usable discrete one, or else the first usable
-/// integrated one. With none usable, the first one is shown, so the row
-/// still names a card, marked unusable (`false`): no DXR query runs on it.
+/// Use the same adapter decision as the hardware snapshot and optimizer.
 fn select_adapter(
-    adapters: Vec<super::hardware::Adapter>,
-    mut fit: impl FnMut(&super::hardware::Adapter) -> super::dxr::HostFit,
+    mut adapters: Vec<super::hardware::Adapter>,
+    fit: impl FnMut(&super::hardware::Adapter) -> super::dxr::HostFit,
 ) -> Option<(super::hardware::Adapter, bool)> {
-    use super::dxr::HostFit;
-    let mut integrated = None;
-    let mut first = None;
-    for (index, card) in adapters.into_iter().enumerate() {
-        match fit(&card) {
-            HostFit::Discrete => return Some((card, true)),
-            HostFit::Integrated if integrated.is_none() => integrated = Some(card),
-            _ if index == 0 => first = Some(card),
-            _ => {}
-        }
-    }
-    integrated.map(|card| (card, true)).or(first.map(|card| (card, false)))
+    let (index, usable) = super::hardware::host_selection(&adapters, fit)?;
+    Some((adapters.remove(index), usable))
 }
 
 use crate::pcsetup::dxr::{Stage, TierQuery};

@@ -19,7 +19,7 @@ pub(crate) use profile::*;
 mod display;
 mod hardware;
 pub(crate) use display::{displays, primary_display};
-pub(crate) use hardware::detect;
+pub(crate) use hardware::{detect, detect_for_runner};
 pub(crate) use paths::*;
 
 use crate::config::Config;

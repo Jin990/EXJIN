@@ -183,15 +183,20 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 }
 
 #[tauri::command]
-async fn hardware_info() -> Reply<hardware::Hardware> {
-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+async fn hardware_info(state: State<'_, Launcher>) -> Reply<hardware::Hardware> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        let runner = Config::read_saved(&base).ok().flatten().map(|config| config.paths.larp_exe);
+        hardware::detect_for_runner(runner.as_deref())
+    }).await.map_err(|e| e.to_string())
 }
 
 // Read-only, fresh hardware snapshot for the opt-in optimizer. No OS or driver
 // settings are written. The GPU probe excludes the DXGI software adapter.
 #[tauri::command]
-async fn optimizer_hardware() -> Reply<serde_json::Value> {
-    async_runtime::spawn_blocking(|| {
+async fn optimizer_hardware(state: State<'_, Launcher>) -> Reply<serde_json::Value> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         let ram = {
             use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -203,7 +208,8 @@ async fn optimizer_hardware() -> Reply<serde_json::Value> {
         };
         #[cfg(not(windows))]
         let ram: Option<u64> = None;
-        serde_json::json!({ "hardware": hardware::detect(), "ramBytes": ram })
+        let runner = Config::read_saved(&base).ok().flatten().map(|config| config.paths.larp_exe);
+        serde_json::json!({ "hardware": hardware::detect_for_runner(runner.as_deref()), "ramBytes": ram })
     }).await.map_err(|e| e.to_string())
 }
 
