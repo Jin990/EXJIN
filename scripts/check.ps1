@@ -77,7 +77,24 @@ try {
                 'rrraw_gpu_water_bias_uses_a_dedicated_snapshot',
                 'a_texture_read_through_bindings_that_disagree_needs_a_barrier_of_the_list',
                 'a_copy_behind_a_count_of_zero_leaves_its_target_and_is_not_counted',
-                'own_layer_outputs_record_water_and_alpha_successes'
+                'own_layer_outputs_record_water_and_alpha_successes',
+                'rrraw_glass_attenuates_room_albedo_at_two_roughnesses',
+                'rrraw_glass_preserves_room_albedo_without_a_pane',
+                'rrraw_glass_roughness_reads_five_bits_above_the_low_x_normal',
+                'rrraw_record_chain_layers_water_then_glass_and_keeps_other_pixels',
+                'rrraw_record_chain_refuses_each_late_plan_before_recording',
+                'rrraw_camera_motion_reprojects_reflector_and_keeps_rough_primary_motion',
+                'a_clear_that_was_never_sent_leaves_no_older_frame_behind_a_skipped_copy',
+                'a_surface_counts_only_from_a_list_that_is_sent_ahead_of_the_evaluate',
+                'rrraw_only_a_lone_spark_forgets_the_frames_before_and_the_picture_is_clean',
+                'rrraw_snapshots_outlive_the_title_surface_and_are_empty_behind_a_skipped_program',
+                'rrraw_surfaces_bias_reads_the_frame_word_or_keeps_the_card_slice',
+                'rrraw_surfaces_bracket_enters_unordered_access_and_restores_the_exact_layout',
+                'rrraw_surfaces_layers_bracket_only_the_title_texture_left_in_unordered_access',
+                'rrraw_surfaces_layers_drop_a_bad_layer_and_mismatched_owners_without_failing',
+                'what_was_written_through_an_alias_is_no_surface',
+                'rrraw_water_guide_keeps_occluded_pixels_and_decodes_x_from_the_low_12_bits_like_the_gbuffer_and_glass',
+                'rrraw_water_roughness_masks_six_bits_and_adds_the_card_bias_at_0x264'
             )
             foreach ($test in $deviceTests) {
                 Write-Warning "HARDWARE UNVERIFIED (run locally): $test"
