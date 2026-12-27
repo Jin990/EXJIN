@@ -36,7 +36,7 @@ fn playtest_migrates_legacy_launch_settings_like_gui_without_saving() {
         cfg.launch.subrender_workers = workers;
         cfg.launch.rain_fix = false;
         cfg.rain_fix_default_v090 = false;
-        let path = root.join("exvodka-config.json");
+        let path = root.join(crate::config::CONFIG_FILE);
         let original = serde_json::to_vec(&cfg).unwrap();
         fs::write(&path, &original).unwrap();
         let saved = Config::read_saved(root).unwrap().unwrap();

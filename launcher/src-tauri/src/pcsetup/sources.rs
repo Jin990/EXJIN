@@ -100,7 +100,7 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
             name.contains("vodka")
                 || name.contains("larp")
                 || name.contains("exjin")
-                || dir.join("exjin-config.json").is_file()
+                || dir.join(crate::config::CONFIG_FILE).is_file()
                 || dir.join("exvodka-config.json").is_file()
                 || dir.join("exjin.exe").is_file()
         })
@@ -112,7 +112,7 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
 /// A path that the launcher configuration in `folder` names.
 fn remembered(folder: &Path, key: &str) -> Option<PathBuf> {
     // Legacy configurations are only read to discover importable save sources.
-    let file = ["exjin-config.json", "exvodka-config.json", "launcher-config.json"]
+    let file = [crate::config::CONFIG_FILE, "exvodka-config.json", "launcher-config.json"]
         .into_iter().map(|name| folder.join(name))
         .find(|file| fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()))?;
     // Not a link, a pipe or a device. A longer file does not parse.

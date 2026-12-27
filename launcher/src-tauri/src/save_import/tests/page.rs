@@ -141,7 +141,7 @@ fn manual_and_update_backups_preserve_dates_and_do_not_migrate_config() {
     let base = temp.path();
     let data = base.join("custom-data");
     let title = data.join(TITLE);
-    let config = base.join("exvodka-config.json");
+    let config = base.join(crate::config::CONFIG_FILE);
     let bytes = serde_json::to_vec(&serde_json::json!({
         "paths": { "dataDir": data }, "language": "unknown", "future": 1
     }))
@@ -245,7 +245,7 @@ fn locked_save_aborts_manual_and_update_backups_without_publishing_partial_files
     let title = data.join(TITLE);
     write(&title.join(LEGACY), b"original");
     write(
-        &temp.path().join("exvodka-config.json"),
+        &temp.path().join(crate::config::CONFIG_FILE),
         &serde_json::to_vec(&serde_json::json!({"paths":{"dataDir": data}})).unwrap(),
     );
     let lock = fs::File::options()

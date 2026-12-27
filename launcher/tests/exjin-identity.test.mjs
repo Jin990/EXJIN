@@ -35,3 +35,26 @@ test('new build, packaging and launcher agree on executable names', () => {
   assert.match(file('launcher/src-tauri/src/config.rs'), /eq_ignore_ascii_case\("exvodka\.exe"\)/)
   assert.match(file('launcher/src-tauri/src/config.rs'), /parent\.join\("exjin\.exe"\)/)
 })
+
+test('native configuration fixtures use the same filename as production', () => {
+  const root = 'launcher/src-tauri/src/'
+  assert.match(file(root + 'config.rs'), /const CONFIG_FILE: &str = "exjin-config\.json"/)
+  assert.match(file(root + 'config.rs'), /write_config\(&base\.join\(CONFIG_FILE\)/)
+  for (const name of ['profiles.rs', 'mods.rs', 'mods/profiles.rs', 'quick_play.rs',
+    'playtime.rs', 'process/tests_launch.rs', 'process/tests_linux.rs', 'save_import/tests/page.rs']) {
+    const source = file(root + name)
+    assert.match(source, /crate::config::CONFIG_FILE/)
+    assert.doesNotMatch(source, /\.join\("exvodka-config\.json"\)/)
+  }
+  assert.match(file(root + 'profiles.rs'), /\[crate::config::CONFIG_FILE, "exvodka-config\.json", "launcher-config\.json"\]/)
+  const linux = file(root + 'platform/linux/legacy_config.rs')
+  assert.match(linux, /vodka\/exvodka-config\.json/)
+  assert.match(linux, /vodka\/launcher-config\.json/)
+  assert.match(file(root + 'platform/linux/paths.rs'), /join\("vodka\/data"\)/)
+})
+
+test('expensive Windows validation waits on both Linux gates', () => {
+  const workflow = file('.github/workflows/exjin-build.yml')
+  assert.match(workflow, /windows-exjin:\s*\n\s*needs: \[policy, native-launcher, linux-portable\]/)
+  assert.match(workflow, /\$ErrorActionPreference = 'Continue'\s*\n\s*\$env:LARP_RRRAW_ADAPTER = 'warp'/)
+})

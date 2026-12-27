@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, DEFAULT, SETTINGS};
 
+pub(crate) const CONFIG_FILE: &str = "exjin-config.json";
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 pub const THEME_TOKENS: &[&str] = &[
     "bg",
@@ -429,7 +430,7 @@ impl Config {
     /// Read saved settings without migrating anything. Updates use this while they
     /// own settings, and window restoration uses it before bootstrap takes the lock.
     pub fn read_saved(base: &Path) -> Result<Option<Self>> {
-        let path = base.join("exjin-config.json");
+        let path = base.join(CONFIG_FILE);
         match fs::read(&path) {
             Ok(bytes) => Self::parse_saved(&bytes)
                 .map(Some)
@@ -663,7 +664,7 @@ impl Config {
         let saved = self;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
-        write_config(&base.join("exjin-config.json"), &bytes, backup_unreadable)
+        write_config(&base.join(CONFIG_FILE), &bytes, backup_unreadable)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -816,9 +817,9 @@ fn backup_unreadable(path: &Path, bytes: &[u8]) -> Result<()> {
 
     for index in 0u64.. {
         let name = if index == 0 {
-            "exjin-config.json.bak".to_owned()
+            format!("{CONFIG_FILE}.bak")
         } else {
-            format!("exjin-config.json.bak.{index}")
+            format!("{CONFIG_FILE}.bak.{index}")
         };
         let backup = path.with_file_name(name);
         let context = || format!("Preserving unreadable {} as {}", path.display(), backup.display());
@@ -1020,7 +1021,7 @@ mod tests {
         for json in [r#"{"launch":{"rainFix":false}}"#, r#"{"launch":{}}"#] {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path();
-            fs::write(base.join("exjin-config.json"), json).unwrap();
+            fs::write(base.join(CONFIG_FILE), json).unwrap();
 
             let mut config = Config::load(base).unwrap();
             assert!(config.launch.rain_fix);
@@ -1045,7 +1046,7 @@ mod tests {
                 "rainFixDefaultV090": true,
                 "launch": { "rainFix": enabled }
             });
-            fs::write(dir.path().join("exjin-config.json"), json.to_string()).unwrap();
+            fs::write(dir.path().join(CONFIG_FILE), json.to_string()).unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert!(loaded.rain_fix_default_v090);
             assert_eq!(loaded.launch.rain_fix, enabled);
@@ -1068,7 +1069,7 @@ mod tests {
     fn game_display_round_trips_and_bad_values_fall_back_to_last_used() {
         const ID: &str = r"\\?\DISPLAY#DEL41A8#uid1";
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("exjin-config.json");
+        let file = dir.path().join(CONFIG_FILE);
         let load = |launch: serde_json::Value| {
             fs::write(&file, serde_json::json!({ "launch": launch }).to_string()).unwrap();
             Config::load(dir.path()).unwrap()
@@ -1159,7 +1160,7 @@ mod tests {
         let path = settings::path(&data);
         settings::atomic_write(&path, b"[picture]\nupscaler = dlss\n").unwrap();
         let legacy = serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
-        fs::write(dir.path().join("exjin-config.json"), legacy.to_string()).unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), legacy.to_string()).unwrap();
 
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.active_profile, "Profile 1");
@@ -1173,7 +1174,7 @@ mod tests {
     fn migrates_launch_or_ini_customizations_independently_and_skips_local_paths() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
-        let file = base.join("exjin-config.json");
+        let file = base.join(CONFIG_FILE);
         let data = base.join("data");
         for (launch, ini, expected) in [
             (serde_json::json!({"mfgUnlocker":"local.dll"}), "", "Default"),
@@ -1215,7 +1216,7 @@ mod tests {
     #[test]
     fn launcher_language_follows_windows_unless_explicitly_chosen() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         for (json, expected) in [
             ("{}", "auto"),
             (r#"{"language":"en"}"#, "en"),
@@ -1269,7 +1270,7 @@ mod tests {
             "launch": { "console": "series-x" }
         });
         for prefix in ["\u{feff}", "\u{feff}\u{feff}"] {
-            fs::write(dir.path().join("exjin-config.json"), format!("{prefix}{json}")).unwrap();
+            fs::write(dir.path().join(CONFIG_FILE), format!("{prefix}{json}")).unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert_eq!(loaded.paths.data_dir, data);
             assert_eq!(loaded.language, "de");
@@ -1281,7 +1282,7 @@ mod tests {
     fn migrates_legacy_rt_off_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
-            dir.path().join("exjin-config.json"),
+            dir.path().join(CONFIG_FILE),
             r#"{"launch": {"rt": "off"}}"#,
         )
         .unwrap();
@@ -1312,7 +1313,7 @@ mod tests {
     #[test]
     fn invalid_saved_values_are_repaired_before_they_block_saves() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         fs::write(
             &path,
             r##"{"language":"obsolete","launch":{"console":"series-z","resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":1e39,"streamBudget":511,"cardBudget":18446744073709551615,"dstorageCacheGb":18446744073709551615},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz","bg":"#123abc","obsolete":"#abcdef"}}}"##,
@@ -1354,7 +1355,7 @@ mod tests {
     #[test]
     fn repairs_legacy_default_before_profile_migration_and_repairs_inactive_profiles() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         fs::write(
             &path,
             r##"{"launch":{"resolution":"9999x9999"},"profiles":{"Old":{"launch":{"resolution":"8888x8888","dlssPreset":"Q","streamBudget":18446744073709551615,"cardBudget":511,"dstorageCacheGb":18446744073709551615,"dsTriggerStrength":"max","dsLightbar":"strobe","keptMipsMb":0},"settings":{}}}}"##,
@@ -1429,7 +1430,7 @@ mod tests {
     #[test]
     fn save_preserves_an_unparseable_config_before_overwriting_it() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         let backup = dir.path().join("exjin-config.json.bak");
         // One trailing comma makes every profile and path in here unreadable.
         let corrupt = br#"{"activeProfile":"Profile 1","profiles":{"Profile 1":{}},}"#;
@@ -1462,7 +1463,7 @@ mod tests {
     fn save_preserves_invalid_utf8_config_bytes_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = [0xff, 0xfe, b'{', 0x80, b'}'];
-        fs::write(dir.path().join("exjin-config.json"), bytes).unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), bytes).unwrap();
         Config::default().save(dir.path()).unwrap();
         assert_eq!(
             fs::read(dir.path().join("exjin-config.json.bak")).unwrap(),
@@ -1481,7 +1482,7 @@ mod tests {
         // Parseable JSON with an invalid value is repaired on load, not
         // backed up on every save.
         fs::write(
-            dir.path().join("exjin-config.json"),
+            dir.path().join(CONFIG_FILE),
             concat!("\u{feff}\u{feff}", r#"{"launch":{"console":"bogus"}}"#),
         )
         .unwrap();
@@ -1492,11 +1493,11 @@ mod tests {
     #[test]
     fn failed_backup_leaves_unreadable_config_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         fs::write(&path, b"{").unwrap();
         let error = write_config(&path, b"{}", |_, bytes| {
             // A regular file cannot serve as the backup directory.
-            backup_unreadable(&path.join("exjin-config.json"), bytes)
+            backup_unreadable(&path.join(CONFIG_FILE), bytes)
         })
         .unwrap_err();
         assert!(error.to_string().contains("Preserving unreadable"));
@@ -1506,7 +1507,7 @@ mod tests {
     #[test]
     fn save_refuses_to_overwrite_a_config_changed_after_backup() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("exjin-config.json");
+        let path = dir.path().join(CONFIG_FILE);
         fs::write(&path, b"{").unwrap();
         let edited = br#"{"language":"de"}"#;
         let error = write_config(&path, b"{}", |path, bytes| {
@@ -1566,7 +1567,7 @@ mod tests {
         // Existing exjin-config.json with a saved small value (e.g. `8`)
         // resets to None (Default) on load so the user auto-recovers.
         fs::write(
-            dir.path().join("exjin-config.json"),
+            dir.path().join(CONFIG_FILE),
             r#"{"launch": {"cardBudget": 8, "streamBudget": 16}}"#,
         )
         .unwrap();

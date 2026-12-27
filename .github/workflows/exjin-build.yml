@@ -53,7 +53,7 @@ jobs:
           pnpm --dir launcher build
 
   windows-exjin:
-    needs: policy
+    needs: [policy, native-launcher, linux-portable]
     runs-on: windows-2025
     timeout-minutes: 180
     outputs:
@@ -175,10 +175,22 @@ jobs:
           '@ | Set-Content -LiteralPath (Join-Path $diag 'run-gpu-diagnostic.ps1') -Encoding UTF8
           }
           if (-not (Test-Path -LiteralPath $cdb)) { '::warning::cdb unavailable; no crash stack collected' | Tee-Object -FilePath $log -Append; exit 0 }
-          $env:LARP_RRRAW_ADAPTER = 'warp'
-          & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $log -Append
-          $env:LARP_RRRAW_ADAPTER = 'default'
-          if (Select-String -LiteralPath $log -Pattern 'code c0000005' -Quiet) { Write-Host '::error::Access violation reproduced; see the crash diagnostic artifact' }
+          $priorPreference = $ErrorActionPreference
+          $priorAdapter = $env:LARP_RRRAW_ADAPTER
+          try {
+            # Windows PowerShell wraps external stderr as NativeCommandError.
+            # Keep collecting the debugger output, including an actual crash.
+            $ErrorActionPreference = 'Continue'
+            $env:LARP_RRRAW_ADAPTER = 'warp'
+            & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $log -Append
+            $debuggerExit = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $priorPreference
+            if ($null -eq $priorAdapter) { Remove-Item Env:LARP_RRRAW_ADAPTER -ErrorAction SilentlyContinue } else { $env:LARP_RRRAW_ADAPTER = $priorAdapter }
+          }
+          "Debugger exit: $debuggerExit (diagnostic only)" | Tee-Object -FilePath $log -Append
+          if ($debuggerExit -ne 0) { Write-Host "::warning::Debugger returned $debuggerExit; inspect the diagnostic artifact" }
+          if (Select-String -LiteralPath $log -Pattern 'code c0000005' -Quiet) { Write-Host '::warning::Access violation reproduced; see the crash diagnostic artifact (hardware unverified)' }
       - name: Retain physical GPU diagnostic executable
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

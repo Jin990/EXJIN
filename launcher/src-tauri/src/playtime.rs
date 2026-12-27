@@ -170,7 +170,7 @@ mod tests {
         drop(second); // Simulate losing the launcher before the final poll.
         let saved = record(base);
         assert_eq!((saved.total_seconds, saved.last_session_seconds), (125, 60));
-        assert!(!base.join("exvodka-config.json").exists());
+        assert!(!base.join(crate::config::CONFIG_FILE).exists());
     }
 
     #[test]

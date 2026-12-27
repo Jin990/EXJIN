@@ -82,11 +82,11 @@ echo 'prepared 2/2 shaders (2 cached, 0 newly translated, 3 pipelines, 0 skipped
 #[test]
 fn native_argv_environment_checks_and_fallback() {
     isolated(fake_package, |root| {
-        let base = root.join(".config/vodka");
+        let base = root.join(".config/exjin");
         let mut c = Config::initial(&base);
         assert_eq!(c.paths.larp_exe, root.join("install/exjin.exe"));
-        assert_eq!(c.paths.data_dir, root.join(".local/share/vodka/data"));
-        assert_eq!(c.paths.cache_dir, root.join(".cache/vodka"));
+        assert_eq!(c.paths.data_dir, root.join(".local/share/exjin/data"));
+        assert_eq!(c.paths.cache_dir, root.join(".cache/exjin"));
         c.paths.game_dir = root.join("日本 '$ test");
         c.linux.wine_prefix = root.join("wine");
         c.linux
@@ -220,18 +220,19 @@ fn native_argv_environment_checks_and_fallback() {
 #[test]
 fn migration_is_explicit_once_and_preserves_the_source() {
     isolated(fake_package, |root| {
-        let base = root.join(".config/vodka");
-        fs::create_dir_all(&base).unwrap();
-        let legacy = base.join("launcher.json");
+        let base = root.join(".config/exjin");
+        let old_base = root.join(".config/vodka");
+        fs::create_dir_all(&old_base).unwrap();
+        let legacy = old_base.join("launcher.json");
         fs::write(&legacy, "bad").unwrap();
         assert!(platform::prior(&base).is_err());
         assert!(Config::load(&base).is_err());
         assert!(platform::accept(&base, true).is_err());
-        assert!(!base.join("exvodka-config.json").exists());
+        assert!(!base.join(crate::config::CONFIG_FILE).exists());
         let old = r#"{"runner":"Wine","game":"~/日本 '$ test","future":5,"cache":"~/cache","mode":"Fast","wine_prefix":"~/wine"}"#;
         fs::write(&legacy, old).unwrap();
         assert!(platform::prior(&base).unwrap().is_some());
-        assert!(!base.join("exvodka-config.json").exists());
+        assert!(!base.join(crate::config::CONFIG_FILE).exists());
         let c = platform::accept(&base, true).unwrap();
         assert_eq!(c.paths.game_dir, root.join("日本 '$ test/game"));
         assert_eq!(c.launch.prepare_mode, "fast");
@@ -249,6 +250,31 @@ fn migration_is_explicit_once_and_preserves_the_source() {
         let loaded = Config::load(&base).unwrap();
         assert_eq!(loaded.paths.data_dir, chosen.paths.data_dir);
         assert!(!loaded.linux.automatic.contains_key("dataDir"));
+    });
+}
+
+#[test]
+fn migration_discovers_real_legacy_config_names_without_overwriting_the_source() {
+    isolated(fake_package, |root| {
+        let base = root.join(".config/exjin");
+        let old_base = root.join(".config/vodka");
+        fs::create_dir_all(&old_base).unwrap();
+        for name in ["exvodka-config.json", "launcher-config.json"] {
+            let legacy = old_base.join(name);
+            let mut old = Config::default();
+            old.launch.prepare_mode = "fast".into();
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(&legacy, &bytes).unwrap();
+            assert_eq!(platform::prior(&base).unwrap().unwrap().launch.prepare_mode, "fast");
+            assert!(!base.join(crate::config::CONFIG_FILE).exists());
+            let imported = platform::accept(&base, true).unwrap();
+            assert_eq!(imported.launch.prepare_mode, "fast");
+            assert_eq!(fs::read(&legacy).unwrap(), bytes);
+            assert!(base.join(crate::config::CONFIG_FILE).is_file());
+            assert!(platform::prior(&base).unwrap().is_none());
+            fs::remove_file(base.join(crate::config::CONFIG_FILE)).unwrap();
+            fs::remove_file(legacy).unwrap();
+        }
     });
 }
 

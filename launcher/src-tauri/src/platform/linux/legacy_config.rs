@@ -103,12 +103,16 @@ pub(crate) fn candidate(base: &Path) -> Result<Option<PathBuf>> {
     if let Some(saved) = Config::read_saved(base)? {
         saved
             .validate()
-            .with_context(|| format!("Repair {}", base.join("exjin-config.json").display()))?;
+            .with_context(|| format!("Repair {}", base.join(crate::config::CONFIG_FILE).display()))?;
         return Ok(None);
     }
     let dir = Environment::capture().xdg("XDG_CONFIG_HOME", ".config")?;
     for path in [
+        dir.join("vodka/exvodka-config.json"),
+        dir.join("vodka/launcher-config.json"),
         dir.join("vodka/launcher.json"),
+        dir.join("app.jin990.exvodka/exvodka-config.json"),
+        dir.join("app.skuza.vodka/launcher-config.json"),
         dir.join("app.skuza.vodka/exvodka-config.json"),
     ] {
         if path.try_exists()? {
@@ -276,7 +280,7 @@ mod tests {
         let mut invalid = Config::default();
         invalid.launch.console = "invalid-console".into();
         fs::write(
-            tmp.path().join("exjin-config.json"),
+            tmp.path().join(crate::config::CONFIG_FILE),
             serde_json::to_vec(&invalid).unwrap(),
         )
         .unwrap();

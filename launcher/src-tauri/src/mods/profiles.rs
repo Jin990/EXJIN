@@ -493,7 +493,7 @@ fn failed_config_save_preserves_previous_sidecar_and_files() -> Result<()> {
     fs::write(&path, b"live")?;
     store(base, &Profiles::default())?;
     let before = fs::read(base.join(FILE))?;
-    fs::create_dir(base.join("exvodka-config.json"))?;
+    fs::create_dir(base.join(crate::config::CONFIG_FILE))?;
     assert!(edit(base, config, Action::Create("Other".into())).is_err());
     assert_eq!(before, fs::read(base.join(FILE))?);
     assert_eq!(fs::read(path)?, b"live");

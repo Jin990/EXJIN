@@ -198,6 +198,8 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     let env = Environment::capture();
     [
         env.data().map(|d| d.join("data")),
+        env.xdg("XDG_DATA_HOME", ".local/share")
+            .map(|d| d.join("vodka/data")),
         env.xdg("XDG_CONFIG_HOME", ".config")
             .map(|d| d.join("app.skuza.vodka/data")),
         env.xdg("XDG_DATA_HOME", ".local/share")

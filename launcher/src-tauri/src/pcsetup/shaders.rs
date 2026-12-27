@@ -656,7 +656,9 @@ mod tests {
         fs::write(dir.join(shipped), b"vodka").unwrap();
         let unrelated = [
             "exjin.exe",
+            crate::config::CONFIG_FILE,
             "exvodka-config.json",
+            "launcher-config.json",
             "readme.txt",
             "custom.dxil",
             "user.views",
