@@ -2,8 +2,8 @@ use std::{
     ffi::OsString,
     fs::File,
     io::Read,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::Path,
+    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
+    path::{Component, Path, Prefix},
 };
 
 use crate::{quick_play::ARG, shortcut::Entry};
@@ -56,6 +56,39 @@ fn string(buf: &[u16]) -> OsString {
     OsString::from_wide(&buf[..len])
 }
 
+/// ShellLink may expand an 8.3 path to its long spelling. Only normalize the
+/// trusted, local path, never an arbitrary target read from a desktop link.
+/// Do not accept hardlink aliases, junctions, symlinks or network targets.
+fn matches_local_path(actual: &Path, expected: &Path, directory: bool) -> bool {
+    let Some(Component::Prefix(prefix)) = expected.components().next() else { return false };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return false };
+    if !expected.is_absolute() { return false; }
+    let root = HSTRING::from(format!("{}:\\", char::from(letter)));
+    let drive = unsafe { ::windows::Win32::Storage::FileSystem::GetDriveTypeW(&root) };
+    // DRIVE_REMOVABLE or DRIVE_FIXED. No remote path lookups.
+    if !matches!(drive, 2 | 3) { return false; }
+    for ancestor in expected.ancestors() {
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else { return false };
+        if meta.file_attributes() & 0x400 != 0 { return false; } // FILE_ATTRIBUTE_REPARSE_POINT
+        if ancestor == expected {
+            if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) { return false; }
+        } else if !meta.is_dir() { return false; }
+    }
+    if actual == expected { return true; }
+    let Ok(long) = expected.canonicalize() else { return false };
+    if actual == long { return true; }
+    // Canonicalize returns a verbatim DOS path. ShellLink uses the ordinary
+    // DOS spelling; strip only the four-character verbatim prefix.
+    let wide: Vec<u16> = long.as_os_str().encode_wide().collect();
+    let marker: Vec<u16> = r"\\?\".encode_utf16().collect();
+    wide.strip_prefix(marker.as_slice()).is_some_and(|rest| {
+        let name = OsString::from_wide(rest);
+        let candidate = Path::new(&name);
+        matches!(candidate.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            && actual == candidate
+    })
+}
+
 pub(crate) fn inspect(path: &Path, exe: &Path) -> Result<Option<Entry>> {
     inspect_file(&File::open(path)?, exe)
 }
@@ -83,7 +116,7 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
             link.GetArguments(&mut args)?;
             link.GetDescription(&mut description)?;
         }
-        if Path::new(&string(&target)) != exe {
+        if !matches_local_path(Path::new(&string(&target)), exe, false) {
             return Ok(None);
         }
         let args = string(&args);
@@ -102,9 +135,9 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
             link.GetWorkingDirectory(&mut folder)?;
             link.GetIconLocation(&mut icon, &mut index)?;
             let flags = link.cast::<IShellLinkDataList>()?.GetFlags()?;
-            Ok((Path::new(&string(&icon)) == exe
+            Ok((matches_local_path(Path::new(&string(&icon)), exe, false)
                 && index == 0
-                && Some(Path::new(&string(&folder))) == exe.parent()
+                && exe.parent().is_some_and(|parent| matches_local_path(Path::new(&string(&folder)), parent, true))
                 && link.GetHotkey()? == 0
                 && link.GetShowCmd()? == SW_SHOWNORMAL
                 && flags & SLDF_RUNAS_USER.0 as u32 == 0)
@@ -201,10 +234,24 @@ fn shell_link_has_the_launcher_icon_and_working_directory() {
             link.GetWorkingDirectory(&mut folder)?;
             link.GetIconLocation(&mut icon, &mut index)?;
         }
-        assert_eq!(Path::new(&string(&folder)), dir.path());
-        assert_eq!(Path::new(&string(&icon)), exe);
+        assert!(matches_local_path(Path::new(&string(&folder)), dir.path(), true));
+        assert!(matches_local_path(Path::new(&string(&icon)), &exe, false));
         assert_eq!(index, 0);
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn local_shortcut_comparison_does_not_accept_other_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("trusted launcher.exe");
+    let alias = temp.path().join("other.exe");
+    std::fs::write(&exe, b"fixture").unwrap();
+    std::fs::hard_link(&exe, &alias).unwrap();
+    assert!(matches_local_path(&exe, &exe, false));
+    assert!(matches_local_path(&exe.canonicalize().unwrap(), &exe, false));
+    assert!(!matches_local_path(&alias, &exe, false));
+    assert!(!matches_local_path(&exe, &exe, true));
+    assert!(!matches_local_path(&temp.path().join("missing"), &exe, false));
 }

@@ -1,3 +1,4 @@
+import { runOptimizer } from './optimizer'
 import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
@@ -415,7 +416,9 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
-    return ['Health', 'Runtimes', 'Logs']
+    return state.boot?.platform.actions.includes('benchmark')
+      ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
+      : ['Health', 'Runtimes', 'Logs']
   },
 }
 
@@ -619,7 +622,7 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
-    case 'Benchmark': return 'System'
+    case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
     case 'Play':
     case 'Settings':
     case 'Saves':
@@ -842,6 +845,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'trim-fit':
     case 'undo-fit':
       handleFitAction(name)
+      break
+    case 'auto-optimize':
+    case 'undo-optimizer':
+      await runOptimizer(name)
       break
     case 'graphics-preset':
       clearTrimUndo()

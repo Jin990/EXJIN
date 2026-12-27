@@ -421,7 +421,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
         "Select the VODKA executable (exjin.exe)"
     );
     crate::config::validate_path("larpExe", &core)?;
-    let file = base.join("exvodka-config.json");
+    let file = base.join("exjin-config.json");
     let saved = if file.try_exists()? {
         let bytes = fs::read(&file)?;
         // Earlier launchers read the raw JSON. A BOM makes them fall back
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(rollback_root(base, &current, Path::new("")).unwrap(), base);
         assert!(rollback_root(base, &current, &other).is_err());
         assert!(rollback_root(base, &current, Path::new("exjin.exe")).is_err());
-        let file = base.join("exvodka-config.json");
+        let file = base.join("exjin-config.json");
         let mut before = b"\xef\xbb\xbf".to_vec();
         serde_json::to_writer(
             &mut before,
@@ -746,7 +746,7 @@ mod tests {
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
         let current = launcher_dir.join("exjin-launcher.exe");
-        let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;exvodka-config.json";
+        let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;exjin-config.json";
         fs::write(&current, previous).unwrap();
         fs::write(&core, b"original").unwrap();
         let mut locks = None;
@@ -845,7 +845,7 @@ mod tests {
             "larp.exe",
             "mods/vise.dll",
             "cache/test",
-            "exvodka-config.json",
+            "exjin-config.json",
             "saves/slot",
         ];
         for name in custom {
@@ -890,7 +890,7 @@ mod tests {
         let core = root.join("exjin.exe");
         fs::write(&current, b"previous launcher").unwrap();
         fs::write(&core, b"previous runtime").unwrap();
-        let config = root.join("exvodka-config.json");
+        let config = root.join("exjin-config.json");
         fs::write(&config, b"preserve me").unwrap();
         apply(package, root, Some(&current), |target| {
             ensure!(target == current, "Wrong restart path");

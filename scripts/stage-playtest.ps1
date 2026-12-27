@@ -21,7 +21,7 @@ from ctypes import wintypes as win
 
 BASE = Path("F:/UserData/larp-launcher")
 GAME = "game_scarlett_master.exe"
-CONFIG = "exvodka-config.json"
+CONFIG = "exjin-config.json"
 BACKUP = "backup.json"
 JOURNAL = "receipt.json"
 KEEP = ("dlss", "fsr", "streamline", "D3D12", "xess", "mfg", "mods", "plugins",

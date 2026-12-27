@@ -41,9 +41,9 @@ pub fn initial(base: &Path) -> Config {
         .map(|dir| dir.join("exjin.exe"))
         .filter(|file| file.is_file())
         .unwrap_or_default();
-    let data_dir = base.join("data");
-    let cache_dir = base.join("cache");
-    let bindings = data_dir.join("bindings.ini");
+    let data_dir = from_env("LARP_DATA_DIR").unwrap_or_else(|| base.join("data"));
+    let cache_dir = from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache"));
+    let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| data_dir.join("bindings.ini"));
     Config {
         paths: Paths {
             game_dir,
@@ -51,7 +51,7 @@ pub fn initial(base: &Path) -> Config {
             data_dir,
             bindings,
             cache_dir,
-            shader_replace: PathBuf::new(),
+            shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
             mods_dir: PathBuf::new(),
         },
         ..Config::default()
@@ -86,6 +86,8 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         candidates.push((local.join("larp").join("data"), "LarpCity (AppData)".into()));
+        candidates.push((local.join("ExVodka").join("data"), "ExVodka (AppData)".into()));
+        candidates.push((local.join("EXJIN").join("data"), "EXJIN (AppData)".into()));
         for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if !(name.contains("larp") || name.contains("americas") || name.contains("gta")) {

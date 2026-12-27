@@ -55,7 +55,7 @@ impl Environment {
             .unwrap_or_else(|| home.join(default)))
     }
     pub(super) fn data(&self) -> Result<PathBuf> {
-        Ok(self.xdg("XDG_DATA_HOME", ".local/share")?.join("vodka"))
+        Ok(self.xdg("XDG_DATA_HOME", ".local/share")?.join("exjin"))
     }
     pub(super) fn expand(&self, p: &Path) -> Result<PathBuf> {
         let p = if let Ok(rel) = p.strip_prefix("~") {
@@ -147,7 +147,7 @@ impl Environment {
             p.cache_dir = self
                 .path("LARP_LINUX_CACHE")
                 .or_else(|| self.path("LARP_CACHE_DIR"))
-                .unwrap_or(self.xdg("XDG_CACHE_HOME", ".cache")?.join("vodka"));
+                .unwrap_or(self.xdg("XDG_CACHE_HOME", ".cache")?.join("exjin"));
         }
         p.data_dir = self.resolved(&p.data_dir)?;
         p.cache_dir = self.resolved(&p.cache_dir)?;
@@ -158,7 +158,7 @@ impl Environment {
 pub(crate) fn base_dir(launcher: &Path, _: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
     let default = Environment::capture()
         .xdg("XDG_CONFIG_HOME", ".config")?
-        .join("vodka");
+        .join("exjin");
     Ok(launcher
         .parent()
         .filter(|dir| crate::portable_directory(dir))
@@ -410,7 +410,7 @@ mod tests {
             env.xdg("XDG_CACHE_HOME", ".cache").unwrap(),
             Path::new("/home/tester/.cache")
         );
-        assert_eq!(env.data().unwrap(), Path::new("/custom/data/vodka"));
+        assert_eq!(env.data().unwrap(), Path::new("/custom/data/exjin"));
         for bad in [
             "relative/path",
             "~/bad:dir",

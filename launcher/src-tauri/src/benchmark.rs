@@ -393,7 +393,11 @@ fn download(
     // As in runtime installation, dropping the transfer interrupts both a
     // stalled send and a stalled body read, and discards the partial file.
     let transfer = async {
-        let mut response = request.send().await?.error_for_status()?;
+        let response = request.send().await?;
+        if matches!(response.status().as_u16(), 404 | 410 | 451) {
+            anyhow::bail!("The pinned VIrage benchmark package is unavailable (HTTP {}). No replacement was downloaded.", response.status().as_u16());
+        }
+        let mut response = response.error_for_status()?;
         let mut archive = tempfile::tempfile_in(tools)?;
         let mut hash = Sha256::new();
         let mut bytes = 0u64;

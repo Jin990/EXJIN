@@ -23,7 +23,6 @@ Unicode True
 !endif
 
 !define APP_NAME "EXJIN"
-!define LEGACY_NAME "ExVodka"
 !define DISPLAY_NAME "EXJIN"
 !define PUBLISHER "EXJIN contributors (based on VODKA by skuza)"
 !define WEBSITE "https://github.com/Jin990/EXJIN"
@@ -35,15 +34,6 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallDir"
 
-; Existing installer users remain in their existing directory to preserve data.
-Function .onInit
-  ReadRegStr $0 HKCU "${APP_KEY}" "InstallDir"
-  StrCmp $0 "" 0 done
-  ReadRegStr $0 HKCU "Software\${LEGACY_NAME}" "InstallDir"
-  StrCmp $0 "$LOCALAPPDATA\${LEGACY_NAME}" 0 done
-  StrCpy $INSTDIR $0
-  done:
-FunctionEnd
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails show
@@ -74,16 +64,22 @@ Section "Install" SecInstall
   ; Restrict this first build to its own dedicated per-user directory.
   GetFullPathName $0 "$INSTDIR"
   GetFullPathName $1 "$LOCALAPPDATA\${APP_NAME}"
-  StrCmp $0 $1 check_original
-  GetFullPathName $1 "$LOCALAPPDATA\${LEGACY_NAME}"
-  StrCmp $0 $1 0 blocked
+  StrCmp $0 $1 check_original blocked
   check_original:
+  ; A directory junction must not redirect the isolated installation.
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r2'
+  IntCmp $2 -1 check_files
+  IntOp $2 $2 & 0x400
+  IntCmp $2 0 check_files blocked blocked
+  check_files:
   IfFileExists "$INSTDIR\vodka.exe" blocked
   IfFileExists "$INSTDIR\vodka-launcher.exe" blocked
+  IfFileExists "$INSTDIR\exvodka.exe" blocked
+  IfFileExists "$INSTDIR\exvodka-launcher.exe" blocked
   Goto safe
   blocked:
     IfSilent silent_block
-    MessageBox MB_ICONSTOP "Choose the dedicated EXJIN folder under Local AppData. Do not install over original VODKA."
+    MessageBox MB_ICONSTOP "Choose the dedicated EXJIN folder under Local AppData. Do not install over VODKA or ExVodka."
   silent_block:
     SetErrorLevel 1
     Quit
@@ -93,16 +89,6 @@ Section "Install" SecInstall
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
   File /r "${PAYLOAD}\*.*"
-
-  ; Remove obsolete shortcuts for the legacy installation only when upgrading it.
-  StrCmp $INSTDIR "$LOCALAPPDATA\${LEGACY_NAME}" 0 new_shortcuts
-  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
-  Delete "$SMPROGRAMS\${LEGACY_NAME}\${LEGACY_NAME}.lnk"
-  Delete "$SMPROGRAMS\${LEGACY_NAME}\Uninstall ${LEGACY_NAME}.lnk"
-  RMDir "$SMPROGRAMS\${LEGACY_NAME}"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${LEGACY_NAME}"
-  DeleteRegValue HKCU "Software\${LEGACY_NAME}" "InstallDir"
-  new_shortcuts:
 
   ; Save install dir for future upgrades
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"

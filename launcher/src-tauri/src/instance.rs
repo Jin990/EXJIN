@@ -394,7 +394,7 @@ mod tests {
             return;
         }
         let install = tempfile::tempdir().unwrap();
-        let path = install.path().join(".exvodka-install.lock");
+        let path = install.path().join(".exjin-install.lock");
         fs::write(&path, []).unwrap();
         let initial = path.metadata().unwrap().permissions();
         let mut permissions = initial.clone();

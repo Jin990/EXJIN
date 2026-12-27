@@ -521,7 +521,7 @@ fn update_shader_name(name: &str) -> bool {
 }
 
 /// Relative path allowed to be extracted from a VODKA release archive.
-/// Never touches `data/`, `cache/`, runtime DLL folders, `exvodka-config.json`, or game files.
+/// Never touches `data/`, `cache/`, runtime DLL folders, `exjin-config.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./");
@@ -951,7 +951,7 @@ mod tests {
             cleanup_backup(&old);
             assert_eq!(fs::read(&old).unwrap(), data);
         }
-        fs::write(&old, [runner.as_slice(), b"exvodka-config.json"].concat()).unwrap();
+        fs::write(&old, [runner.as_slice(), b"exjin-config.json"].concat()).unwrap();
         cleanup_backup(&old);
         assert!(!old.exists());
     }
@@ -1074,7 +1074,7 @@ mod tests {
         assert!(redirected.apply(&root, update_package(), |_| panic!()).is_err());
         // Even an unchanged directory loses rollback authorization if the
         // saved external selection disappears while downloading.
-        let config = base.join("exvodka-config.json");
+        let config = base.join("exjin-config.json");
         let saved = serde_json::json!({"paths": {"larpExe": changed}});
         fs::write(&config, saved.to_string()).unwrap();
         let rollback = UpdateTarget { rollback: true, ..redirected };
@@ -1139,7 +1139,7 @@ mod tests {
             }).unwrap();
             assert_eq!(fs::read(base.join("exjin.exe")).unwrap(), b"replacement");
             assert_eq!(fs::read(base.join("exjin-launcher.exe")).unwrap(), b"replacement");
-            assert!(!base.join("exvodka-config.json").exists());
+            assert!(!base.join("exjin-config.json").exists());
         }
     }
 
@@ -1149,7 +1149,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path();
             let current = base.join("portable.exe");
-            let config = base.join("exvodka-config.json");
+            let config = base.join("exjin-config.json");
             let runner = base.join("separate/larp.exe");
             let core = runner.with_file_name("exjin.exe");
             let launcher = runner.with_file_name("exjin-launcher.exe");

@@ -103,7 +103,7 @@ pub(crate) fn candidate(base: &Path) -> Result<Option<PathBuf>> {
     if let Some(saved) = Config::read_saved(base)? {
         saved
             .validate()
-            .with_context(|| format!("Repair {}", base.join("exvodka-config.json").display()))?;
+            .with_context(|| format!("Repair {}", base.join("exjin-config.json").display()))?;
         return Ok(None);
     }
     let dir = Environment::capture().xdg("XDG_CONFIG_HOME", ".config")?;
@@ -276,7 +276,7 @@ mod tests {
         let mut invalid = Config::default();
         invalid.launch.console = "invalid-console".into();
         fs::write(
-            tmp.path().join("exvodka-config.json"),
+            tmp.path().join("exjin-config.json"),
             serde_json::to_vec(&invalid).unwrap(),
         )
         .unwrap();

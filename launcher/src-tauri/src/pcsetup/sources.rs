@@ -26,7 +26,7 @@ pub struct SaveSource {
 
 /// `previous` are the data folders the launcher used before. Without them only
 /// `extra`, the folder the player picked, is looked at. `configs` are the
-/// folders exvodka-config.json can live in, `launcher` that of the running
+/// folders exjin-config.json can live in, `launcher` that of the running
 /// launcher.
 pub fn find_saves(
     current: &Path,
@@ -99,6 +99,8 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
         .filter(|(name, dir)| {
             name.contains("vodka")
                 || name.contains("larp")
+                || name.contains("exjin")
+                || dir.join("exjin-config.json").is_file()
                 || dir.join("exvodka-config.json").is_file()
                 || dir.join("exjin.exe").is_file()
         })
@@ -109,7 +111,10 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
 
 /// A path that the launcher configuration in `folder` names.
 fn remembered(folder: &Path, key: &str) -> Option<PathBuf> {
-    let file = folder.join("exvodka-config.json");
+    // Legacy configurations are only read to discover importable save sources.
+    let file = ["exjin-config.json", "exvodka-config.json", "launcher-config.json"]
+        .into_iter().map(|name| folder.join(name))
+        .find(|file| fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()))?;
     // Not a link, a pipe or a device. A longer file does not parse.
     if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
         return None;

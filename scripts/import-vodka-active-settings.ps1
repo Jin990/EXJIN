@@ -6,9 +6,9 @@ param([switch]$Apply)
 
 $ErrorActionPreference = 'Stop'
 $srcBase = Join-Path $env:APPDATA 'app.skuza.vodka'
-$dstBase = Join-Path $env:APPDATA 'app.jin990.exvodka'
+$dstBase = Join-Path $env:APPDATA 'app.jin990.exjin'
 $srcConfig = Join-Path $srcBase 'launcher-config.json'
-$dstConfig = Join-Path $dstBase 'exvodka-config.json'
+$dstConfig = Join-Path $dstBase 'exjin-config.json'
 foreach ($file in @($srcConfig, $dstConfig)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing config: $file" }
 }

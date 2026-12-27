@@ -1,3 +1,4 @@
+import { renderOptimizer } from '../../optimizer'
 import type { ConfigFit } from '../../budget'
 import { customPreset, graphicsPresets, matchesPreset } from '../../graphics-presets'
 import { t } from '../../i18n'
@@ -111,6 +112,6 @@ export function drawGraphicsTop(fit: ConfigFit, show: boolean): void {
   const host = el('graphics-top')
   if (!host) return
   host.hidden = !show
-  replaceContent(host, show ? renderGraphicsTop(fit) : '')
+  replaceContent(host, show ? renderGraphicsTop(fit) + renderOptimizer() : '')
   if (show) drawArt()
 }

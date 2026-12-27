@@ -6,6 +6,24 @@ EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by 
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
+## Current stable release — v0.1.4 (ExVodka)
+
+The current stable release line is **v0.1.4**, published under the legacy ExVodka identity. It is the recommended existing release for users who want to try EXJIN without installing the experimental v0.1.5 candidate. [Download v0.1.4](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+
+### Budget gaming laptop — owner-reported gameplay test
+
+| Test hardware / metric | Observed result |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3050 Laptop GPU (6 GB VRAM) |
+| CPU | Intel Core i5-13420H |
+| System RAM | 16 GB |
+| Real rendering FPS (before frame generation) | Approximately 14–22 FPS |
+| Observed VRAM consumption | Below 4.5 GB during the reported test |
+
+The project owner tested gameplay on this budget gaming laptop and reported that the release was working. The results demonstrate that playable operation is possible on this configuration despite its VRAM being below the upstream recommendation. These are owner-reported observations, not independently reproduced benchmarks or a guarantee for all low-end systems. Exact test duration, scene selection, driver version, graphics settings and frame-generation output were not recorded for this report. The VRAM figure is an observation, not a guaranteed maximum in every scene.
+
+The stable designation refers to the existing release channel and reported working configuration, not a guarantee of crash-free gameplay. The upcoming v0.1.5 rebrand remains under validation and is not covered by these results.
+
 ## Development status — experimental testing launcher
 
 > **EXJIN is still in active development and is not fully optimized.** You may experience stuttering, FPS drops, shader compilation delays, graphical glitches, startup failures or crashes. Performance varies by hardware, drivers and settings. We are working to improve stability, compatibility and performance over time.
@@ -47,13 +65,13 @@ EXJIN is the new project identity. The v0.1.5 rebrand is being validated in [pul
 
 EXJIN checks its own GitHub releases in the launcher. Public stable releases need no GitHub account or CLI. Private test drafts use an authenticated GitHub CLI. Updates verify SHA-256 and paired executable versions; they preserve the data, cache, settings and runtime folders. Never update an original Vodka installation with EXJIN packages.
 
-### Upgrading from EX Vodka 0.1.4 or earlier
+### Installing alongside VODKA and ExVodka
 
-**One-time manual transition:** the v0.1.4 updater requires `exvodka-win64.zip` and the old executable names and cannot install an EXJIN-named archive. Do not rename the new archive or executables to bypass that check. After the validated v0.1.5 release is published, download `exjin-win64.zip` and `SHA256SUMS.txt` from this repository and verify the ZIP checksum first. Future EXJIN releases use the EXJIN updater.
-
-Close the old launcher and runtime before extracting the verified EXJIN release in the same isolated install directory. The new pair is `exjin.exe` and `exjin-launcher.exe`; open the latter. Existing portable configs, profiles, settings, data and cache paths remain in place, and the launcher checks the build stamp before selecting the renamed sibling runtime. After testing the new pair, remove the obsolete `exvodka.exe` and `exvodka-launcher.exe` yourself if desired. Do not rename or remove data/cache folders. No EXE backup is required. Version 0.1.4 and earlier remain in GitHub Releases and must be restored manually because their executable names differ. If reverting, select the matching old runtime in the old launcher.
-
-Fresh installations use `%LOCALAPPDATA%\\EXJIN`; upgrades of the legacy installer retain its existing folder. Internal legacy configuration filenames and app identifiers are intentionally retained to preserve settings and rollback compatibility.
+EXJIN uses a dedicated installer directory, configuration identity and default data/cache paths.
+Keep the earlier launchers in their own folders. Do not extract EXJIN on top of them.
+Use the existing settings-import helper to copy settings explicitly; never share writable data or caches.
+The first EXJIN launch may need a separate shader warm-up.
+The v0.1.5 candidate is not a validated release.
 
 ## Credits and disclaimer
 
@@ -72,4 +90,4 @@ EXJIN is a GPL-3.0 fork with independent launcher branding and settings. Version
 
 To reproduce with the verified archive locally: ` .\\scripts\\build-release.ps1 -ReferenceZip <path-to-verified-zip> -RebuildReferenceCore `.
 
-Release workflow: a new version is a draft by default. Test it first, then publish that draft using GitHub Releases and select **Set as the latest release**. Future builds derive their release tag from the launcher version rather than a hardcoded version. Do not publish an unqualified build.
+Release workflow: validation does not create or publish a release by default. Qualify the version on a physical GPU first; release creation requires a separate explicit request on the main branch. Future builds derive their release tag from the launcher version rather than a hardcoded version. Do not publish an unqualified build.

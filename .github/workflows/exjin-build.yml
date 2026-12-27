@@ -1,9 +1,6 @@
 name: Build EXJIN release
 
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/exjin-build.yml', 'launcher/src-tauri/tauri.conf.json']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -11,7 +8,7 @@ on:
       draft_release:
         description: 'Create a draft GitHub release after successful packaging'
         type: boolean
-        default: true
+        default: false
       publish_latest:
         description: 'Publish as Latest only after you have qualified this version; otherwise create a draft'
         type: boolean
@@ -64,7 +61,7 @@ jobs:
         id: identity
         run: |
           $config = Get-Content launcher/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          if ($config.identifier -ne 'app.jin990.exvodka') { throw 'Not EXJIN source' }
+          if ($config.identifier -ne 'app.jin990.exjin') { throw 'Not EXJIN source' }
           if ($config.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable release version' }
           "version=$($config.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - uses: actions/setup-node@v4
@@ -150,14 +147,37 @@ jobs:
           'Diagnostic only. This is NOT hardware validation.' | Tee-Object -FilePath $log
           'Diagnostic only, NOT hardware validation. Skipped GPU tests and access violations are not passes.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          if (-not (Test-Path -LiteralPath $cdb)) { '::warning::cdb unavailable; no crash stack collected' | Tee-Object -FilePath $log -Append; exit 0 }
           $exe = cargo test --locked --lib -p larp-gpu --no-run --message-format=json |
             ForEach-Object { $_ | ConvertFrom-Json } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'larp_gpu' -and $_.executable } |
             Select-Object -ExpandProperty executable -First 1
           if (-not $exe) { throw 'larp-gpu test executable not found' }
+          $diag = Join-Path $env:RUNNER_TEMP 'exjin-gpu-diagnostic'
+          New-Item -ItemType Directory -Path $diag -Force | Out-Null
+          if ((Get-Item -LiteralPath $exe).Length -le 200MB) {
+            Copy-Item -LiteralPath $exe -Destination (Join-Path $diag 'rrraw-tests.exe')
+            @'
+          $ErrorActionPreference = 'Continue'
+          $env:LARP_RRRAW_ADAPTER = 'nvidia'
+          & (Join-Path $PSScriptRoot 'rrraw-tests.exe') rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $PSScriptRoot 'nvidia-diagnostic.log')
+          $code = $LASTEXITCODE
+          Write-Host "Native test exit: $code"
+          exit $code
+          '@ | Set-Content -LiteralPath (Join-Path $diag 'run-gpu-diagnostic.ps1') -Encoding UTF8
+          }
+          if (-not (Test-Path -LiteralPath $cdb)) { '::warning::cdb unavailable; no crash stack collected' | Tee-Object -FilePath $log -Append; exit 0 }
+          $env:LARP_RRRAW_ADAPTER = 'warp'
           & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $log -Append
+          $env:LARP_RRRAW_ADAPTER = 'default'
           if (Select-String -LiteralPath $log -Pattern 'code c0000005' -Quiet) { Write-Host '::error::Access violation reproduced; see the crash diagnostic artifact' }
+      - name: Retain physical GPU diagnostic executable
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exjin-gpu-diagnostic-win64
+          path: ${{ runner.temp }}/exjin-gpu-diagnostic
+          if-no-files-found: warn
+          retention-days: 7
       - name: Retain crash diagnostic log
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -211,6 +231,49 @@ jobs:
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
           python -c "import zipfile,hashlib,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); n=sorted(x for x in a.namelist() if x.startswith('shader-replace/')); assert len(n)==184; assert n==sorted(x for x in b.namelist() if x.startswith('shader-replace/')); assert a.read('vodka.exe')!=b.read('exjin.exe'); assert all(a.read(x)==b.read(x) for x in n); assert a.testzip() is None and b.testzip() is None; print('Rebuilt EXJIN core and all 184 byte-identical shader files verified')" $reference 'dist/exjin-win64.zip'
           if ($LASTEXITCODE -ne 0) { throw 'Reference parity verification failed' }
+      - name: Test isolated NSIS installation and all installed shader files
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          $setup = (Resolve-Path 'dist/EXJIN-Setup.exe').Path
+          $install = Join-Path $env:LOCALAPPDATA 'EXJIN'
+          $legacy = Join-Path $env:LOCALAPPDATA 'ExVodka'
+          $original = Join-Path $env:LOCALAPPDATA 'VODKA'
+          foreach ($folder in @($install, $legacy, $original)) {
+            if (Test-Path -LiteralPath $folder) { throw "Unsafe pre-existing test folder: $folder" }
+          }
+          $null = New-Item -ItemType Directory -Path @($legacy, $original)
+          $old = Join-Path $legacy 'exvodka.exe'
+          $vodka = Join-Path $original 'vodka.exe'
+          Set-Content -LiteralPath $old -Value 'legacy sentinel'
+          Set-Content -LiteralPath $vodka -Value 'upstream sentinel'
+          $oldHash = (Get-FileHash -LiteralPath $old).Hash
+          $vodkaHash = (Get-FileHash -LiteralPath $vodka).Hash
+          function Verify-Legacy {
+            if ((Get-FileHash -LiteralPath $old).Hash -ne $oldHash -or
+                (Get-FileHash -LiteralPath $vodka).Hash -ne $vodkaHash) { throw 'Another launcher changed' }
+            if (Test-Path -LiteralPath (Join-Path $legacy 'exjin.exe')) { throw 'EXJIN was installed into ExVodka' }
+            if (Test-Path -LiteralPath (Join-Path $original 'exjin.exe')) { throw 'EXJIN was installed into VODKA' }
+          }
+          try {
+            foreach ($other in @($legacy, $original)) {
+              $proc = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$other") -Wait -PassThru
+              if ($proc.ExitCode -eq 0) { throw 'Installer accepted another launcher directory' }
+              Verify-Legacy
+            }
+            $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "EXJIN silent install failed: $($proc.ExitCode)" }
+            Verify-Legacy
+            python -c "import sys,pathlib,zipfile; root=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(sys.argv[2]); names=sorted(n for n in z.namelist() if n.startswith('shader-replace/') and not n.endswith('/')); assert len(names)==184; files=sorted(p.relative_to(root).as_posix() for p in (root/'shader-replace').rglob('*') if p.is_file()); assert files==names; assert all((root/n).read_bytes()==z.read(n) for n in names); print('184 installed shaders verified')" $install 'dist/exjin-win64.zip'
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS shader parity failed' }
+            $uninstaller = Join-Path $install 'Uninstall.exe'
+            $proc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "EXJIN silent uninstall failed: $($proc.ExitCode)" }
+            Verify-Legacy
+            if (Test-Path -LiteralPath (Join-Path $install 'exjin.exe')) { throw 'EXJIN executable remains after uninstall' }
+          } finally {
+            # Only synthetic folders created by this hosted step are removed.
+            Remove-Item -LiteralPath @($legacy, $original) -Recurse -Force
+          }
       - name: Check release outputs exist and print SHA256
         if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         run: |
@@ -288,7 +351,7 @@ jobs:
         run: cargo test --locked
 
   draft-release:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.draft_release || inputs.publish_latest) }}
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.draft_release || inputs.publish_latest) }}
     needs: [windows-exjin, linux-portable, native-launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -161,7 +161,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
             settings_write(&state.settings_io)?
         }
     };
-    let config_path = state.base.join("exvodka-config.json");
+    let config_path = state.base.join("exjin-config.json");
     let first_run = first_run::no_config(&config_path);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
@@ -185,6 +185,26 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 #[tauri::command]
 async fn hardware_info() -> Reply<hardware::Hardware> {
     async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+}
+
+// Read-only, fresh hardware snapshot for the opt-in optimizer. No OS or driver
+// settings are written. The GPU probe excludes the DXGI software adapter.
+#[tauri::command]
+async fn optimizer_hardware() -> Reply<serde_json::Value> {
+    async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        let ram = {
+            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut memory = MEMORYSTATUSEX {
+                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            unsafe { GlobalMemoryStatusEx(&mut memory) }.ok().map(|_| memory.ullTotalPhys)
+        };
+        #[cfg(not(windows))]
+        let ram: Option<u64> = None;
+        serde_json::json!({ "hardware": hardware::detect(), "ramBytes": ram })
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -279,7 +299,7 @@ fn updater_webview_reload_can_bootstrap_after_a_failed_install() {
     });
     assert_eq!(failure.unwrap_err().to_string(), "failed to restart");
     let boot = reloaded.unwrap().join().unwrap().unwrap();
-    assert_eq!(boot.config_path, state.base.join("exvodka-config.json"));
+    assert_eq!(boot.config_path, state.base.join("exjin-config.json"));
 }
 
 #[test]
@@ -317,7 +337,7 @@ fn updater_drains_saves_rejects_late_writes_and_reopens_only_on_failure() {
 fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let path = state.base.join("exvodka-config.json");
+    let path = state.base.join("exjin-config.json");
     let original = br#"{"language":"obsolete"}"#;
     fs::write(&path, original).unwrap();
 
@@ -1072,6 +1092,7 @@ fn main() {
             platform::install_compiler_ipc,
             platform::import_launcher_settings,
             hardware_info,
+            optimizer_hardware,
             displays::game_displays,
             check_path,
             is_bundled_shader_dir,
@@ -1145,7 +1166,7 @@ fn main() {
 // on a new player's PC just because a folder happens to exist there.
 #[cfg(test)]
 fn use_legacy_directory(dir: &Path, debug: bool) -> bool {
-    dir.join("exvodka-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
+    dir.join("exjin-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
 }
 
 #[test]
@@ -1156,12 +1177,12 @@ fn release_only_reuses_an_existing_legacy_configuration() {
     assert!(!use_legacy_directory(&old, false));
     fs::create_dir(&old).unwrap();
     assert!(!use_legacy_directory(&old, false));
-    fs::write(old.join("exvodka-config.json"), b"{}").unwrap();
+    fs::write(old.join("exjin-config.json"), b"{}").unwrap();
     assert!(use_legacy_directory(&old, false));
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("exvodka-config.json").is_file() || dir.join("exvodka-portable.txt").is_file()
+    dir.join("exjin-config.json").is_file() || dir.join("exjin-portable.txt").is_file()
 }
 
 #[test]
@@ -1169,14 +1190,14 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("exvodka-portable.txt");
+    let marker = dir.join("exjin-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
-    assert!(!dir.join("exvodka-config.json").exists());
+    assert!(!dir.join("exjin-config.json").exists());
     fs::remove_file(&marker).unwrap();
     fs::create_dir(&marker).unwrap();
     assert!(!portable_directory(dir));
-    fs::write(dir.join("exvodka-config.json"), b"{}").unwrap();
+    fs::write(dir.join("exjin-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
 }
 

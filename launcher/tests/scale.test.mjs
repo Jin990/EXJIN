@@ -97,7 +97,7 @@ for (const [name, getItem, initial] of [
 }
 
 test('interface size validates stored preferences and persists the next choice after recovery', async () => {
-  const values = new Map([['exvodka.uiScale', 'bad']])
+  const values = new Map([['exjin.uiScale', 'bad']])
   const storage = { getItem: key => values.get(key), setItem: blocked }
   const app = launcher(storage)
   assert.equal(app.readUiScale(), 'auto')
@@ -107,9 +107,9 @@ test('interface size validates stored preferences and persists the next choice a
   app.writeUiScale('1.15')
   await app.applyUiScale()
   assert.deepEqual(app.zooms, [1.15])
-  assert.equal(values.get('exvodka.uiScale'), '1.15')
+  assert.equal(values.get('exjin.uiScale'), '1.15')
   assert.equal(launcher(storage).readUiScale(), '1.15')
-  values.set('exvodka.uiScale', '1')
+  values.set('exjin.uiScale', '1')
   assert.equal(app.readUiScale(), '1')
 })
 
