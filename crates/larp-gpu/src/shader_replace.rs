@@ -902,7 +902,7 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         tracing::warn!(
             file = %file.path.display(),
             "shader replacement refused: {why}. \
-             Using the translation. Reinstall with ExVodka-Setup.exe or extract the full exvodka-win64.zip."
+             Using the translation. Reinstall with EXJIN-Setup.exe or extract the full exjin-win64.zip."
         );
         false
     });

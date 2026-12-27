@@ -5,7 +5,7 @@
 Runs the local runtime and launcher checks without packaging or launching the game.
 .DESCRIPTION
 Runtime and Full check v0.7.2 cache compatibility after the CLI build. Source
-checks always run. Use the release DXC for the 182-file shader comparison.
+checks always run. Use the release DXC for the 184-file shader comparison.
 VODKA_SHADER_REPLACE_DIR selects a staged package instead of the default paths.
 .PARAMETER Scope
 Runtime runs the core library and CLI tests. Launcher builds the UI and tests
@@ -94,7 +94,11 @@ try {
                 'rrraw_surfaces_layers_drop_a_bad_layer_and_mismatched_owners_without_failing',
                 'what_was_written_through_an_alias_is_no_surface',
                 'rrraw_water_guide_keeps_occluded_pixels_and_decodes_x_from_the_low_12_bits_like_the_gbuffer_and_glass',
-                'rrraw_water_roughness_masks_six_bits_and_adds_the_card_bias_at_0x264'
+                'rrraw_water_roughness_masks_six_bits_and_adds_the_card_bias_at_0x264',
+                'rrraw::guides::surfaces::tests::a_list_the_title_called_for_first_is_ahead_whichever_is_translated_first',
+                'rrraw::guides::surfaces::tests::rrraw_an_evaluate_recorded_early_reads_the_frame_before_and_no_older',
+                'rrraw::tests::an_input_is_the_first_subresource_and_nothing_that_was_written_through_an_alias',
+                'texevents::arena_tests::failed_arena_creation_rechecks_space_and_permission_once'
             )
             foreach ($test in $deviceTests) {
                 Write-Warning "HARDWARE UNVERIFIED (run locally): $test"

@@ -119,7 +119,9 @@ fn translation_inputs() {
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]).map(stock),
-        "37fb3a9b5e90af80c81564bc2b46355b72cfde7c7896bd3f6cce9e8bd6a68e5d",
+        // EXJIN 0.1.4 (27d76f2) preserves distrust markers and recovers with source-bound keys.
+        // Pin the reviewed recovery source; this intentionally changes source cache identity.
+        "65228a568cb0ce3e0b3c9ef729558b120bc1220c7c17e62bcc2718eecc7e3fdd",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");

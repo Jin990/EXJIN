@@ -77,7 +77,7 @@ fn rate(c: &mut Canvas, t: &Theme, r: Rect, displayed: f32, real: Option<f32>) {
     });
     let available = r.width - 8.0 - side.max(measure("FPS", units));
     let displayed = digits(displayed);
-    let mut style = TextStyle::new(Face::Bold, 50.0);
+    let mut style = TextStyle::new(Face::ItalicBlack, 50.0);
     style.size *= (available / measure(&displayed, style)).min(1.0);
     let x = left(c, r.x, r.center().y - 0.5, &displayed, style, t.accent) + 8.0;
     if let Some(value) = real {
