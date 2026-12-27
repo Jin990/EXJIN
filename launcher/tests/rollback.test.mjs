@@ -137,6 +137,7 @@ test('approval pins the selected tag across a concurrent latest check and waits 
   const request = s.requests[2]
   assert.equal(request.command, 'install_update')
   assert.equal(request.args.version, 'v0.5.5')
+  assert.equal(request.args.expectedVersion, null)
   assert.equal(request.args.larpExe, core)
   assert.equal(s.updateInfo.latestVersion, '0.7.0')
   request.reject('fixture install failed')
@@ -279,6 +280,7 @@ test('forward review guards double clicks, held keys, concurrent work and repeat
   assert.equal(s.requests.length, 1)
   assert.equal(s.requests[0].command, 'install_update')
   assert.equal(s.requests[0].args.version, null)
+  assert.equal(s.requests[0].args.expectedVersion, '0.7.2')
   s.requests[0].resolve({})
 })
 

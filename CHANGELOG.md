@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6 — EX identity and manual 6 GB preset
+
+**Experimental test candidate; not gameplay-qualified.**
+
+- Manual 6 GB RTX starting preset replaces the experimental automatic optimization UI. Existing quality presets and individual graphics settings remain available; the choice is opt-in and is not a universal FPS or memory guarantee.
+- Original EX mark and premium visual styling, additional launcher palettes and matching F9/F10 theme presentation.
+- Corrected hybrid GPU capability detection retained; it does not automatically choose a preset.
+- In-app Windows release updates use the approved release version and verify the archive before installation. Test and production update sources stay separate; compatible settings, saves and caches are preserved.
+- No replacement shader changes or intentional renderer changes. Windows/Linux validation and physical GPU testing are required before publishing.
+
 ## 0.1.5 — EXJIN identity
 
 - Rename new release executables to `exjin.exe` and `exjin-launcher.exe`, installer to `EXJIN-Setup.exe` and packages to `exjin-*`. Prior versions retain original names; verified sibling path migration keeps profiles intact.

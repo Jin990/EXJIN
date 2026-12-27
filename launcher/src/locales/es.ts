@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "Cristal carmesí",
+  "Graphite glass and ruby red": "Cristal grafito y rojo rubí",
+  "Pearl Glass": "Cristal perla",
+  "Porcelain and crimson": "Porcelana y carmesí",
   "Simple": "Simple",
   "Settings menu key": "Tecla de ajustes",
   "First-person key": "Tecla de primera persona",

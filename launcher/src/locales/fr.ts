@@ -1,6 +1,10 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Crimson Glass": "Verre cramoisi",
+  "Graphite glass and ruby red": "Verre graphite et rouge rubis",
+  "Pearl Glass": "Verre nacré",
+  "Porcelain and crimson": "Porcelaine et cramoisi",
   "Simple": "Simple",
   "Settings menu key": "Touche des paramètres",
   "First-person key": "Touche de vue subjective",

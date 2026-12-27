@@ -1,5 +1,9 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Crimson Glass": "Багряное стекло",
+  "Graphite glass and ruby red": "Графитовое стекло и рубиновый красный",
+  "Pearl Glass": "Жемчужное стекло",
+  "Porcelain and crimson": "Фарфор и багряный цвет",
   "Simple": "Простая",
   "Settings menu key": "Клавиша меню настроек",
   "First-person key": "Клавиша вида от первого лица",

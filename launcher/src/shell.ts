@@ -1,4 +1,4 @@
-import { runOptimizer } from './optimizer'
+import { runSixGbPreset } from './optimizer'
 import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
@@ -846,9 +846,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'undo-fit':
       handleFitAction(name)
       break
-    case 'auto-optimize':
-    case 'undo-optimizer':
-      await runOptimizer(name)
+    case 'apply-six-gb-preset':
+    case 'restore-six-gb-preset':
+      await runSixGbPreset(name)
       break
     case 'graphics-preset':
       clearTrimUndo()
@@ -1024,7 +1024,7 @@ function mountShell(): void {
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
   const websiteTitle = 'EXJIN · GitHub'
-  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#151d28"/><path fill="#8dc5ff" d="M40 62H71L105 113L139 62H170L121 129L167 194H136L105 145L72 194H40L89 129Z M184 62H216V154L185 194H163L184 164Z"/></svg>`
+  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#101014"/><path fill="#f7f7f9" d="M40 68H116V90H64V117H108V139H64V166H116V188H40Z"/><path fill="#ff6575" d="M126 68H154L173 106L192 68H220L188 128L220 188H192L173 150L154 188H126L158 128Z"/></svg>`
   closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">

@@ -1,119 +1,202 @@
-import { graphicsAdvice } from './optimizer-advice'
-import { invoke } from '@tauri-apps/api/core'
 import { confirmAction } from './confirm'
 import { setNotice } from './feedback'
-import { optimizationPlan, optimizationSupported, type OptimizationChange, type OptimizerHardware } from './optimizer-policy'
+import { editProfile } from './profiles'
+import { applyPresetSettings } from './graphics-presets'
 import { saveConfig } from './persistence'
 import { state } from './state'
+import type { LaunchOptions, Values } from './types'
 import { esc } from './ui'
 import { views } from './views'
 
+// Manual starting point based on the user's recorded Vodka Profile 2.
+// Never predict FPS, select a GPU, or modify the user's profile at startup.
+export const sixGbLaunch = {
+  console: 'series-s',
+  resolution: '1680x1050',
+  dlssPreset: 'K',
+  dlssInt8: 'auto-precision',
+  subrenderWorkers: 5,
+  lazyPipelines: false,
+  prepareMode: 'full',
+  asyncCompute: true,
+} satisfies Partial<LaunchOptions>
+
+export const sixGbSettings: Readonly<Values> = {
+  frame_rate: '30',
+  draw_scale: '50%',
+  upscaler: 'dlss',
+  upscaler_mode: 'balanced',
+  upscaler_sharpener: 'rcas',
+  upscaler_sharpening: '0.4',
+  frame_generator: 'xess',
+  frame_generation: '2x',
+  crowd_density: '25%',
+  traffic_density: '25%',
+  texture_quality: 'low',
+  texture_detail: '2 levels down',
+  ped_max_texture_quality: 'medium',
+  ped_prop_max_texture_quality: 'medium',
+  lighting_quality: 'low',
+  local_shadow_quality: 'low',
+  directional_shadow_quality: 'low',
+  shadow_soft_shadows: 'low',
+  reflection_quality: 'low',
+  rt_directional_shadows: 'low',
+  rt_local_shadows: 'low',
+  water_quality: 'low',
+  water_lighting_quality: 'low',
+  water_simulation_quality: 'low',
+  ray_reconstruction: 'off',
+  // Raw reflections and Frame Warp cannot accompany this RR-off/XeSS mix.
+  raw_reflections: 'default',
+  frame_warp: 'off',
+  reflex: 'boost',
+  vrs_enabled: 'on',
+}
+
 let busy = false
-let undo: { profile: string; dataDir: string; exe: string; changes: OptimizationChange[] } | undefined
+let previous: { profile: string; created: string; dataDir: string } | undefined
+
+function supported(): boolean {
+  const hw = state.hardware
+  return hw?.vendorId === 0x10de &&
+    (hw.arch === 'turing' || hw.arch === 'ampere') &&
+    // Some drivers report slightly less than the nominal dedicated capacity.
+    (hw.vramBytes ?? 0) >= 5.5 * 2 ** 30
+}
 
 function blocked(): boolean {
   return state.hardwarePending || !state.settingsLoaded || !state.ready || !!state.coreMismatch ||
-    !!state.boot.platform.importPath || !!state.config.linux || state.starting || state.stopping ||
-    !!state.process?.active || state.benchmarkActive || state.runtimeBusy || state.runtimeLoading ||
-    state.modsBusy || state.updateInstalling || !!state.setupBusy || state.editingProfile ||
-    state.savingCount > 0 || !!state.saveError || !!state.cacheEdit || !!state.cacheWrite ||
-    !!state.colorSaveTimer || !!state.pendingPaths?.size || Object.keys(state.pendingSettingWrites).length > 0
+    !state.config.paths.dataDir || !!state.boot.platform.importPath || !!state.config.linux ||
+    state.starting || state.stopping || !!state.process?.active || state.benchmarkActive ||
+    state.runtimeBusy || state.runtimeLoading || state.modsBusy || state.updateInstalling ||
+    !!state.setupBusy || state.editingProfile || state.savingCount > 0 || !!state.saveError ||
+    !!state.cacheEdit || !!state.cacheWrite || !!state.colorSaveTimer || !!state.pendingPaths?.size ||
+    Object.keys(state.pendingSettingWrites).length > 0
 }
 
 function identity(): string {
-  return JSON.stringify([state.config.activeProfile, state.config.paths, state.config.launch, state.values, state.vramObserved])
+  return JSON.stringify([state.config.activeProfile, state.config.profiles, state.config.paths,
+    state.config.launch, state.values, state.hardware])
+}
+
+function canRestore(): boolean {
+  return !!previous && previous.created === state.config.activeProfile &&
+    previous.dataDir === state.config.paths.dataDir &&
+    (previous.profile === 'Default' || Object.hasOwn(state.config.profiles, previous.profile))
+}
+
+function profileName(): string {
+  const names = [state.config.activeProfile, ...Object.keys(state.config.profiles)].map(name => name.toLowerCase())
+  const base = 'RTX 6 GB'
+  let name = base
+  for (let n = 2; names.includes(name.toLowerCase()); n++) name = base + ' (' + n + ')'
+  return name
+}
+
+function unsupportedSetting(): string | undefined {
+  return Object.entries(sixGbSettings).find(([key, value]) => {
+    const definition = state.definitions.get(key)
+    return !definition || !definition.inProfiles || (value !== 'default' && !definition.choices.includes(value))
+  })?.[0]
+}
+
+const launchLabels: Record<keyof typeof sixGbLaunch, string> = {
+  console: 'Console profile', resolution: 'Output resolution', dlssPreset: 'DLSS preset',
+  dlssInt8: 'DLSS INT8', subrenderWorkers: 'Rendering threads',
+  lazyPipelines: 'Lazy pipeline compilation', prepareMode: 'Shader preparation',
+  asyncCompute: 'Async compute',
 }
 
 function fmt(value: number | string | boolean | null): string {
-  return value === null || value === 0 ? 'Auto' : value === true ? 'On' : value === false ? 'Off' : String(value)
+  return value === null || value === 'default' ? 'Default' : value === true ? 'On' : value === false ? 'Off' : String(value)
 }
 
-const labels = {
-  subrenderWorkers: 'Rendering threads',
-  lazyPipelines: 'Lazy Pipeline Compilation',
-  prepareMode: 'Shader preparation',
-}
-
-export function renderOptimizer(): string {
+export function renderSixGbPreset(): string {
   const disabled = blocked() || busy ? ' disabled' : ''
+  const linux = !!state.config.linux
+  const unavailable = linux || (!state.hardwarePending && !supported())
   return `<div class="callout" role="note"><div class="callout-body">
-    <strong>Auto optimization (experimental)</strong>
-    <p class="callout-text">Analyze your PC and current profile. Review recommended launch settings and optional graphics trade-offs; graphics are never changed here.</p>
-    </div><button type="button" class="btn sm primary" data-action="auto-optimize"${disabled}>Auto optimize</button>
-    ${undo ? `<button type="button" class="btn sm" data-action="undo-optimizer"${disabled}>Undo optimization</button>` : ''}
+    <strong>6 GB RTX · Profile 2</strong>
+    <p class="callout-text">Manual Windows starting point for RTX 20/30 cards with 6 GB or more VRAM. Balanced DLSS, XeSS 2×, reduced texture memory and crowd detail. Your existing profile stays intact.</p>
+    ${unavailable ? '<p class="callout-text">Requires a Windows RTX 20/30 GPU with at least 6 GB VRAM. Other graphics presets and manual controls remain available.</p>' : ''}
+    </div><button type="button" class="btn sm primary" data-action="apply-six-gb-preset"${disabled || unavailable ? ' disabled' : ''}>Apply 6 GB preset</button>
+    ${canRestore() ? `<button type="button" class="btn sm" data-action="restore-six-gb-preset"${disabled}>Restore previous profile</button>` : ''}
     </div>`
 }
 
-export async function runOptimizer(action: 'auto-optimize' | 'undo-optimizer'): Promise<void> {
+export async function runSixGbPreset(action: 'apply-six-gb-preset' | 'restore-six-gb-preset'): Promise<void> {
   if (busy || blocked()) return
   busy = true
-  const before = identity()
   try {
-    if (action === 'undo-optimizer') {
-      const current = undo
-      if (!current || current.profile !== state.config.activeProfile || current.dataDir !== state.config.paths.dataDir ||
-          current.exe !== state.config.paths.larpExe) return
-      const eligible = current.changes.filter(change => state.config.launch[change.key] === change.after)
-      if (!eligible.length) {
-        setNotice('No untouched optimization changes to restore.', false)
-        return
+    if (action === 'restore-six-gb-preset') {
+      if (canRestore() && previous) {
+        await editProfile({ kind: 'select', name: previous.profile })
+        if (state.config.activeProfile === previous.profile) previous = undefined
       }
-      for (const change of eligible) Object.assign(state.config.launch, { [change.key]: change.before })
-      await saveConfig('Undo optimization')
-      undo = undefined
       return
     }
-    const probe = await invoke<OptimizerHardware>('optimizer_hardware')
-    if (blocked() || before !== identity()) return
-    const hw = probe.hardware
-    // The fresh native probe can recover from a stale startup snapshot (e.g.
-    // a GPU that was asleep or an Agility runtime installed after startup).
-    // Refresh UI capabilities even if the user cancels; this is not a save.
-    state.hardware = hw
-    const plan = optimizationPlan(probe, state.config.launch)
-    const gib = (bytes: number | null | undefined) => bytes ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : 'Unknown'
-    const facts = [hw.gpu ?? 'Unknown GPU', gib(hw.vramBytes) + ' dedicated VRAM',
-      hw.logicalCores + ' logical CPU threads', gib(probe.ramBytes) + ' system RAM',
-      hw.driverVersion ?? 'Unknown driver', hw.os,
-      hw.displayWidth && hw.displayHeight ? hw.displayWidth + ' × ' + hw.displayHeight : 'Unknown display']
-    const { fit, result, changes } = graphicsAdvice(probe, state.config, state.values, state.vramObserved)
-    if (fit.budget_gb > 0) {
-      facts.push(`VRAM estimate ${fit.estimated_gb.toFixed(2)} / ${fit.budget_gb.toFixed(2)} GiB available (${fit.verdict})`)
-      if (fit.observed) facts.push(`Matching recorded VRAM peak ${(fit.observed.peakUsedMb / 1024).toFixed(2)} GiB`)
+    if (!supported()) {
+      setNotice('This fixed preset requires a detected RTX 20/30 GPU with at least 6 GB VRAM.', true)
+      return
     }
-    const summary = `<p>${facts.map(esc).join(' · ')}</p>`
-    const supported = optimizationSupported(probe)
-    const advice = changes.length
-      ? '<h3>Optional graphics trade-offs (not applied)</h3><p>Estimated VRAM ' +
-        esc(fit.estimated_gb.toFixed(2)) + ' → ' + esc(result.estimated_gb.toFixed(2)) +
-        ' GiB. These are model predictions, not measured FPS or visual quality. You may review these manually in Settings.</p><ul>' +
-        changes.map(c => `<li>${esc(state.definitions.get(c.key)?.label ?? c.key)}: ${esc(fmt(c.before))} → ${esc(fmt(c.after))}</li>`).join('') + '</ul>' +
-        (result.verdict !== 'fits' ? '<p>Memory or compute pressure may remain even with these trade-offs.</p>' : '')
-      : '<p>' + (!supported ? 'Hardware detection is incomplete or unsupported; keep manual settings.'
-        : fit.verdict === 'fits' ? 'The current graphics profile fits the model; keep it.'
-        : 'No suitable graphics trade-off found without changing console or frame generation. Check the VRAM advisor and measure gameplay.') + '</p>'
-    const body = summary + '<h3>Quality-preserving launch adjustments</h3>' +
-      (plan.length ? '<p>Experimental starting points; full preparation can increase startup time. No graphics or shader files are modified.</p><ul>' +
-        plan.map(c => `<li>${esc(labels[c.key])}: ${esc(fmt(c.before))} → ${esc(fmt(c.after))}</li>`).join('') + '</ul>'
-        : supported ? '<p>Your current launch settings already match the hardware-based recommendations. Nothing needs to be changed.</p>'
-          : '<p>No launch adjustments recommended while hardware support is uncertain.</p>') +
-      advice + '<p>For a reliable comparison, benchmark the same scene with the existing settings and then the candidate; compare real FPS and frame-time spikes, not generated FPS alone.</p>'
-    if (!await confirmAction('Review automatic optimization', body, plan.length ? 'Apply launch adjustments' : 'Close')) return
-    if (!plan.length) return
-    // No stale preview, writes during play, or overwriting an intervening edit.
-    const fresh = await invoke<OptimizerHardware>('optimizer_hardware')
+    const invalid = unsupportedSetting()
+    if (invalid) {
+      setNotice('The 6 GB preset does not match this runtime setting: ' + invalid, true)
+      return
+    }
+
+    const launchChanges = Object.entries(sixGbLaunch).filter(([key, value]) =>
+      state.config.launch[key as keyof LaunchOptions] !== value)
+    const settingChanges = Object.entries(sixGbSettings).filter(([key, value]) =>
+      (state.values[key] ?? 'default') !== value)
+    if (!launchChanges.length && !settingChanges.length) {
+      setNotice('The current profile already matches the 6 GB starting point.', false)
+      return
+    }
+    const original = state.config.activeProfile
+    const next = profileName()
+    const before = identity()
+    const list = [
+      ...launchChanges.map(([key, value]) =>
+        `<li>${esc(launchLabels[key as keyof typeof sixGbLaunch])}: ${esc(fmt(state.config.launch[key as keyof LaunchOptions]))} → ${esc(fmt(value))}</li>`),
+      ...settingChanges.map(([key, value]) =>
+        `<li>${esc(state.definitions.get(key)?.label ?? key)}: ${esc(fmt(state.values[key] ?? 'default'))} → ${esc(fmt(value))}</li>`),
+    ].join('')
+    if (!await confirmAction('Review 6 GB RTX preset',
+      `<p>Create a new profile named <strong>${esc(next)}</strong>, keeping <strong>${esc(original)}</strong> unchanged. The preset uses fixed values, not hardware optimization.</p>
+       <p>These are the settings that will change. Other settings, folders, saves, and shader caches will not be changed by the preset. Full preparation can take longer and a resolution change can require shader compilation.</p>
+       <ul>${list}</ul><p>Lower texture detail and crowd density reduce visual detail. Actual FPS and memory use must be tested on your PC. You can always return to your previous profile.</p>`,
+      'Create and apply profile')) return
     if (blocked() || before !== identity()) {
-      setNotice('Hardware or settings changed during preview. Run optimization again.', true)
+      setNotice('The current profile or hardware changed during preview. Review the preset again.', true)
       return
     }
-    state.hardware = fresh.hardware
-    if (JSON.stringify(fresh) !== JSON.stringify(probe)) {
-      setNotice('Hardware or settings changed during preview. Run optimization again.', true)
+
+    // Clone using the normal native profile transaction first; never overwrite
+    // the source profile, even if either of the later saves is unsuccessful.
+    await editProfile({ kind: 'create', name: next })
+    if (state.config.activeProfile !== next) return
+    previous = { profile: original, created: next, dataDir: state.config.paths.dataDir }
+    if (blocked()) {
+      setNotice('The new profile was copied, but the launcher became busy before applying the preset. Try again after it settles.', true)
       return
     }
-    for (const change of plan) Object.assign(state.config.launch, { [change.key]: change.after })
-    await saveConfig('Auto optimization')
-    undo = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, exe: state.config.paths.larpExe, changes: plan }
+    // Same persistence path used by existing graphics controls; do not edit
+    // settings.ini, runtime DLLs or caches directly.
+    state.editingProfile = true
+    views.updateChrome()
+    try {
+      if (launchChanges.length) {
+        Object.assign(state.config.launch, sixGbLaunch)
+        await saveConfig('6 GB RTX launch settings')
+      }
+      if (settingChanges.length) await applyPresetSettings(sixGbSettings, '6 GB RTX graphics settings')
+    } finally {
+      state.editingProfile = false
+      state.runtimeAuto?.settled()
+      views.updateChrome()
+    }
   } catch (error) {
     setNotice(error, true)
   } finally {

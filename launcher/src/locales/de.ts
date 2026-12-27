@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "Purpurglas",
+  "Graphite glass and ruby red": "Graphitglas und Rubinrot",
+  "Pearl Glass": "Perlmuttglas",
+  "Porcelain and crimson": "Porzellan und Karminrot",
   "Simple": "Einfach",
   "Settings menu key": "Taste für Einstellungen",
   "First-person key": "Taste für Ego-Perspektive",

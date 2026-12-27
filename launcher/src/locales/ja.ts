@@ -1,6 +1,10 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Crimson Glass": "クリムゾングラス",
+  "Graphite glass and ruby red": "グラファイトガラスとルビーレッド",
+  "Pearl Glass": "パールグラス",
+  "Porcelain and crimson": "磁器と深紅",
   "Simple": "シンプル",
   "Settings menu key": "設定メニューのキー",
   "First-person key": "一人称視点のキー",

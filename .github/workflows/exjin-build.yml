@@ -58,6 +58,8 @@ jobs:
     needs: [policy, native-launcher, linux-portable]
     runs-on: windows-2025
     timeout-minutes: 180
+    env:
+      EXJIN_UPDATE_REPOSITORY: ${{ github.repository }}
     outputs:
       version: ${{ steps.identity.outputs.version }}
     defaults:

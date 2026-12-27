@@ -191,28 +191,6 @@ async fn hardware_info(state: State<'_, Launcher>) -> Reply<hardware::Hardware> 
     }).await.map_err(|e| e.to_string())
 }
 
-// Read-only, fresh hardware snapshot for the opt-in optimizer. No OS or driver
-// settings are written. The GPU probe excludes the DXGI software adapter.
-#[tauri::command]
-async fn optimizer_hardware(state: State<'_, Launcher>) -> Reply<serde_json::Value> {
-    let base = state.base.clone();
-    async_runtime::spawn_blocking(move || {
-        #[cfg(windows)]
-        let ram = {
-            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-            let mut memory = MEMORYSTATUSEX {
-                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-                ..Default::default()
-            };
-            unsafe { GlobalMemoryStatusEx(&mut memory) }.ok().map(|_| memory.ullTotalPhys)
-        };
-        #[cfg(not(windows))]
-        let ram: Option<u64> = None;
-        let runner = Config::read_saved(&base).ok().flatten().map(|config| config.paths.larp_exe);
-        serde_json::json!({ "hardware": hardware::detect_for_runner(runner.as_deref()), "ramBytes": ram })
-    }).await.map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 fn check_path(key: String, path: PathBuf) -> Reply<()> {
     reply(platform::check_path(&key, &path))
@@ -772,12 +750,15 @@ async fn install_update(
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
     version: Option<String>,
+    expected_version: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         reply(freeze_for_update(&state, || {
-            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
+            updater::install_and_restart(
+                &app, &state.base, &larp_exe, version.as_deref(), expected_version.as_deref(),
+            )
         }))
     })
     .await
@@ -1098,7 +1079,6 @@ fn main() {
             platform::install_compiler_ipc,
             platform::import_launcher_settings,
             hardware_info,
-            optimizer_hardware,
             displays::game_displays,
             check_path,
             is_bundled_shader_dir,

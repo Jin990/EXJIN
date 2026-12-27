@@ -4,108 +4,190 @@ import { registerHooks } from 'node:module'
 
 const mocked = {
   './confirm': 'export const confirmAction = (...args) => globalThis.mock.confirm(...args)',
+  './profiles': 'export const editProfile = (...args) => globalThis.mock.profile(...args)',
+  './graphics-presets': 'export const applyPresetSettings = (...args) => globalThis.mock.settings(...args)',
   './persistence': 'export const saveConfig = (...args) => globalThis.mock.save(...args)',
   './state': 'export const state = globalThis.mock.state',
   './feedback': 'export const setNotice = (...args) => globalThis.mock.notice(...args)',
   './ui': 'export const esc = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")',
-  './views': 'export const views = { refreshSettingsViewPreservingFocus() {} }',
-  '@tauri-apps/api/core': 'export const invoke = (...args) => globalThis.mock.invoke(...args)',
+  './views': 'export const views = { refreshSettingsViewPreservingFocus() {}, updateChrome() {} }',
 }
 registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith('/optimizer.ts') && Object.hasOwn(mocked, specifier)) {
       return { url: 'data:text/javascript,' + encodeURIComponent(mocked[specifier]), shortCircuit: true }
     }
-    return next(['./controls', './budget', './optimizer-policy', './optimizer-advice'].includes(specifier) ? specifier + '.ts' : specifier, context)
+    return next(specifier, context)
   },
 })
-const gib = 2 ** 30
-const hw = { hardware: { os: 'Windows 11', gpu: 'RTX 3050 Laptop', arch: 'ampere',
-  vendorId: 0x10de, logicalCores: 12, vramBytes: 6*gib, driverVersion: 'test' }, ramBytes: 16*gib }
-const baseline = { subrenderWorkers: 8, lazyPipelines: true, prepareMode: 'fast', console: 'series-s',
-  resolution: '1920x1080', dlssPreset: 'K', rrPreset: 'auto', dlssInt8: 'off' }
-const state = { ready: true, settingsLoaded: true, hardwarePending: false, boot: { platform: {} },
-  config: { activeProfile: 'Custom', paths: { dataDir: 'fixture-data', larpExe: 'fixture-exjin' }, launch: {...baseline} },
-  values: { upscaler: 'dlss', upscaler_mode: 'balanced', ray_reconstruction: 'on', frame_generation: '2x' },
-  pendingSettingWrites: {}, savingCount: 0, definitions: new Map() }
-let writes = 0, body = '', notice = ''
-globalThis.mock = { state, invoke: async () => hw, confirm: async () => false,
-  save: async () => { writes++ }, notice: message => { notice = String(message) } }
-const { runOptimizer } = await import('../src/optimizer.ts')
 
-test('preview cancellation refreshes stale Intel facts, remains read-only and lists optional graphics changes', async () => {
-  state.hardware = { gpu: 'Intel UHD Graphics', vendorId: 0x8086, arch: 'unknown', vramBytes: 128 * 2 ** 20 }
-  const values = structuredClone(state.values)
+const hw = { os: 'Windows 11', gpu: 'RTX 3050 Laptop', arch: 'ampere',
+  vendorId: 0x10de, logicalCores: 12, vramBytes: 6 * 2 ** 30, driverVersion: 'test' }
+const baseline = { subrenderWorkers: 8, lazyPipelines: true, prepareMode: 'fast', console: 'series-x',
+  resolution: '1920x1080', dlssPreset: 'E', rrPreset: 'auto', dlssInt8: 'off', asyncCompute: false,
+  dstorageCacheGb: 4, dsInput: 'sdl', useMfgUnlocker: false }
+const fixtureValues = { upscaler: 'dlss', upscaler_mode: 'quality', ray_reconstruction: 'on',
+  raw_reflections: 'on', frame_generation: '2x', frame_warp: 'on', controller_light_bar: 'on', gamma: '20' }
+const fixturePaths = { dataDir: 'fixture-data', larpExe: 'fixture-exjin', cacheDir: 'fixture-cache', gameDir: 'fixture-game' }
+const state = {}
+let writes, body, notice, actions
+globalThis.mock = { state,
+  confirm: async () => false,
+  save: async () => { writes++ },
+  settings: async (changes) => {
+    writes++
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === 'default') delete state.values[key]
+      else state.values[key] = value
+    }
+  },
+  profile: async action => {
+    actions.push(action)
+    state.config.profiles[state.config.activeProfile] = {
+      launch: structuredClone(state.config.launch), settings: structuredClone(state.values),
+    }
+    state.config.activeProfile = action.name
+    if (action.kind === 'select') {
+      state.config.launch = structuredClone(state.config.profiles[action.name].launch)
+      state.values = structuredClone(state.config.profiles[action.name].settings)
+    }
+  },
+  notice: message => { notice = String(message) },
+}
+const { runSixGbPreset, renderSixGbPreset, sixGbSettings, sixGbLaunch } = await import('../src/optimizer.ts')
+const apply = () => runSixGbPreset('apply-six-gb-preset')
+
+function reset() {
+  for (const key of Object.keys(state)) delete state[key]
+  Object.assign(state, {
+    ready: true, settingsLoaded: true, hardwarePending: false, hardware: hw, boot: { platform: {} },
+    config: { activeProfile: 'Custom', paths: structuredClone(fixturePaths), launch: {...baseline},
+      profiles: { 'Other profile': { launch: {...baseline}, settings: { upscaler: 'fsr' } } } },
+    values: {...fixtureValues}, pendingSettingWrites: {}, savingCount: 0,
+    definitions: new Map(Object.entries(sixGbSettings).map(([key, value]) =>
+      [key, { label: key, choices: [value], inProfiles: true }])),
+  })
+  writes = 0; body = ''; notice = ''; actions = []
+  globalThis.mock.confirm = async () => false
+}
+
+test('manual preset appears separately, and rendering/cancellation never saves', async () => {
+  reset()
+  assert.match(renderSixGbPreset(), /6 GB RTX · Profile 2/)
+  assert.match(renderSixGbPreset(), /data-action="apply-six-gb-preset"/)
+  assert.doesNotMatch(renderSixGbPreset(), /auto-optimize|Auto optimiz/i)
   globalThis.mock.confirm = async (_heading, html) => { body = html; return false }
-  await runOptimizer('auto-optimize')
-  assert.match(body, /Optional graphics trade-offs \(not applied\)/)
-  assert.match(body, /Quality-preserving launch adjustments/)
+  await apply()
+  assert.match(body, /Create a new profile/)
+  assert.match(body, /crowd_density: Default → 25%/)
+  assert.match(body, /upscaler_mode: quality → balanced/)
   assert.equal(writes, 0)
+  assert.deepEqual(actions, [])
   assert.deepEqual(state.config.launch, baseline)
-  assert.deepEqual(state.values, values)
-  assert.deepEqual(state.hardware, hw.hardware)
+  assert.deepEqual(state.values, fixtureValues)
 })
-test('changed graphics during preview reject the stale apply', async () => {
+test('intervening change during confirmation rejects stale preview', async () => {
+  reset()
   globalThis.mock.confirm = async () => { state.values.ray_reconstruction = 'off'; return true }
-  await runOptimizer('auto-optimize')
+  await apply()
   assert.equal(writes, 0)
+  assert.deepEqual(actions, [])
   assert.match(notice, /changed during preview/)
-  state.values.ray_reconstruction = 'on'
 })
-test('confirmed apply and undo preserve the current graphics and unrelated launch settings', async () => {
+test('explicit apply creates named profile, preserves original and unrelated settings; restore works', async () => {
+  reset()
   globalThis.mock.confirm = async () => true
-  const values = structuredClone(state.values)
-  await runOptimizer('auto-optimize')
-  assert.equal(writes, 1)
-  assert.deepEqual(state.config.launch, { ...baseline, subrenderWorkers: 5, lazyPipelines: false, prepareMode: 'full' })
-  assert.deepEqual(state.values, values)
-  state.config.launch.subrenderWorkers = 6 // manual edit after applying
-  await runOptimizer('undo-optimizer')
+  await apply()
+  assert.deepEqual(actions, [{ kind: 'create', name: 'RTX 6 GB' }])
   assert.equal(writes, 2)
-  assert.deepEqual(state.config.launch, { ...baseline, subrenderWorkers: 6 })
-  assert.deepEqual(state.values, values)
+  assert.equal(state.config.activeProfile, 'RTX 6 GB')
+  assert.deepEqual(state.config.launch, { ...baseline, ...sixGbLaunch })
+  const expected = {...fixtureValues, ...sixGbSettings}
+  delete expected.raw_reflections
+  assert.deepEqual(state.values, expected)
+  assert.deepEqual(state.config.profiles.Custom, { launch: baseline, settings: fixtureValues })
+  assert.deepEqual(state.config.paths, fixturePaths)
+  assert.equal(state.values.controller_light_bar, 'on')
+  assert.equal(state.values.gamma, '20')
+  assert.equal(state.config.launch.dstorageCacheGb, 4)
+  assert.match(renderSixGbPreset(), /Restore previous profile/)
+  state.values.crowd_density = '40%' // later manual edit preserved on cloned profile
+  await runSixGbPreset('restore-six-gb-preset')
+  assert.equal(state.config.activeProfile, 'Custom')
+  assert.deepEqual(state.config.launch, baseline)
+  assert.deepEqual(state.values, fixtureValues)
+  assert.equal(state.config.profiles['RTX 6 GB'].settings.crowd_density, '40%')
+  assert.equal(writes, 2)
 })
-test('playing or a pending save prevents tuning', async () => {
-  for (const busy of [{ process: { active: true } }, { saveError: { message: 'fixture' } }]) {
-    Object.assign(state, busy)
-    await runOptimizer('auto-optimize')
-    assert.equal(writes, 2)
-    for (const k of Object.keys(busy)) delete state[k]
+test('already matched does not create another profile or write', async () => {
+  reset()
+  state.config.launch = { ...baseline, ...sixGbLaunch }
+  state.values = { ...fixtureValues, ...sixGbSettings }
+  delete state.values.raw_reflections
+  globalThis.mock.confirm = async () => { assert.fail('unexpected confirmation') }
+  await apply()
+  assert.match(notice, /already matches/)
+  assert.equal(writes, 0)
+  assert.deepEqual(actions, [])
+})
+test('unsupported detected adapter, absent schema choice, game running or pending save refuse safely', async () => {
+  for (const change of [
+    () => { state.hardware = { ...hw, vendorId: 0x8086, arch: 'unknown' } },
+    () => { state.definitions.delete('crowd_density') },
+    () => { state.definitions.get('upscaler_mode').choices = ['quality'] },
+    () => { state.process = { active: true } },
+    () => { state.saveError = { message: 'fixture' } },
+    () => { state.pendingSettingWrites.upscaler = 'fsr' },
+  ]) {
+    reset()
+    change()
+    globalThis.mock.confirm = async () => { assert.fail('unexpected confirmation') }
+    await apply()
+    assert.equal(writes, 0)
+    assert.deepEqual(actions, [])
   }
 })
-
-
-test('matching launch settings are clearly reported without a write', async () => {
-  const previous = structuredClone(state.config.launch)
-  const values = structuredClone(state.values)
-  state.config.launch = { ...baseline, subrenderWorkers: 5, lazyPipelines: false, prepareMode: 'full' }
-  const before = structuredClone(state.config.launch)
-  globalThis.mock.confirm = async (_heading, html, action) => {
-    assert.equal(action, 'Close')
-    body = html
-    return true
-  }
-  const beforeWrites = writes
-  await runOptimizer('auto-optimize')
-  assert.match(body, /already match the hardware-based recommendations/)
-  assert.equal(writes, beforeWrites)
-  assert.deepEqual(state.config.launch, before)
-  assert.deepEqual(state.values, values)
-  state.config.launch = previous
-})
-
-test('changed fresh hardware refreshes restrictions and rejects stale apply', async () => {
-  const unknown = { ...hw, hardware: { ...hw.hardware, gpu: null, vendorId: null, arch: 'unknown', vramBytes: null } }
-  let calls = 0
-  globalThis.mock.invoke = async () => ++calls === 1 ? hw : unknown
+test('never overwrites existing named profile with case-insensitive conflict', async () => {
+  reset()
+  state.config.profiles['rtx 6 gb'] = { launch: {...baseline}, settings: { upscaler: 'xess' } }
   globalThis.mock.confirm = async () => true
-  const before = structuredClone(state.config.launch)
-  const beforeWrites = writes
-  await runOptimizer('auto-optimize')
-  assert.equal(calls, 2)
-  assert.equal(writes, beforeWrites)
-  assert.deepEqual(state.config.launch, before)
-  assert.deepEqual(state.hardware, unknown.hardware)
-  assert.match(notice, /changed during preview/)
-  globalThis.mock.invoke = async () => hw
+  await apply()
+  assert.equal(state.config.activeProfile, 'RTX 6 GB (2)')
+  assert.equal(state.config.profiles['rtx 6 gb'].settings.upscaler, 'xess')
+})
+
+test('profile creation failure cannot overwrite original launch or graphics', async () => {
+  reset()
+  const create = globalThis.mock.profile
+  globalThis.mock.profile = async () => { /* native transaction would report its own error */ }
+  try {
+    globalThis.mock.confirm = async () => true
+    await apply()
+    assert.equal(state.config.activeProfile, 'Custom')
+    assert.deepEqual(state.config.launch, baseline)
+    assert.deepEqual(state.values, fixtureValues)
+    assert.equal(writes, 0)
+  } finally {
+    globalThis.mock.profile = create
+  }
+})
+
+test('launch persistence failure leaves the prior profile intact and skips graphics persistence', async () => {
+  reset()
+  const save = globalThis.mock.save
+  globalThis.mock.save = async () => { throw new Error('fixture save failed') }
+  try {
+    globalThis.mock.confirm = async () => true
+    await apply()
+    assert.match(notice, /fixture save failed/)
+    assert.equal(state.config.activeProfile, 'RTX 6 GB')
+    assert.deepEqual(state.config.profiles.Custom, { launch: baseline, settings: fixtureValues })
+    assert.deepEqual(state.values, fixtureValues)
+    assert.equal(state.editingProfile, false)
+    await runSixGbPreset('restore-six-gb-preset')
+    assert.deepEqual(state.config.launch, baseline)
+    assert.equal(writes, 0)
+  } finally {
+    globalThis.mock.save = save
+  }
 })

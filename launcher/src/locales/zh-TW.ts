@@ -1,6 +1,10 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Crimson Glass": "緋紅玻璃",
+  "Graphite glass and ruby red": "石墨玻璃與寶石紅",
+  "Pearl Glass": "珍珠玻璃",
+  "Porcelain and crimson": "瓷白與緋紅",
   "Simple": "簡潔",
   "Settings menu key": "設定選單按鍵",
   "First-person key": "第一人稱按鍵",

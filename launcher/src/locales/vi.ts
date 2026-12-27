@@ -1,5 +1,9 @@
 // Bản dịch tiếng Việt của @anlegame cho trình khởi chạy VODKA.
 export default {
+  "Crimson Glass": "Kính đỏ thẫm",
+  "Graphite glass and ruby red": "Kính than chì và đỏ ruby",
+  "Pearl Glass": "Kính ngọc trai",
+  "Porcelain and crimson": "Sứ và đỏ thẫm",
   "Simple": "Đơn giản",
   "Settings menu key": "Phím mở menu cài đặt",
   "First-person key": "Phím góc nhìn thứ nhất",

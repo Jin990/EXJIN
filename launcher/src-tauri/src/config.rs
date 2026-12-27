@@ -746,7 +746,7 @@ fn resolution_supported(value: &str) -> bool {
 fn theme_preset_supported(value: &str) -> bool {
     matches!(
         value,
-        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
+        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "crimson" | "pearl" | "zinc" | "chalk"
     )
 }
 
@@ -1425,6 +1425,18 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn exjin_glass_palettes_round_trip_without_repairing_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::initial(dir.path());
+        for preset in ["crimson", "pearl"] {
+            config.theme.preset = preset.into();
+            config.theme.colors.insert("accent".into(), "#a61530".into());
+            config.save(dir.path()).unwrap();
+            assert_eq!(Config::load(dir.path()).unwrap(), config);
+        }
     }
 
     #[test]

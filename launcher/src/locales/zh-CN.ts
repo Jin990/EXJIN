@@ -1,5 +1,9 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Crimson Glass": "绯红玻璃",
+  "Graphite glass and ruby red": "石墨玻璃与宝石红",
+  "Pearl Glass": "珍珠玻璃",
+  "Porcelain and crimson": "瓷白与绯红",
   "Simple": "简洁",
   "Settings menu key": "设置菜单按键",
   "First-person key": "第一人称按键",

@@ -16,7 +16,8 @@ pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32
         info(&mut canvas, theme, view);
     }
     footer(&mut canvas, theme, view);
-    canvas.outline(PANEL, 10.0, 1.0, theme.line);
+    // A restrained edge highlight mirrors the launcher without changing opacity or hit targets.
+    canvas.outline(PANEL, 10.0, 1.0, theme.line.mix(theme.fg, 0.13));
     canvas.finish(10.0)
 }
 

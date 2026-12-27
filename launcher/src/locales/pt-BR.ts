@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "Vidro carmesim",
+  "Graphite glass and ruby red": "Vidro grafite e vermelho-rubi",
+  "Pearl Glass": "Vidro perolado",
+  "Porcelain and crimson": "Porcelana e carmesim",
   "Simple": "Simples",
   "Settings menu key": "Tecla de configurações",
   "First-person key": "Tecla de primeira pessoa",

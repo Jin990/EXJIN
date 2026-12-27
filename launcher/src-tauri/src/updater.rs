@@ -795,15 +795,25 @@ impl UpdateTarget<'_> {
     }
 }
 
-/// Resolve the selected tag again from GTA Hub before installing.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
+fn approved_update(info: UpdateInfo, expected_version: Option<&str>) -> Result<UpdateInfo> {
+    ensure!(info.update_available, "EXJIN v{} is already up to date", info.current_version);
+    ensure!(expected_version == Some(info.latest_version.as_str()),
+        "Latest release changed or was not approved; check for updates again.");
+    Ok(info)
+}
+
+/// Resolve the approved tag again from the selected GitHub channel before installing.
+pub fn install_and_restart(
+    app: &AppHandle, base: &Path, core_exe: &Path,
+    version: Option<&str>, expected_version: Option<&str>,
+) -> Result<UpdateInfo> {
     let info = match version {
-        Some(tag) => github::rollback(tag)?,
-        None => check()?,
+        Some(tag) => {
+            ensure!(expected_version.is_none(), "Conflicting update approvals");
+            github::rollback(tag)?
+        }
+        None => approved_update(check()?, expected_version)?,
     };
-    if version.is_none() && !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
-    }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
     let target = UpdateTarget {
@@ -825,7 +835,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing EXJIN v{}…", info.latest_version),
         0,
         None,
     );
@@ -835,7 +845,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         emit_progress(
             app,
             "restarting",
-            format!("Installed v{} - restarting VODKA...", info.latest_version),
+            format!("Installed v{} - restarting EXJIN...", info.latest_version),
             0,
             None,
         );
@@ -848,6 +858,20 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn forward_install_requires_the_exact_reviewed_version() {
+        let info = || UpdateInfo {
+            current_version: "0.1.6".into(), latest_version: "0.1.7".into(),
+            update_available: true, release_name: "EXJIN".into(),
+            release_url: String::new(), notes: String::new(),
+            asset_url: None, asset_size: None, checksums_url: None, source: String::new(),
+        };
+        assert!(approved_update(info(), Some("0.1.7")).is_ok());
+        assert!(approved_update(info(), Some("0.1.8")).is_err());
+        assert!(approved_update(info(), None).is_err());
+        assert!(approved_update(UpdateInfo { update_available: false, ..info() }, Some("0.1.7")).is_err());
+    }
+
     #[test]
     fn only_gtahub_can_supply_release_metadata_and_assets() {
         assert!(allowed_update_url(RELEASE_API));

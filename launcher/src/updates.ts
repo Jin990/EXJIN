@@ -201,7 +201,7 @@ function showUpdate(): void {
   next.onclick = event => {
     if (!dialog.open || event.detail > 1 || info.latestVersion !== state.updateInfo?.latestVersion) return
     dialog.close()
-    void installUpdate()
+    void installUpdate(undefined, info.latestVersion)
   }
   document.querySelector('#app')!.append(dialog)
   dialog.showModal()
@@ -299,7 +299,7 @@ async function showPreviousVersions(): Promise<void> {
   }
 }
 
-async function installUpdate(version?: string): Promise<void> {
+async function installUpdate(version?: string, expectedVersion = version ? undefined : state.updateInfo?.latestVersion): Promise<void> {
   if (state.boot?.platform?.updateMode === 'manual') return
   if (state.updateInstalling) return
   if (state.editingProfile || state.modsBusy || state.setupBusy) {
@@ -320,7 +320,7 @@ async function installUpdate(version?: string): Promise<void> {
   try {
     if (state.runtimeAuto?.active) await state.runtimeAuto.stop()
     await flushPendingWrites()
-    await invoke<UpdateInfo>('install_update', { larpExe: state.config.paths.larpExe, version: version ?? null })
+    await invoke<UpdateInfo>('install_update', { larpExe: state.config.paths.larpExe, version: version ?? null, expectedVersion: expectedVersion ?? null })
   } catch (error) {
     setUpdateEditingLocked(false)
     state.updateProgress = undefined

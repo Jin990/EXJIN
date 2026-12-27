@@ -197,6 +197,42 @@ impl Theme {
         danger: Rgb::hex(0xff4f79),
     };
 
+    const CRIMSON: Self = Self {
+        bg: Rgb::hex(0x101014),
+        panel: Rgb::hex(0x18181e),
+        surface: Rgb::hex(0x25252c),
+        hover: Rgb::hex(0x32323a),
+        line: Rgb::hex(0x32323b),
+        line_strong: Rgb::hex(0x565661),
+        fg: Rgb::hex(0xf7f7f9),
+        muted: Rgb::hex(0xb8b8c2),
+        subtle: Rgb::hex(0x8c8c99),
+        accent: Rgb::hex(0xff6f7c),
+        on_accent: Rgb::hex(0x18070b),
+        ok: Rgb::hex(0x8be3b7),
+        warn: Rgb::hex(0xffd18a),
+        danger: Rgb::hex(0xff8b97),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const PEARL: Self = Self {
+        bg: Rgb::hex(0xf0f0f3),
+        panel: Rgb::hex(0xfafafd),
+        surface: Rgb::hex(0xe4e4e9),
+        hover: Rgb::hex(0xd7d7de),
+        line: Rgb::hex(0xcbcbd3),
+        line_strong: Rgb::hex(0xa2a2ad),
+        fg: Rgb::hex(0x17171c),
+        muted: Rgb::hex(0x50505b),
+        subtle: Rgb::hex(0x757581),
+        accent: Rgb::hex(0xa61530),
+        on_accent: Rgb::hex(0xffffff),
+        ok: Rgb::hex(0x306b4c),
+        warn: Rgb::hex(0x704710),
+        danger: Rgb::hex(0x9e2440),
+        on_warn: Rgb::hex(0xffffff),
+    };
+
     const ZINC: Self = Self {
         bg: Rgb::hex(0x18181b),
         panel: Rgb::hex(0x1f1f23),
@@ -287,6 +323,8 @@ impl Theme {
                     "vice" => Self::VICE,
                     "ocean" => Self::OCEAN,
                     "leonida" => Self::LEONIDA,
+                    "crimson" => Self::CRIMSON,
+                    "pearl" => Self::PEARL,
                     "zinc" => Self::ZINC,
                     "chalk" => Self::CHALK,
                     "ink" => Self::INK,
@@ -322,8 +360,8 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 9] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 11] = [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "crimson", "pearl", "zinc", "chalk", "ink",
     ];
 
     #[test]

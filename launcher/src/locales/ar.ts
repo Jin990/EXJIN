@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "زجاج قرمزي",
+  "Graphite glass and ruby red": "زجاج غرافيتي وأحمر ياقوتي",
+  "Pearl Glass": "زجاج لؤلؤي",
+  "Porcelain and crimson": "خزف وأحمر قرمزي",
   "Simple": "بسيط",
   "Settings menu key": "مفتاح قائمة الإعدادات",
   "First-person key": "مفتاح منظور الشخص الأول",

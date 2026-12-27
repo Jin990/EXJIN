@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "Karmazynowe szkło",
+  "Graphite glass and ruby red": "Grafitowe szkło i rubinowa czerwień",
+  "Pearl Glass": "Perłowe szkło",
+  "Porcelain and crimson": "Porcelana i karmazyn",
   "Simple": "Prosty",
   "Settings menu key": "Klawisz ustawień",
   "First-person key": "Klawisz widoku FPP",

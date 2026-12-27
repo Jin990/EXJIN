@@ -1,4 +1,8 @@
 export default {
+  "Crimson Glass": "Kızıl cam",
+  "Graphite glass and ruby red": "Grafit cam ve yakut kırmızısı",
+  "Pearl Glass": "İnci cam",
+  "Porcelain and crimson": "Porselen ve kızıl",
   "Simple": "Basit",
   "Settings menu key": "Ayarlar menüsü tuşu",
   "First-person key": "Birinci şahıs tuşu",
