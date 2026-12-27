@@ -92,6 +92,7 @@ jobs:
             throw 'Reference ZIP hash mismatch; refusing to build'
           }
       - name: Build EXJIN runtime and launcher with original shader pack
+        id: release_build
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
           .\scripts\build-release.ps1 -ReferenceZip $reference -RebuildReferenceCore
@@ -127,6 +128,7 @@ jobs:
           VODKA_EVIDENCE_FIXTURE: '1'
         run: .\scripts\tests\stage-playtest.ps1
       - name: Select the Windows SDK compiler and DXIL validator
+        id: shader_tools
         run: |
           $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
           $compiler = Get-ChildItem -LiteralPath $kits -Directory | Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'x64\dxc.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
@@ -136,6 +138,8 @@ jobs:
           if (-not (Test-Path -LiteralPath $validator)) { throw 'DXIL validator unavailable' }
           "LARP_DXIL=$validator" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run hosted runtime and shader-cache regression suites (hardware unverified)
+        env:
+          VODKA_SHADER_REPLACE_DIR: ${{ github.workspace }}\dist\exjin-win64\shader-replace
         run: .\scripts\check.ps1 -Scope Runtime -HostedRunner
       - name: Capture 0xc0000005 stack (diagnostic only, not hardware validation)
         if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
@@ -163,6 +167,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Test all launcher settings, profiles and updater behavior
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
           cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml
@@ -172,15 +177,20 @@ jobs:
           cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- verify_downloaded_history_fixture --ignored
           if ($LASTEXITCODE -ne 0) { throw 'Real package install/rollback validation failed' }
       - name: Run complete launcher UI test suite
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         working-directory: launcher
         run: |
           pnpm test
           if ($LASTEXITCODE -ne 0) { throw 'Launcher UI tests failed' }
       - name: Test overlay theme and drawing
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         run: |
           cargo test --locked -p larp-overlay --lib
           if ($LASTEXITCODE -ne 0) { throw 'Overlay tests failed' }
       - name: Require each exact test and DXIL validation, report hardware separately
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' && steps.shader_tools.outcome == 'success' }}
+        env:
+          VODKA_SHADER_REPLACE_DIR: ${{ github.workspace }}\dist\exjin-win64\shader-replace
         run: |
           $index = node scripts/regressions.mjs --list --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$index.Count) { throw 'Empty regression index' }
@@ -196,11 +206,13 @@ jobs:
           exit 0
 
       - name: Verify every packaged runtime shader against the reference
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         run: |
           $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
           python -c "import zipfile,hashlib,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); n=sorted(x for x in a.namelist() if x.startswith('shader-replace/')); assert len(n)==184; assert n==sorted(x for x in b.namelist() if x.startswith('shader-replace/')); assert a.read('vodka.exe')!=b.read('exjin.exe'); assert all(a.read(x)==b.read(x) for x in n); assert a.testzip() is None and b.testzip() is None; print('Rebuilt EXJIN core and all 184 byte-identical shader files verified')" $reference 'dist/exjin-win64.zip'
           if ($LASTEXITCODE -ne 0) { throw 'Reference parity verification failed' }
       - name: Check release outputs exist and print SHA256
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         run: |
           $files = @('dist\exjin-win64.zip','dist\EXJIN-Setup.exe','dist\exjin-win64\exjin.exe','dist\exjin-win64\exjin-launcher.exe','dist\SHA256SUMS.txt')
           foreach ($file in $files) {
@@ -208,6 +220,7 @@ jobs:
             Get-FileHash -LiteralPath $file -Algorithm SHA256
           }
       - name: Retain validation artifacts
+        if: ${{ success() && steps.release_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: exjin-release-candidate
