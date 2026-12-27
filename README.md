@@ -71,7 +71,7 @@ EXJIN uses a dedicated installer directory, configuration identity and default d
 Keep the earlier launchers in their own folders. Do not extract EXJIN on top of them.
 Use the existing settings-import helper to copy settings explicitly; never share writable data or caches.
 The first EXJIN launch may need a separate shader warm-up.
-The v0.1.5 candidate is not a validated release. Its experimental optimizer detects the Windows GPU, dedicated VRAM, CPU thread count, RAM, driver and display, and previews only rendering-thread and pipeline preparation changes. Existing graphic settings are untouched. Apply is opt-in and undo is available for the current launcher session.
+The v0.1.5 candidate is not a validated release. Its experimental optimizer detects the Windows GPU, dedicated VRAM, CPU thread count, RAM, driver and display, and previews rendering-thread and pipeline preparation changes, plus optional read-only graphics trade-offs calculated from the active profile and the original VRAM model. It never automatically changes graphics, console, frame generation, caches, or system settings. Apply is opt-in for launch adjustments only; undo is available for the current launcher session. Estimates are not gameplay measurements. The UI compile and full frontend tests now gate the more expensive hosted jobs.
 For test-repository validation, enable Actions only when ready, then open a single pull request from the test branch to the test repository's main. Do not merge or publish it until the Windows tests and physical-GPU evidence are reviewed.
 
 ## Credits and disclaimer

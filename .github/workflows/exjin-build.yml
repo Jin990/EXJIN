@@ -1,4 +1,4 @@
-name: Build EXJIN release
+name: EXJIN candidate validation
 
 on:
   pull_request:
@@ -24,9 +24,9 @@ concurrency:
 
 jobs:
   policy:
-    name: Agent context and offline PR checks
+    name: Offline policy and launcher preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -42,6 +42,15 @@ jobs:
             node --test --test-reporter=tap "$suite" | tee "$RUNNER_TEMP/suite.tap"
             grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/suite.tap"
           done
+
+      - name: Install pinned launcher dependencies
+        run: |
+          npm install --global pnpm@11.21.0
+          pnpm --dir launcher install --frozen-lockfile
+      - name: Compile and test the complete launcher UI before starting Windows
+        run: |
+          pnpm --dir launcher test
+          pnpm --dir launcher build
 
   windows-exjin:
     needs: policy

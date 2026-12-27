@@ -8,17 +8,26 @@ export type OptimizationChange = {
   [K in OptimizerKey]: { key: K; before: LaunchOptions[K]; after: LaunchOptions[K] }
 }[OptimizerKey]
 
-export function optimizationPlan(probe: OptimizerHardware, launch: LaunchOptions): OptimizationChange[] {
+export function optimizationSupported(probe: OptimizerHardware): boolean {
   const hw = probe.hardware
   const gib = 2 ** 30
   const ram = probe.ramBytes
   // No tuning for uncertain hardware, unsupported architectures, or software
   // adapters. Dedicated VRAM only; shared system memory is not extra VRAM.
-  if (!hw.os.startsWith('Windows') || !hw.gpu || hw.arch === 'unknown' ||
-      ![0x10de, 0x1002, 0x8086].includes(hw.vendorId ?? 0) ||
-      !Number.isSafeInteger(hw.logicalCores) || hw.logicalCores < 4 ||
-      !Number.isFinite(hw.vramBytes) || (hw.vramBytes ?? 0) < 4 * gib ||
-      !Number.isFinite(ram) || (ram ?? 0) < 8 * gib) return []
+  const architectures = hw.vendorId === 0x10de ? ['turing', 'ampere', 'ada', 'blackwell']
+    : hw.vendorId === 0x1002 ? ['rdna2', 'rdna3', 'rdna4']
+    : hw.vendorId === 0x8086 ? ['arc'] : []
+  return hw.os.startsWith('Windows') && !!hw.gpu && architectures.includes(hw.arch) &&
+    Number.isSafeInteger(hw.logicalCores) && hw.logicalCores >= 4 &&
+    Number.isFinite(hw.vramBytes) && (hw.vramBytes ?? 0) >= 4 * gib &&
+    Number.isFinite(ram) && (ram ?? 0) >= 8 * gib
+}
+
+export function optimizationPlan(probe: OptimizerHardware, launch: LaunchOptions): OptimizationChange[] {
+  if (!optimizationSupported(probe)) return []
+  const hw = probe.hardware
+  const ram = probe.ramBytes
+  const gib = 2 ** 30
 
   // Supported runtime values are Auto (0) and 5..8. Leave two logical
   // threads out of the estimate. This is a starting point, not a measured
