@@ -726,7 +726,7 @@ pub fn run(
         "VIrage track is missing: {}",
         track.display()
     );
-    let adapter = crate::hardware::detect().gpu;
+    let adapter = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe)).gpu;
     let history = base.join("benchmarks");
     fs::create_dir_all(&history)?;
     let scratch = tempfile::tempdir_in(base)?;

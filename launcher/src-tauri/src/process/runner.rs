@@ -228,7 +228,7 @@ impl Runner {
         let root = runtime_dir(&config.paths.larp_exe)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let installation = crate::instance::lock_runner(&app, &root, &launcher)?;
-        let hardware = crate::hardware::detect();
+        let hardware = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe));
         let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;

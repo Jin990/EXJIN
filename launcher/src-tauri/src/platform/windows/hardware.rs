@@ -116,7 +116,7 @@ pub(crate) fn detect_for_runner(runner: Option<&std::path::Path>) -> Hardware {
         "Windows".into()
     };
     let sibling = std::env::current_exe().ok();
-    let agility = runner.filter(|path| path.is_absolute() && path.is_file())
+    let agility = runner.filter(|path| crate::config::validate_path("larpExe", path).is_ok())
         .or(sibling.as_deref()).and_then(super::dxr::agility_dir);
     let cards = adapters();
     let selected = host_selection(&cards, |card| {

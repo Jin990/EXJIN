@@ -196,17 +196,17 @@ pub(super) fn build(
             warp,
             display,
             nvidia_arch: || {
-                let hw = crate::hardware::detect();
+                let hw = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe));
                 (hw.vendor_id == Some(0x10de)).then_some(hw.arch)
             },
         },
     )
 }
 
-struct LaunchAdapter<'a> {
+struct LaunchAdapter<'a, F> {
     warp: Option<&'a std::ffi::OsStr>,
     display: Option<(u32, u32)>,
-    nvidia_arch: fn() -> Option<String>,
+    nvidia_arch: F,
 }
 
 // Windows normally inherits unmanaged variables without copying them
@@ -245,7 +245,7 @@ fn build_for_adapter(
     root: &Path,
     kind: Kind,
     write: bool,
-    adapter: LaunchAdapter<'_>,
+    adapter: LaunchAdapter<'_, impl FnOnce() -> Option<String>>,
 ) -> Result<Command> {
     let LaunchAdapter {
         warp,

@@ -42,6 +42,10 @@ test('RTX selected on hybrid laptop restores DLSS, Reflex, INT8 and reconstructi
   const up = context.renderSegmentedHtml('setting', 'upscaler', values.upscaler, segmentedTitleControls.upscaler)
   assert.equal(up.current, 'dlss')
   assert.ok(up.options.some(option => option.value === 'dlss'))
+  const gen = context.renderSegmentedHtml('setting', 'frame_generator', values.frame_generator, segmentedTitleControls.frame_generator)
+  assert.equal(gen.current, 'xess')
+  assert.ok(gen.options.some(option => option.value === 'dlss'))
+  assert.equal(context.getFieldDimState('frame_generator').disabled, false)
   assert.equal(context.getFieldDimState('rrPreset').disabled, true)
   values.ray_reconstruction = 'on'
   assert.equal(context.getFieldDimState('rrPreset').disabled, false)
@@ -63,6 +67,8 @@ test('Intel-only or unsupported GPU does not falsely enable NVIDIA capabilities'
     }
     const up = context.renderSegmentedHtml('setting', 'upscaler', values.upscaler, segmentedTitleControls.upscaler)
     assert.ok(!up.options.some(option => option.value === 'dlss'))
+    const gen = context.renderSegmentedHtml('setting', 'frame_generator', values.frame_generator, segmentedTitleControls.frame_generator)
+    assert.ok(!gen.options.some(option => option.value === 'dlss'))
     assert.equal(values.upscaler, 'dlss', 'display filtering must not overwrite a saved choice')
   }
 })

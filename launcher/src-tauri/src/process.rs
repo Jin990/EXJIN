@@ -123,6 +123,7 @@ pub(crate) fn benchmark_command(mut config: Config) -> Result<Command> {
     config.validate()?;
     let ctx = LaunchContext::new(&mut config, Kind::Play)?;
     let root = runtime_dir(&config.paths.larp_exe)?;
-    configure_for_vendor(&mut config, Kind::Play, crate::hardware::detect().vendor_id)?;
+    let vendor = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe)).vendor_id;
+    configure_for_vendor(&mut config, Kind::Play, vendor)?;
     planned(&ctx, &config, &root, Kind::Play, false)
 }

@@ -65,8 +65,12 @@ export async function runOptimizer(action: 'auto-optimize' | 'undo-optimizer'): 
     }
     const probe = await invoke<OptimizerHardware>('optimizer_hardware')
     if (blocked() || before !== identity()) return
-    const plan = optimizationPlan(probe, state.config.launch)
     const hw = probe.hardware
+    // The fresh native probe can recover from a stale startup snapshot (e.g.
+    // a GPU that was asleep or an Agility runtime installed after startup).
+    // Refresh UI capabilities even if the user cancels; this is not a save.
+    state.hardware = hw
+    const plan = optimizationPlan(probe, state.config.launch)
     const gib = (bytes: number | null | undefined) => bytes ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : 'Unknown'
     const facts = [hw.gpu ?? 'Unknown GPU', gib(hw.vramBytes) + ' dedicated VRAM',
       hw.logicalCores + ' logical CPU threads', gib(probe.ramBytes) + ' system RAM',
@@ -91,13 +95,19 @@ export async function runOptimizer(action: 'auto-optimize' | 'undo-optimizer'): 
     const body = summary + '<h3>Quality-preserving launch adjustments</h3>' +
       (plan.length ? '<p>Experimental starting points; full preparation can increase startup time. No graphics or shader files are modified.</p><ul>' +
         plan.map(c => `<li>${esc(labels[c.key])}: ${esc(fmt(c.before))} → ${esc(fmt(c.after))}</li>`).join('') + '</ul>'
-        : '<p>No launch adjustments recommended.</p>') +
+        : supported ? '<p>Your current launch settings already match the hardware-based recommendations. Nothing needs to be changed.</p>'
+          : '<p>No launch adjustments recommended while hardware support is uncertain.</p>') +
       advice + '<p>For a reliable comparison, benchmark the same scene with the existing settings and then the candidate; compare real FPS and frame-time spikes, not generated FPS alone.</p>'
     if (!await confirmAction('Review automatic optimization', body, plan.length ? 'Apply launch adjustments' : 'Close')) return
     if (!plan.length) return
     // No stale preview, writes during play, or overwriting an intervening edit.
     const fresh = await invoke<OptimizerHardware>('optimizer_hardware')
-    if (blocked() || before !== identity() || JSON.stringify(fresh) !== JSON.stringify(probe)) {
+    if (blocked() || before !== identity()) {
+      setNotice('Hardware or settings changed during preview. Run optimization again.', true)
+      return
+    }
+    state.hardware = fresh.hardware
+    if (JSON.stringify(fresh) !== JSON.stringify(probe)) {
       setNotice('Hardware or settings changed during preview. Run optimization again.', true)
       return
     }
