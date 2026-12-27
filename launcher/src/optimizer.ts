@@ -1,3 +1,4 @@
+import { evaluateConfigFit } from './budget'
 import { invoke } from '@tauri-apps/api/core'
 import { confirmAction } from './confirm'
 import { setNotice } from './feedback'
@@ -70,6 +71,11 @@ export async function runOptimizer(action: 'auto-optimize' | 'undo-optimizer'): 
       hw.logicalCores + ' logical CPU threads', gib(probe.ramBytes) + ' system RAM',
       hw.driverVersion ?? 'Unknown driver', hw.os,
       hw.displayWidth && hw.displayHeight ? hw.displayWidth + ' × ' + hw.displayHeight : 'Unknown display']
+    const fit = evaluateConfigFit(hw, state.config, state.values, state.vramObserved)
+    if (fit.budget_gb > 0) {
+      facts.push(`VRAM estimate ${fit.estimated_gb.toFixed(2)} / ${fit.budget_gb.toFixed(2)} GiB available (${fit.verdict})`)
+      if (fit.observed) facts.push(`Matching recorded VRAM peak ${(fit.observed.peakUsedMb / 1024).toFixed(2)} GiB`)
+    }
     const summary = `<p>${facts.map(esc).join(' · ')}</p>`
     if (!plan.length) {
       setNotice(facts.join(' · ') + '. No launch-only changes recommended. Keep your current settings and check the VRAM advisor for memory pressure.', false)
@@ -79,8 +85,9 @@ export async function runOptimizer(action: 'auto-optimize' | 'undo-optimizer'): 
       + plan.map(c => `<li>${esc(labels[c.key])}: ${esc(fmt(c.before))} → ${esc(fmt(c.after))}</li>`).join('') + '</ul>'
     if (!await confirmAction('Review automatic optimization', body, 'Apply')) return
     // No stale preview, writes during play, or overwriting an intervening edit.
-    if (blocked() || before !== identity()) {
-      setNotice('Settings changed during preview. Run optimization again.', true)
+    const fresh = await invoke<OptimizerHardware>('optimizer_hardware')
+    if (blocked() || before !== identity() || JSON.stringify(fresh) !== JSON.stringify(probe)) {
+      setNotice('Hardware or settings changed during preview. Run optimization again.', true)
       return
     }
     for (const change of plan) Object.assign(state.config.launch, { [change.key]: change.after })
