@@ -117,10 +117,10 @@ export function renderSixGbPreset(): string {
   const linux = !!state.config.linux
   const unavailable = linux || (!state.hardwarePending && !supported())
   return `<div class="callout" role="note"><div class="callout-body">
-    <strong>6 GB RTX · Profile 2</strong>
-    <p class="callout-text">Manual Windows starting point for RTX 20/30 cards with 6 GB or more VRAM. Balanced DLSS, XeSS 2×, reduced texture memory and crowd detail. Your existing profile stays intact.</p>
+    <strong>RTX 3050 6 GB · Quality preset</strong>
+    <p class="callout-text">A manual quality/stability starting point tuned for the RTX 3050 6 GB (compatible Windows RTX 20/30 cards with at least 6 GB). Balanced DLSS, XeSS 2×, reduced texture memory and crowd detail. Your existing profile stays intact.</p>
     ${unavailable ? '<p class="callout-text">Requires a Windows RTX 20/30 GPU with at least 6 GB VRAM. Other graphics presets and manual controls remain available.</p>' : ''}
-    </div><button type="button" class="btn sm primary" data-action="apply-six-gb-preset"${disabled || unavailable ? ' disabled' : ''}>Apply 6 GB preset</button>
+    </div><button type="button" class="btn sm primary" data-action="apply-six-gb-preset"${disabled || unavailable ? ' disabled' : ''}>Review 6 GB preset</button>
     ${canRestore() ? `<button type="button" class="btn sm" data-action="restore-six-gb-preset"${disabled}>Restore previous profile</button>` : ''}
     </div>`
 }

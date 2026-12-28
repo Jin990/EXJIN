@@ -89,3 +89,56 @@
 #settings-content .setting-row.focused {
   background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
 }
+
+/* Premium EXJIN glass across every route. Use static, token-aware reflections
+ * instead of live blur: the app also runs on low-memory laptop GPUs. */
+:root {
+  --glass-sheen: color-mix(in srgb, var(--fg) 4%, transparent);
+  --glass-rim: color-mix(in srgb, var(--fg) 16%, transparent);
+  --glass-drop: color-mix(in srgb, #000 16%, transparent);
+  --glass-film: linear-gradient(180deg, var(--glass-sheen), transparent 66%);
+}
+.app-frame {
+  background-image: radial-gradient(ellipse at 12% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 48%),
+                    linear-gradient(150deg, var(--bg-elevated), var(--bg) 55%);
+}
+:where(.card, .side-card, .hero-card, .inspector, .palette-drawer, .save-confirm,
+       .runtimes-summary, .dropdown-list, .callout, .theme-chip, .palette-trigger,
+       .input, .select-native, .dropdown-trigger, .picker, .segmented, .progress-track) {
+  background-image: var(--glass-film);
+  border-radius: 10px;
+}
+:is(.dropdown-list, .save-confirm, .palette-drawer) {
+  background-image: var(--glass-film);
+  box-shadow: inset 0 1px 0 var(--glass-rim), 0 14px 34px var(--glass-drop);
+}
+:is(.card, .side-card, .hero-card, .callout, .runtimes-summary, .palette-trigger) {
+  background-image: var(--glass-film);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--border), 0 4px 16px var(--glass-drop);
+}
+:is(.dropdown-trigger, .select-native, .input, .picker, .segmented) {
+  background-image: var(--glass-film);
+}
+.theme-chip, .theme-chip:hover, .theme-chip[aria-pressed="true"],
+.seg-btn[aria-checked="true"], .switch-track,
+.switch input:checked + .switch-track {
+  background-image: linear-gradient(180deg, var(--glass-rim), transparent 47%);
+}
+.switch-track::after {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 25%, transparent), 0 1px 3px var(--glass-drop);
+}
+.slider-input::-webkit-slider-thumb {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 30%, transparent), 0 2px 4px var(--glass-drop);
+}
+.btn.primary, #topbar-launch, #launch-more {
+  background-image: linear-gradient(180deg, color-mix(in srgb, #fff 10%, transparent), transparent 45%);
+}
+.btn.primary:enabled:hover, #topbar-launch:enabled:hover, #launch-more:enabled:hover {
+  background-image: linear-gradient(180deg, color-mix(in srgb, #fff 14%, transparent), transparent 48%);
+}
+#settings-content .setting-row { border-bottom: 1px solid var(--border); }
+#settings-content .setting-row:last-child { border-bottom-color: transparent; }
+#graphics-top .callout { margin-top: 12px; }
+#graphics-top .callout strong { display: block; font-size: 15px; letter-spacing: .01em; }
+.brand .brand-mark { width: 40px; height: 40px; }
+@media (max-width: 900px) { .brand .brand-mark { width: 33px; height: 33px; } }

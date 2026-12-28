@@ -68,20 +68,20 @@ function fixture() {
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'Saves', 'Mods', 'System', 'Logs'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
 
-test('Benchmark is a Windows-only section of System and falls back to Health', () => {
+test('Benchmark is absent for all platforms and legacy links go to Health', () => {
   const s = fixture()
   s.selectTab('System')
   const sections = () => [...s.sectionTabs().matchAll(/data-sub="([^"]+)"/g)].map(match => match[1])
-  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Benchmark', 'Logs'])
+  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Logs'])
   s.selectSub('Benchmark')
-  assert.equal(s.tab, 'Benchmark')
-  assert.equal(s.subTab, 'Benchmark')
-  assert.equal(s.pane.innerHTML, 'benchmark')
+  assert.equal(s.tab, 'System')
+  assert.equal(s.subTab, 'Health')
+  assert.equal(s.pane.innerHTML, 'system')
   assert.equal(s.pane['aria-labelledby'], 'tab-System')
   s.selectSub('Logs')
   assert.equal(s.tab, 'Logs')

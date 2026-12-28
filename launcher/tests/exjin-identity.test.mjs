@@ -18,12 +18,15 @@ test('EXJIN display identity isolates legacy installs', () => {
   assert.match(file('crates/larp-overlay/src/perf/draw.rs'), /"EXJIN"/)
   assert.match(file('crates/larp-overlay/src/settings/draw.rs'), /"EXJIN \{\}"/)
 })
-test('benchmark respects the original platform capability gate', () => {
+test('benchmark has no shipped page, tab or advertised capability', () => {
   const shell = file('launcher/src/shell.ts')
-  assert.match(shell, /platform.actions.includes\('benchmark'\)/)
-  assert.match(shell, /\['Health', 'Runtimes', 'Benchmark', 'Logs'\]/)
-  assert.match(shell, /case 'Benchmark': return subTabs.System/)
+  assert.doesNotMatch(shell, /import .*benchmarkPage|page: benchmarkPage/)
+  assert.match(shell, /System: \['Health', 'Runtimes', 'Logs'\]/)
+  assert.match(shell, /case 'Benchmark': return 'System'/)
+  assert.doesNotMatch(file('launcher/src-tauri/src/platform/mod.rs'), /actions: vec!\[[^\]]*"benchmark"/)
+  assert.doesNotMatch(file('launcher/src/types.ts').split('export type Tab =')[1].split('\n')[0], /Benchmark/)
 })
+
 test('installer never upgrades ExVodka in place', () => {
   const installer = file('scripts/exjin-setup.nsi')
   assert.doesNotMatch(installer, /LEGACY_NAME/)

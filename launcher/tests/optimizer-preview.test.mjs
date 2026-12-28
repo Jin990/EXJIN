@@ -73,7 +73,7 @@ function reset() {
 
 test('manual preset appears separately, and rendering/cancellation never saves', async () => {
   reset()
-  assert.match(renderSixGbPreset(), /6 GB RTX · Profile 2/)
+  assert.match(renderSixGbPreset(), /RTX 3050 6 GB · Quality preset/)
   assert.match(renderSixGbPreset(), /data-action="apply-six-gb-preset"/)
   assert.doesNotMatch(renderSixGbPreset(), /auto-optimize|Auto optimiz/i)
   globalThis.mock.confirm = async (_heading, html) => { body = html; return false }

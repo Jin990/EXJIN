@@ -22,8 +22,8 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Memory channels: (\d+) modules in (\d+) channels\.$/, 'Memory channels: {0} modules in {1} channels.'],
   [/^Firmware reports (\d+) modules on channel ([A-D0-9])\. Check the motherboard manual for dual-channel slot placement\.$/, 'Firmware reports {0} modules on channel {1}. Check the motherboard manual for dual-channel slot placement.'],
   [/^Fetching checksums for v([^\s]+)…$/, 'Fetching checksums for v{0}…'],
-  [/^Downloading VODKA v([^\s]+)…$/, 'Downloading VODKA v{0}…'],
-  [/^Installing VODKA v([^\s]+)…$/, 'Installing VODKA v{0}…'],
+  [/^Downloading (?:VODKA|EXJIN) v([^\s]+)…$/, 'Downloading VODKA v{0}…'],
+  [/^Installing (?:VODKA|EXJIN) v([^\s]+)…$/, 'Installing VODKA v{0}…'],
   // As `updater.rs` sends it: an ASCII hyphen and three dots.
   [/^Installed v([^\s]+) - restarting (?:VODKA|EXJIN)\.\.\.$/, 'Updated to v{0} — restarting VODKA…'],
   [/^Verifying (.+)$/, 'Verifying {0}'],

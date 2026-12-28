@@ -6,6 +6,8 @@ use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, widgets};
 impl Layout<'_> {
     pub fn draw(self, t: &Theme, scale: f32, opacity: u32) -> Picture {
         let mut canvas = Canvas::panel(self.size, scale, t.bg, opacity);
+        canvas.glass_surface(Rect::new(0.0, 0.0, self.size.width, (ROW + PAD * 2.0).min(self.size.height)),
+            0.0, t.bg.mix(t.fg, 0.04), t.bg);
         for (r, block) in self.blocks {
             let y = r.center().y;
             match block {

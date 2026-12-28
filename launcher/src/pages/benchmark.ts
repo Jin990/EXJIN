@@ -84,7 +84,8 @@ function redraw(): void {
     state.benchmarkActive = active()
     views.updateChrome()
   }
-  if (state.tab !== 'Benchmark') return
+  // This internal view is no longer registered in the production shell.
+  if (String(state.tab) !== 'Benchmark') return
   const scroll = el('bench-history')?.scrollTop
   views.renderPane()
   const history = el('bench-history')
@@ -637,7 +638,7 @@ export const benchmarkPage: Page = {
     if (timer === undefined || page.historyCacheDir !== state.config.paths.cacheDir) void refresh()
     if (timer === undefined) {
       timer = window.setInterval(() => {
-        if (state.tab !== 'Benchmark' && !active()) {
+        if (String(state.tab) !== 'Benchmark' && !active()) {
           window.clearInterval(timer)
           timer = undefined
         } else if (active()) void refresh()

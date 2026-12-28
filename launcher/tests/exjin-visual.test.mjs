@@ -26,7 +26,7 @@ function contrast(a, b) {
 }
 
 test('glass colours agree in the picker, persisted config, launcher CSS and native overlay', () => {
-  for (const id of ['crimson', 'pearl']) {
+  for (const id of ['crimson', 'pearl', 'ink']) {
     const preset = getPreset(id)
     assert.equal(detectActivePreset(buildThemeForPreset(id)), id)
     assert.deepEqual(resolveEffectiveTokens(buildThemeForPreset(id)), preset.tokens)
@@ -34,7 +34,7 @@ test('glass colours agree in the picker, persisted config, launcher CSS and nati
     const cssBlock = css.split(`[data-theme="${id}"] {`)[1].split('}')[0]
     const rustBlock = rust.split(`const ${id.toUpperCase()}: Self = Self {`)[1].split('};')[0]
     assert.ok(rust.includes(`"${id}" => Self::${id.toUpperCase()}`))
-    assert.ok(config.split('fn theme_preset_supported')[1].split('fn valid_theme_color')[0].includes(`"${id}"`))
+    assert.ok(config.split('fn theme_preset_supported')[1].split('fn valid_theme_color')[0].includes(`"${preset.backendPreset}"`))
     for (const [key, value] of Object.entries(preset.tokens)) {
       assert.ok(cssBlock.includes(`--${key}: ${value};`), id + ' CSS ' + key)
       assert.ok(rustBlock.includes(`${rustKeys[key]}: Rgb::hex(0x${value.slice(1)}),`), id + ' overlay ' + key)
@@ -57,14 +57,14 @@ test('glass colours agree in the picker, persisted config, launcher CSS and nati
 test('new palette names and descriptions have a catalog entry in every shipped locale', async () => {
   for (const name of readdirSync(new URL('../src/locales/', import.meta.url)).filter(f => f.endsWith('.ts'))) {
     const catalog = (await import('../src/locales/' + name)).default
-    for (const {name: paletteName, tagline} of ['crimson', 'pearl'].map(getPreset)) {
+    for (const {name: paletteName, tagline} of ['crimson', 'pearl', 'ink'].map(getPreset)) {
       assert.ok(catalog[paletteName], name + ' ' + paletteName)
       assert.ok(catalog[tagline] && catalog[tagline] !== tagline, name + ' ' + tagline)
     }
   }
 })
 
-test('launcher, startup, public art and native overlay share original EX mark colours and paths', () => {
+test('launcher, startup, public art and native overlay share the original EXJIN wordmark colours and paths', () => {
   const assets = ['Dawn.svg','Dawn-static.svg','H5.svg','H5-static.svg','H5-mini.svg'].map(name => read('../public/brand/' + name))
   const body = assets[0].match(/<rect .*?<\/svg>/)[0]
   for (const artwork of [...assets, read('../src/shell.ts'), read('../index.html')]) {
@@ -75,7 +75,21 @@ test('launcher, startup, public art and native overlay share original EX mark co
     assert.ok(body.includes('#' + hex))
     assert.ok(widget.includes('Rgb::hex(0x' + hex + ')'))
   }
-  assert.match(widget, /Closed E and X polygons/)
+  assert.match(widget, /Closed E, X, J, I and N polygons/)
+  const glyphs = [...body.matchAll(/<path fill="([^"]+)" d="M([^"]+)Z"\/>/g)]
+  assert.equal(glyphs.length, 5)
+  for (const [i, [, color, path]] of glyphs.entries()) {
+    const letter = 'exjin'[i]
+    const coordinates = path.split('L').map(pair => '(' + pair.replace(' ', ',') + ')').join(',')
+    assert.ok(widget.includes(`let ${letter} = [${coordinates}];`), letter)
+    assert.ok(widget.includes(`(&${letter}[..], Rgb::hex(0x${color.slice(1)}))`), letter + ' color')
+  }
+  const png = readFileSync(new URL('../src-tauri/icons/icon.png', import.meta.url))
+  assert.equal(png.readUInt32BE(16), 256)
+  assert.equal(png.readUInt32BE(20), 256)
+  const ico = readFileSync(new URL('../src-tauri/icons/icon.ico', import.meta.url))
+  assert.equal(ico.readUInt16LE(2), 1)
+  assert.ok(ico.readUInt16LE(4) >= 5)
   assert.match(read('../../crates/larp-overlay/src/settings/draw.rs'), /widgets::logo\(/)
   assert.match(read('../../crates/larp-overlay/src/perf/draw.rs'), /widgets::logo\(/)
 })

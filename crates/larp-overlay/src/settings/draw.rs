@@ -6,6 +6,8 @@ use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, Vram};
 
 pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32) -> Picture {
     let mut canvas = Canvas::panel(SIZE, scale, theme.bg, opacity);
+    canvas.glass_surface(Rect::new(0.0, 0.0, SIZE.width, LEAD.y), 0.0,
+        theme.bg.mix(theme.fg, 0.04), theme.bg);
     header(&mut canvas, theme, view);
     lead(&mut canvas, theme, view);
     list(&mut canvas, theme, view);

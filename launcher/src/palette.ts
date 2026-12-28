@@ -219,9 +219,32 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       danger: '#9e2440',
     },
   },
+  {
+    id: 'ink',
+    backendPreset: 'obsidian',
+    name: 'Ink',
+    tagline: 'Pure high-contrast B&W',
+    scheme: 'dark',
+    tokens: {
+      bg: '#000000',
+      'bg-elevated': '#080808',
+      surface: '#111111',
+      'surface-hover': '#1d1d1d',
+      border: '#2c2c2c',
+      'border-strong': '#686868',
+      fg: '#ffffff',
+      'fg-muted': '#c2c2c2',
+      'fg-subtle': '#808080',
+      accent: '#ffffff',
+      'accent-fg': '#000000',
+      ok: '#ffffff',
+      warn: '#b8b8b8',
+      danger: '#ffffff',
+    },
+  },
 ]
 
-// Preserve saved palettes and their overrides without offering them in either picker.
+// Preserve other saved palettes and their overrides without offering them in either picker.
 const LEGACY_PRESETS: PalettePreset[] = [
   {
     id: 'zinc',
@@ -269,29 +292,7 @@ const LEGACY_PRESETS: PalettePreset[] = [
       danger: '#8c3838',
     },
   },
-  {
-    id: 'ink',
-    backendPreset: 'obsidian',
-    name: 'Ink',
-    tagline: 'Pure high-contrast B&W',
-    scheme: 'dark',
-    tokens: {
-      bg: '#000000',
-      'bg-elevated': '#080808',
-      surface: '#111111',
-      'surface-hover': '#1d1d1d',
-      border: '#2c2c2c',
-      'border-strong': '#686868',
-      fg: '#ffffff',
-      'fg-muted': '#c2c2c2',
-      'fg-subtle': '#808080',
-      accent: '#ffffff',
-      'accent-fg': '#000000',
-      ok: '#ffffff',
-      warn: '#b8b8b8',
-      danger: '#ffffff',
-    },
-  },
+
 ]
 
 const ALL_PRESETS = [...PALETTE_PRESETS, ...LEGACY_PRESETS]

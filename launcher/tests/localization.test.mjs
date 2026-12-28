@@ -1562,6 +1562,10 @@ test('every updater progress line is shown in the selected language', async () =
       assert.notEqual(backendText(sent), sent, code + ' shows the English line: ' + sent)
     }
     assert.equal(backendText(restart), t('Updated to v{0} — restarting VODKA…', '0.7.1'), code)
+    for (const verb of ['Downloading', 'Installing']) {
+      assert.equal(backendText(verb + ' EXJIN v0.1.6…'), t(verb + ' VODKA v{0}…', '0.1.6'), code)
+      assert.equal(backendText(verb + ' VODKA v0.1.6…'), t(verb + ' VODKA v{0}…', '0.1.6'), code)
+    }
   }
   await setLanguage('en', null)
 })

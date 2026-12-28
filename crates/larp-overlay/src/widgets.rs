@@ -18,7 +18,7 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// EXJIN's original EX mark, matching the launcher artwork.
+/// EXJIN's original stacked EXJIN wordmark, matching the launcher artwork.
 pub fn logo(canvas: &mut Canvas, _theme: &Theme, at: Point, size: f32) {
     if !size.is_finite() || size <= 0.0 {
         return;
@@ -29,10 +29,13 @@ pub fn logo(canvas: &mut Canvas, _theme: &Theme, at: Point, size: f32) {
         48.0 * scale,
         Rgb::hex(0x101014),
     );
-    // Closed E and X polygons exactly matching the launcher mark.
-    let e = [(40,68),(116,68),(116,90),(64,90),(64,117),(108,117),(108,139),(64,139),(64,166),(116,166),(116,188),(40,188)];
-    let x = [(126,68),(154,68),(173,106),(192,68),(220,68),(188,128),(220,188),(192,188),(173,150),(154,188),(126,188),(158,128)];
-    for (glyph, colour) in [(&e[..], Rgb::hex(0xf7f7f9)), (&x[..], Rgb::hex(0xff6575))] {
+    // Closed E, X, J, I and N polygons exactly matching the launcher wordmark.
+    let e = [(45,37),(115,37),(115,54),(64,54),(64,71),(109,71),(109,88),(64,88),(64,105),(115,105),(115,122),(45,122)];
+    let x = [(128,37),(152,37),(171,63),(190,37),(214,37),(184,79),(214,122),(190,122),(171,95),(152,122),(128,122),(158,79)];
+    let j = [(34,145),(88,145),(88,198),(75,215),(38,215),(24,201),(24,184),(42,184),(42,193),(48,198),(65,198),(70,192),(70,162),(34,162)];
+    let i = [(100,145),(144,145),(144,162),(131,162),(131,198),(144,198),(144,215),(100,215),(100,198),(113,198),(113,162),(100,162)];
+    let n = [(158,145),(177,145),(213,185),(213,145),(232,145),(232,215),(213,215),(177,175),(177,215),(158,215)];
+    for (glyph, colour) in [(&e[..], Rgb::hex(0xf7f7f9)), (&x[..], Rgb::hex(0xff6575)), (&j[..], Rgb::hex(0xf7f7f9)), (&i[..], Rgb::hex(0xf7f7f9)), (&n[..], Rgb::hex(0xf7f7f9))] {
         let points: Vec<Point> = glyph.iter().map(|&(x, y)|
             Point::new(at.x + x as f32 * scale, at.y + y as f32 * scale)).collect();
         canvas.polygon(&points, colour);
@@ -160,7 +163,7 @@ pub struct Stepper<'a> {
 pub fn stepper(canvas: &mut Canvas, theme: &Theme, rect: Rect, stepper: &Stepper) {
     let parts = stepper_parts(rect);
     let bg = if stepper.selected { theme.bg } else { theme.surface };
-    canvas.rounded(rect, CONTROL_RADIUS, bg);
+    canvas.glass_control(rect, CONTROL_RADIUS, bg.mix(theme.fg, 0.04), bg);
     for (part, enabled, direction) in [(parts.previous, stepper.previous, -1), (parts.next, stepper.next, 1)] {
         let colour = if !enabled {
             bg.mix(theme.muted, 0.28)
@@ -206,7 +209,8 @@ const SWITCH_INSET: f32 = 3.0;
 pub fn switch(canvas: &mut Canvas, theme: &Theme, rect: Rect, on: bool) {
     let end = rect.height.min(rect.width).max(0.0) / 2.0;
     let x = if on { rect.right() - end } else { rect.x + end };
-    canvas.rounded(rect, end, if on { theme.accent } else { theme.line_strong });
+    let track = if on { theme.accent } else { theme.line_strong };
+    canvas.glass_control(rect, end, track.mix(WHITE, 0.08), track);
     let knob = Point::new(x, rect.center().y);
     canvas.circle(knob, (end - SWITCH_INSET).max(0.0), if on { theme.on_accent } else { WHITE });
 }
@@ -280,7 +284,7 @@ pub fn button(
         theme.on_accent
     } else {
         let bg = if hover { theme.hover } else if selected { theme.bg } else { theme.surface };
-        canvas.rounded(rect, CONTROL_RADIUS, bg);
+        canvas.glass_control(rect, CONTROL_RADIUS, bg.mix(theme.fg, 0.04), bg);
         if look == ButtonLook::Key {
             canvas.outline(rect, CONTROL_RADIUS, BORDER, theme.line_strong);
         }

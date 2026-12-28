@@ -16,7 +16,6 @@ import { refreshBindings } from './pages/keybinds'
 import { resetPlaytime } from './pages/settings-launcher-rows'
 import { resetRemap } from './pages/remap'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
-import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
@@ -76,7 +75,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
-  Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
@@ -158,8 +156,6 @@ function getTopbarSubtitle(): string {
         ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
     case 'Mods':
       return t('Changes apply the next time you play.')
-    case 'Benchmark':
-      return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
       return t('VODKA backs up your saves before every import or update.')
     case 'Logs':
@@ -415,15 +411,11 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 
 const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
-  get System() {
-    return state.boot?.platform.actions.includes('benchmark')
-      ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
-      : ['Health', 'Runtimes', 'Logs']
-  },
+  System: ['Health', 'Runtimes', 'Logs'],
 }
 
 function primaryTab(): Tab {
-  return state.tab === 'Logs' || state.tab === 'Benchmark' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
+  return state.tab === 'Logs' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
 }
 
 function sectionTabs(): string {
@@ -622,7 +614,7 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
-    case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
+    case 'Benchmark': return 'System' // Legacy navigation resolves to Health.
     case 'Play':
     case 'Settings':
     case 'Saves':
@@ -636,7 +628,7 @@ function normalizeTab(value: string): Tab {
 function selectTab(destination: string, focus = false): void {
   const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
-    : next === 'Logs' || next === 'Benchmark' ? next
+    : next === 'Logs' ? next
     : destination === 'Benchmark' ? 'Health'
     : next === state.tab ? state.subTab : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
@@ -1024,7 +1016,7 @@ function mountShell(): void {
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
   const websiteTitle = 'EXJIN · GitHub'
-  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#101014"/><path fill="#f7f7f9" d="M40 68H116V90H64V117H108V139H64V166H116V188H40Z"/><path fill="#ff6575" d="M126 68H154L173 106L192 68H220L188 128L220 188H192L173 150L154 188H126L158 128Z"/></svg>`
+  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="EXJIN"><rect x="8" y="8" width="240" height="240" rx="48" fill="#101014"/><path fill="#f7f7f9" d="M45 37L115 37L115 54L64 54L64 71L109 71L109 88L64 88L64 105L115 105L115 122L45 122Z"/><path fill="#ff6575" d="M128 37L152 37L171 63L190 37L214 37L184 79L214 122L190 122L171 95L152 122L128 122L158 79Z"/><path fill="#f7f7f9" d="M34 145L88 145L88 198L75 215L38 215L24 201L24 184L42 184L42 193L48 198L65 198L70 192L70 162L34 162Z"/><path fill="#f7f7f9" d="M100 145L144 145L144 162L131 162L131 198L144 198L144 215L100 215L100 198L113 198L113 162L100 162Z"/><path fill="#f7f7f9" d="M158 145L177 145L213 185L213 145L232 145L232 215L213 215L177 175L177 215L158 215Z"/></svg>`
   closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
