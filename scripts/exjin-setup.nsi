@@ -61,16 +61,25 @@ ShowUnInstDetails show
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install" SecInstall
-  ; Restrict this first build to its own dedicated per-user directory.
+  ; Allow custom EXJIN directories (e.g. C:\...\EXJIN) while strictly
+  ; blocking directory junctions and any VODKA/ExVodka installation folder.
   GetFullPathName $0 "$INSTDIR"
-  GetFullPathName $1 "$LOCALAPPDATA\${APP_NAME}"
-  StrCmp $0 $1 check_original blocked
-  check_original:
-  ; A directory junction must not redirect the isolated installation.
+  ; A directory junction or reparse point must not redirect installation.
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r2'
-  IntCmp $2 -1 check_files
+  IntCmp $2 -1 check_registered
   IntOp $2 $2 & 0x400
-  IntCmp $2 0 check_files blocked blocked
+  IntCmp $2 0 check_registered blocked blocked
+  check_registered:
+  ; Reject if $INSTDIR matches a registered ExVodka or VODKA InstallDir.
+  ReadRegStr $3 HKCU "Software\ExVodka" "InstallDir"
+  StrCmp $3 "" check_vodka_reg
+  GetFullPathName $4 "$3"
+  StrCmp $0 $4 blocked
+  check_vodka_reg:
+  ReadRegStr $3 HKCU "Software\VODKA" "InstallDir"
+  StrCmp $3 "" check_files
+  GetFullPathName $4 "$3"
+  StrCmp $0 $4 blocked
   check_files:
   IfFileExists "$INSTDIR\vodka.exe" blocked
   IfFileExists "$INSTDIR\vodka-launcher.exe" blocked
@@ -79,10 +88,10 @@ Section "Install" SecInstall
   Goto safe
   blocked:
     IfSilent silent_block
-    MessageBox MB_ICONSTOP "Choose the dedicated EXJIN folder under Local AppData. Do not install over VODKA or ExVodka."
+    MessageBox MB_ICONSTOP "Cannot install EXJIN into a directory containing VODKA or ExVodka, or through a directory junction. Choose a dedicated EXJIN folder."
   silent_block:
     SetErrorLevel 1
-    Quit
+    Abort
   safe:
   SetOutPath "$INSTDIR"
 

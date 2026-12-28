@@ -2,7 +2,7 @@ import { evaluateConfigFit, fitHardware, fitSignature, trimEdits, type ConfigFit
 import { icons } from './controls'
 import {
   activeConsoleProfile, applyPreset, clearPresetHistory, consoleProfileEdit,
-  graphicsPresets, matchesPreset, presetUndo, type GraphicsPreset,
+  graphicsPresets, matchesPreset, presetHistory, presetUndo, type GraphicsPreset,
 } from './graphics-presets'
 import { getLanguage } from './i18n'
 import { tx } from './render'
@@ -127,14 +127,22 @@ function lowerTier(fit: ConfigFit) {
     if (measure().verdict !== 'over') return edit
   }
   delete edit.settings.texture_detail
+  const baseIdx = active >= 0 ? active : presets.findIndex(p => p.id === presetHistory()?.id)
+  const baseTier = baseIdx >= 0 ? presets[baseIdx] : undefined
   for (const id of profile === 'ps5-pro' ? ['series-x', 'series-s'] : profile === 'series-x' ? ['series-s'] : []) {
     const profileEdit = consoleProfileEdit(id)
     Object.assign(edit.launch, profileEdit.launch)
     Object.assign(edit.settings, profileEdit.settings)
+    if (profile === 'ps5-pro' && baseTier) {
+      for (const [key, value] of Object.entries(baseTier.settings)) {
+        if (key in profileEdit.settings) edit.settings[key] = value
+      }
+    }
     result = measure()
     if (result.verdict !== 'over') return edit
   }
-  for (let i = active - 1; i >= 0; i--) {
+  for (let i = baseIdx - 1; i >= 0; i--) {
+    if (presets[i].id === 'rtx-6gb') continue
     for (const [key, value] of Object.entries(presets[i].settings)) {
       if (key !== 'frame_generator' && key !== 'frame_generation') edit.settings[key] = value
     }

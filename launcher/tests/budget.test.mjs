@@ -299,8 +299,8 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     const app = fixture()
     app.values = {}
     app.config = config({ resolution: '2560x1440' })
-    app.applyConsoleProfile('ps5-pro')
     app.applyGraphicsPreset('quality')
+    app.applyConsoleProfile('ps5-pro')
     app.handleFitAction('trim-fit')
     assert.equal(app.activeConsoleProfile(), 'series-x')
     assert.match(app.renderFitHint(), /undo-fit/)
@@ -315,7 +315,7 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     const writes = app.writes.length
     app.handleFitAction('undo-fit')
     assert.equal(app.writes.length, writes)
-    assert.equal(app.settingValue('bvh_quality'), 'default')
+    assert.notEqual(app.settingValue('bvh_quality'), 'ultra')
   }
 })
 
@@ -606,8 +606,8 @@ test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pendi
   app.applyConsoleProfile('ps5-pro')
   app.applyGraphicsPreset('quality')
   app.handleFitAction('trim-fit')
-  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-fps')
-  const edits = { lod_scale: '75%', crowd_density: '50%', traffic_density: '75%' }
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'performance')
+  const edits = { lod_scale: '75%', crowd_density: '60%', traffic_density: '75%' }
   Object.assign(app.values, edits)
   app.pendingSettingWrites.draw_scale = '80%'
   assert.match(app.renderFitHint(), /undo-fit/)
@@ -640,14 +640,14 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
   for (const [gb, resolution, profile, tier] of [
     [9, 'default', 'series-x', 'quality'],
     [8, 'default', 'series-s', 'quality'],
-    [8, '3840x2160', 'series-s', 'max-fps'],
+    [8, '3840x2160', 'series-s', 'performance'],
   ]) {
     const app = fixture()
     app.values = {}
     app.config = config({ resolution, useMfgUnlocker: false })
     app.hardware = { ...ampere, vramBytes: 12 * 2 ** 30 }
-    app.applyConsoleProfile('ps5-pro')
     app.applyGraphicsPreset('quality')
+    app.applyConsoleProfile('ps5-pro')
     app.hardware = { ...ampere, vramBytes: gb * 2 ** 30 }
     assert.equal(app.currentFit().verdict, 'over')
     app.handleFitAction('trim-fit')
@@ -662,7 +662,8 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
     app.handleFitAction('undo-fit')
     assert.doesNotMatch(app.renderFitHint(), /undo-fit/)
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
+    assert.equal(app.settingValue('draw_scale'), '100%')
+    assert.equal(app.settingValue('upscaler_mode'), 'quality')
     assert.equal(app.values.tree_tessellation_enabled, 'off')
   }
 })

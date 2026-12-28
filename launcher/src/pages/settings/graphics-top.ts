@@ -1,4 +1,3 @@
-import { renderSixGbPreset } from '../../optimizer'
 import type { ConfigFit } from '../../budget'
 import { customPreset, graphicsPresets, matchesPreset } from '../../graphics-presets'
 import { t } from '../../i18n'
@@ -45,11 +44,17 @@ export function showPreset(id?: string): void {
     ['texture_detail', formatChoiceLabel(textures === 'default' ? 'full' : textures)],
     ...['draw_scale', 'crowd_density', 'traffic_density'].map(key => [key, formatSliderReadout(key, value(key)).text] as [string, string]),
   ]
+  const extraRows = [
+    ['Texture quality', value('texture_quality')],
+    ['Object detail distance', value('lod_scale')],
+    ['Texture sharpness', value('texture_sharpness')],
+    ['16x anisotropic', value('anisotropic_filtering')],
+  ].filter(([, v]) => v && v !== 'default')
   document.querySelector('.setting-row.focused')?.classList.remove('focused')
   info.dataset.preset = preset?.id ?? 'custom'
   const hint = saved ? 'Restore custom settings' : preset?.hint ?? customHint
   info.innerHTML = `<h2>${tx(preset?.label ?? 'Custom')}</h2><p>${tx(hint)}</p>
-    <dl class="costs">${facts.map(([key, text]) => `<div><dt>${tx(settingCopy[key].label)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl>`
+    <dl class="costs">${facts.map(([key, text]) => `<div><dt>${tx(settingCopy[key].label)}</dt><dd>${esc(text)}</dd></div>`).join('')}${extraRows.map(([label, v]) => `<div><dt>${tx(label)}</dt><dd>${esc(formatChoiceLabel(v))}</dd></div>`).join('')}</dl>`
 }
 
 // The logo, coarser or finer like the picture each preset gives.
@@ -111,6 +116,6 @@ export function drawGraphicsTop(fit: ConfigFit, show: boolean): void {
   const host = el('graphics-top')
   if (!host) return
   host.hidden = !show
-  replaceContent(host, show ? renderGraphicsTop(fit) + renderSixGbPreset() : '')
+  replaceContent(host, show ? renderGraphicsTop(fit) : '')
   if (show) drawArt()
 }

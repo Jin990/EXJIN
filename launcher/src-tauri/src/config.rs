@@ -746,7 +746,24 @@ fn resolution_supported(value: &str) -> bool {
 fn theme_preset_supported(value: &str) -> bool {
     matches!(
         value,
-        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "crimson" | "pearl" | "zinc" | "chalk"
+        "ember"
+            | "obsidian"
+            | "paper"
+            | "vice"
+            | "ocean"
+            | "leonida"
+            | "crimson"
+            | "pearl"
+            | "pearl-ruby"
+            | "obsidian-silver"
+            | "midnight-gold"
+            | "arctic-blue"
+            | "aurora-violet"
+            | "emerald-glass"
+            | "sunset-copper"
+            | "zinc"
+            | "chalk"
+            | "ink"
     )
 }
 

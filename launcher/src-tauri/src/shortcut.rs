@@ -20,7 +20,7 @@ pub enum Outcome {
     Absent,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     // Only the Windows installer provides an existing launcher shortcut.
     #[cfg_attr(target_os = "linux", allow(dead_code))]

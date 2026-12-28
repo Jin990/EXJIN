@@ -10,15 +10,205 @@ export type GraphicsPreset = {
   settings: Values
 }
 
-const profiles = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
-  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    hint: 'Smooth FPS with clean visuals.' },
-  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    hint: 'Best mix of sharpness and FPS.' },
-  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
-    hint: 'Full draw distance, crowds, and sharp upscaling.' },
+const QUALITY_OVERRIDE_KEYS = [
+  'bvh_quality',
+  'rt_directional_shadows',
+  'global_illumination_quality',
+  'reflection_quality',
+  'mirror_quality',
+  'directional_shadow_quality',
+  'local_shadow_quality',
+  'shadow_soft_shadows',
+  'lighting_quality',
+  'particle_quality',
+  'subsurface_scatter_quality',
+  'tessellation',
+  'texture_quality',
+  'volumetrics_quality',
+  'water_quality',
+  'alpha_transmission',
+  'decal_quality',
+  'deepsurface_quality',
+  'fur_display_quality',
+  'hair_gpu_memory_budget',
+  'hair_simulation_quality',
+  'texture_streaming_quality',
+  'ped_max_texture_quality',
+  'ped_prop_max_texture_quality',
+  'pom_quality',
+  'shadow_alpha_shadow_quality',
+  'shadow_grass_shadows',
+  'tree_quality',
+  'imposter_quality',
+  'vehicle_max_texture_quality',
+  'volumetrics_lighting_quality',
+  'water_lighting_quality',
+  'water_simulation_quality',
+  'water_surface_wave_sim_quality',
+  'water_tessellation_quality',
+  'weapon_max_texture_quality',
+  'timecycle_quality',
+] as const
+
+type TierLevel = 'low' | 'medium' | 'high' | 'ultra'
+
+const RESET_TEX_LOD_SCALES: Values = {
+  tex_lod_scale_lod: 'default',
+  tex_lod_scale_slod1: 'default',
+  tex_lod_scale_slod2: 'default',
+  tex_lod_scale_buildings: 'default',
+  tex_lod_scale_objects: 'default',
+  tex_lod_scale_hd: 'default',
+  manual_mip_bias: '0',
+}
+
+function buildTierEngineOverrides(id: string, tier: TierLevel): Values {
+  const out: Values = { ...RESET_TEX_LOD_SCALES }
+  for (const key of QUALITY_OVERRIDE_KEYS) out[key] = tier
+  if (id === 'max-fps') {
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off',
+      shadow_long_shadows: 'off',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'off',
+      map_msaa: 'off',
+      vrs_enabled: 'on',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '2',
+      directional_screen_space_shadow_quality: '0',
+      vehicle_hd_count: '0',
+      grass_lod: '0.5',
+      tex_lod_scale_global: '0.5',
+    })
+  } else if (id === 'performance' || id === 'rtx-6gb') {
+    // Mostly low engine overrides with selective medium textures & streaming so objects stay crisp.
+    for (const key of [
+      'texture_quality',
+      'texture_streaming_quality',
+      'ped_max_texture_quality',
+      'vehicle_max_texture_quality',
+      'weapon_max_texture_quality',
+    ] as const) out[key] = 'medium'
+    if (id === 'rtx-6gb') {
+      out.lighting_quality = 'medium'
+      out.reflection_quality = 'medium'
+    }
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off',
+      shadow_long_shadows: 'off',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: id === 'rtx-6gb' ? 'on' : 'off',
+      map_msaa: 'off',
+      vrs_enabled: id === 'rtx-6gb' ? 'off' : 'on',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '1',
+      directional_screen_space_shadow_quality: '1',
+      vehicle_hd_count: '1',
+      grass_lod: '0.75',
+      tex_lod_scale_global: id === 'rtx-6gb' ? '1' : '0.75',
+    })
+  } else if (id === 'balanced') {
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '1',
+      vehicle_hd_count: '1',
+      grass_lod: '1',
+      tex_lod_scale_global: '1',
+    })
+  } else if (id === 'quality') {
+    Object.assign(out, {
+      full_reflections: 'on',
+      rt_lod_light_shadows: 'on',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '2',
+      vehicle_hd_count: '2',
+      grass_lod: '1',
+      tex_lod_scale_global: '1',
+    })
+  } else {
+    // Ultra Quality: max out every supported quality and detail setting.
+    Object.assign(out, {
+      full_reflections: 'on',
+      rt_lod_light_shadows: 'on',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'on',
+      volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '3',
+      vehicle_hd_count: '2',
+      grass_lod: '1.5',
+      tex_lod_scale_global: '1.5',
+    })
+  }
+  return out
+}
+
+const profiles: {
+  id: string; label: string; mode: string; draw: string; lod: string; density: string
+  texture: string; sharpness: string; aniso: string; engineTier: TierLevel; hint: string
+}[] = [
+  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', lod: '0.5', density: '40%',
+    texture: '2 levels down', sharpness: 'sharp', aniso: 'off', engineTier: 'low',
+    hint: 'Low across main and advanced engine overrides for maximum FPS.' },
+  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', lod: '0.75', density: '50%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
+    hint: 'Mostly low engine overrides with medium textures and streaming.' },
+  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '80%', lod: '1', density: '50%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
+    hint: 'Tuned for 6 GB VRAM: updates the existing RTX 6GB profile in place without duplicating it.' },
+  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', lod: '1', density: '75%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'medium',
+    hint: 'Medium across engine overrides with full draw distance and sharp textures.' },
+  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', lod: '1', density: '100%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'high',
+    hint: 'High across main and advanced engine overrides.' },
+  { id: 'ultra-quality', label: 'Ultra Quality', mode: 'quality', draw: '100%', lod: '1.5', density: '100%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'ultra',
+    hint: 'Ultra/maxed across every supported engine override for high-end GPUs.' },
 ]
 
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0
@@ -102,11 +292,17 @@ function proDetailScore(detail: Values): number {
 
 function activeProDetail(): Values | undefined {
   if (state.config.launch.console !== 'series-x') return undefined
+  if (graphicsPresets().some(matchesPreset)) {
+    return undefined
+  }
   // Pro is stored as Series X plus overrides, with no separate profile ID.
   // A majority distinguishes a customized Pro from isolated Series X tweaks.
   const current = proDetailScore(proDetail)
   if (currentProTracked()) {
     return current > Object.keys(proDetail).length / 2 ? proDetail : undefined
+  }
+  if (settingValue('bvh_quality') !== 'ultra') {
+    return undefined
   }
   const legacy = proDetailScore(legacyProDetail)
   if (legacy > current && legacy > Object.keys(legacyProDetail).length / 2) {
@@ -168,9 +364,12 @@ export function graphicsPresets() {
   return profiles.map(profile => {
     const settings: Values = {
       ...fg.settings,
+      ...buildTierEngineOverrides(profile.id, profile.engineTier),
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
-      texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
-      draw_scale: profile.draw, lod_scale: 'default',
+      texture_detail: profile.texture,
+      texture_sharpness: profile.sharpness,
+      anisotropic_filtering: profile.aniso,
+      draw_scale: profile.draw, lod_scale: profile.lod,
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
@@ -275,12 +474,32 @@ export function customPreset(): GraphicsPreset | undefined {
   }
 }
 
+function ensureNamedProfile(name: string): void {
+  const existing = Object.keys(state.config.profiles).find(
+    key => key.toLowerCase() === name.toLowerCase(),
+  )
+  if (existing) {
+    state.config.activeProfile = existing
+  } else {
+    state.config.profiles[name] = {
+      launch: { ...state.config.launch },
+      settings: { ...state.values },
+    }
+    state.config.activeProfile = name
+  }
+  views.refreshProfileControls?.()
+}
+
 export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): void {
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
   const undo = presetUndo(edit)
   const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
   const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
-  if (state.config.activeProfile === 'Default') forkDefaultProfile()
+  if (tier === 'rtx-6gb') {
+    ensureNamedProfile('RTX 6GB')
+  } else if (state.config.activeProfile === 'Default') {
+    forkDefaultProfile()
+  }
   if (leavingCustom) rememberCustom(undo)
   historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
   applyPreset(edit, label)

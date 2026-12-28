@@ -3,7 +3,7 @@
 //! two helpers from changing anything at the same time.
 //!
 //! - The launcher stores the approval in its user's registry, under the
-//!   volatile key `HKCU\Software\ExVodka\PcSetup\Approvals` (nothing in it
+//!   volatile key `HKCU\Software\EXJIN\PcSetup\Approvals` (nothing in it
 //!   outlives the logon), named by the operation ID. The record holds the
 //!   verb, the preview's fingerprint, the runner, an expiry and the SHA-256
 //!   of a fresh random nonce. Only the helper's command line carries the
@@ -31,13 +31,13 @@ use windows::core::{HSTRING, PCWSTR, w};
 /// How long an approval stays valid after Apply, the Windows prompt included.
 pub(crate) const APPROVAL_TTL_SECS: u64 = 5 * 60;
 /// Machine-wide, so helpers of different users and sessions exclude each other.
-pub(crate) const HELPER_LOCK: &str = r"Global\ExVodka-PcSetup-Helper";
+pub(crate) const HELPER_LOCK: &str = r"Global\EXJIN-PcSetup-Helper";
 /// How long a helper waits for another one to finish.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-const PARENT: PCWSTR = w!(r"Software\ExVodka\PcSetup");
+const PARENT: PCWSTR = w!(r"Software\EXJIN\PcSetup");
 const APPROVALS: PCWSTR = w!("Approvals");
-const APPROVALS_PATH: &str = r"Software\ExVodka\PcSetup\Approvals";
+const APPROVALS_PATH: &str = r"Software\EXJIN\PcSetup\Approvals";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -359,7 +359,7 @@ mod tests {
     fn a_second_helper_waits_for_the_first_one() {
         use std::sync::mpsc::channel;
         // A name of this test's own, so a real helper is never involved.
-        let name = format!(r"Local\ExVodka-PcSetup-Test-{}", random_hex(8).unwrap());
+        let name = format!(r"Local\EXJIN-PcSetup-Test-{}", random_hex(8).unwrap());
         let (held, wait_held) = channel();
         let (release, wait_release) = channel::<()>();
         let first = {

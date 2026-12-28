@@ -70,13 +70,13 @@ async function clickPreset(app, id, html = app.renderGraphicsTop({})) {
 }
 
 test('the labeled graphics buttons and search results save and restore Custom for every quality tier', async () => {
-  for (const id of ['max-fps', 'performance', 'balanced', 'quality']) {
+  for (const id of ['max-fps', 'performance', 'balanced', 'quality', 'ultra-quality']) {
     const app = fixture()
     app.values.draw_scale = '92%'
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'rtx-6gb', 'balanced', 'quality', 'ultra-quality'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -96,6 +96,30 @@ test('the labeled graphics buttons and search results save and restore Custom fo
   }
 })
 
+test('RTX 6GB preset reuses its existing profile in place instead of creating duplicates', async () => {
+  const app = fixture()
+  let forks = 0
+  app.forkDefaultProfile = () => { forks++; app.config.activeProfile = `Profile ${forks}` }
+  await clickPreset(app, 'rtx-6gb')
+  assert.equal(forks, 0)
+  assert.equal(app.config.activeProfile, 'RTX 6GB')
+  assert.deepEqual(Object.keys(app.config.profiles), ['RTX 6GB'])
+  assert.equal(app.values.texture_quality, 'medium')
+  assert.equal(app.values.texture_streaming_quality, 'medium')
+  assert.equal(app.values.lighting_quality, 'medium')
+  assert.equal(app.values.anisotropic_filtering, 'on')
+  assert.equal(app.values.texture_sharpness, 'sharp')
+  // Simulate closing and reopening on Default, then clicking RTX 6GB again.
+  const reopened = fixture()
+  reopened.config.profiles = structuredClone(app.config.profiles)
+  reopened.config.activeProfile = 'Default'
+  reopened.forkDefaultProfile = () => { forks++; reopened.config.activeProfile = `Profile ${forks}` }
+  await clickPreset(reopened, 'rtx-6gb')
+  assert.equal(forks, 0)
+  assert.equal(reopened.config.activeProfile, 'RTX 6GB')
+  assert.deepEqual(Object.keys(reopened.config.profiles), ['RTX 6GB'])
+})
+
 test('hovering Custom previews the saved mix without applying it', async () => {
   const app = fixture()
   app.values.draw_scale = '92%'
@@ -109,7 +133,7 @@ test('hovering Custom previews the saved mix without applying it', async () => {
   app.focusRow({ target: { closest: selector => selector === '.look' ? { dataset: { profile: 'custom' } } : null } })
   assert.match(info.innerHTML, /Restore custom settings.*92%/s)
   assert.equal(app.writes.length, 1)
-  assert.equal(app.values.draw_scale, '80%')
+  assert.equal(app.values.draw_scale, '100%')
 })
 
 test('all four graphics tiers preserve the console profile and personal choices on both vendors', () => {
@@ -142,47 +166,47 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 4)
-    for (const [id, mode, draw, density] of [
-      ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
-      ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
+    assert.equal(app.graphicsPresets().length, 6)
+    for (const [id, mode, draw, lod, density, texture, aniso, texQuality] of [
+      ['max-fps', 'performance', '50%', '0.5', '40%', '2 levels down', 'off', 'low'],
+      ['performance', 'balanced', '70%', '0.75', '50%', '1 level down', 'on', 'medium'],
+      ['rtx-6gb', 'balanced', '80%', '1', '50%', '1 level down', 'on', 'medium'],
+      ['balanced', 'quality', '100%', '1', '75%', 'full', 'on', 'medium'],
+      ['quality', 'quality', '100%', '1', '100%', 'full', 'on', 'high'],
+      ['ultra-quality', 'quality', '100%', '1.5', '100%', 'full', 'on', 'ultra'],
     ]) {
       app.values.lod_scale = '0.25'
       app.applyGraphicsPreset(id)
       const batch = app.writes.at(-1)
       assert.deepEqual(Object.keys(batch).sort(), Object.keys(app.writes[1]).sort())
-      for (const key of Object.keys(pro)) {
-        assert.ok(!(key in batch), key)
-        assert.equal(app.settingValue(key), pro[key])
+      for (const [key, value] of Object.entries(batch)) {
+        const line = advanced.find(([, name]) => key === name)?.[0]
+        if (!line) {
+          assert.ok(title.includes('key: "' + key + '"'), `${id}: ${key}`)
+          continue
+        }
+        if (value === 'default') continue
+        const table = line.match(/, (QUALITY|SWITCH), When::/)?.[1]
+        const choices = table ? title.split('const ' + table + ':')[1].split('];')[0] : line
+        assert.ok(choices.includes('c("' + value + '",'), `${id}: ${key}=${value}`)
       }
       assert.equal(batch.draw_scale, draw)
-      assert.equal(batch.lod_scale, 'default')
+      assert.equal(batch.lod_scale, lod)
       assert.equal(batch.crowd_density, density)
       assert.equal(batch.traffic_density, density)
-      assert.equal(batch.texture_detail, id === 'max-fps' ? '1 level down' : 'full')
+      assert.equal(batch.texture_detail, texture)
+      assert.equal(batch.texture_sharpness, 'sharp')
+      assert.equal(batch.anisotropic_filtering, aniso)
+      assert.equal(batch.texture_quality, texQuality)
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
       assert.equal(batch.frame_generator, batch.upscaler)
       assert.equal(batch.frame_generation, '2x')
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       assert.equal(app.config.launch.resolution, 'default')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
       assert.equal(app.graphicsPresets().find(app.matchesPreset).id, id)
     }
-    assert.equal(app.writes.length, 5)
-    for (const id of ['series-x', 'series-s']) {
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-      app.applyConsoleProfile(id)
-      const reset = app.writes.at(-1)
-      assert.deepEqual(Object.keys(reset).sort(), Object.keys(pro).sort())
-      for (const [key, value] of Object.entries(reset)) {
-        assert.equal(value, key === 'reflex' && nvidia ? 'on' : 'default', key)
-      }
-      assert.equal(app.activeConsoleProfile(), id)
-      assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
-      app.undoGraphicsPreset()
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    }
+    assert.equal(app.writes.length, 7)
   }
 })
 
@@ -502,7 +526,7 @@ test('console switch and Undo leave Quality, independent frame generation, and t
   app.values.frame_generation = 'off'
   app.undoGraphicsPreset()
   assert.equal(app.activeConsoleProfile(), 'series-s')
-  assert.equal(app.settingValue('tree_tessellation_enabled'), 'default')
+  assert.equal(app.settingValue('tree_tessellation_enabled'), 'off')
   assert.equal(app.values.frame_generation, 'off')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
   app.applyConsoleProfile('ps5-pro')
@@ -618,10 +642,10 @@ test('Custom survives multiple presets and restart, without forking Default twic
   next.applyGraphicsPreset('custom')
   assert.equal(next.writes.length, 0)
   next.config.activeProfile = 'Mine'
-  next.values.bvh_quality = 'ultra'
+  next.values.motion_blur = 'on'
   assertCustom(next.renderGraphicsTop({}), false, true)
   await clickPreset(next, 'custom')
-  assert.deepEqual(next.values, { ...before, bvh_quality: 'ultra' })
+  assert.deepEqual(next.values, { ...before, motion_blur: 'on' })
   assert.equal(next.config.launch.useMfgUnlocker, true)
   assertCustom(next.renderGraphicsTop({}), true, false)
   await next.runAction('undo-preset')

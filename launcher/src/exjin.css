@@ -1,144 +1,436 @@
-/* EXJIN identity layer. No setting values or layout behavior are changed.
- * Existing themes still supply every color; controls retain their accessibility and events. */
-:root { --sk: 0deg; --slab: var(--accent); --inset: clamp(16px, 3vw, 48px); }
-.app-frame { background: var(--bg); }
-.app-frame .titlebar { background: var(--bg-elevated); }
-.app-frame .top { background: var(--bg-elevated); border-bottom: 1px solid var(--border); gap: 12px; }
-.brand .brand-mark { aspect-ratio: 1; width: 33px; height: 33px; }
-.brand b { font: 750 23px/1 var(--font-sans); font-stretch: normal; letter-spacing: .035em; }
-.top .nav { border-radius: 10px; background: var(--bg); height: 42px; padding: 4px; border: 1px solid var(--border); }
-.slab { background: var(--surface-hover); border-radius: 7px; box-shadow: inset 0 -2px 0 var(--accent); }
-.top .nv { font: 650 14px/1 var(--font-sans); font-stretch: normal; text-transform: none; padding-inline: 15px; }
-.top .nv[aria-selected=true] { color: var(--fg); }
-.top.compact-links .nv { font-size: 13px; padding-inline: 9px; }
-.top .rail-link, .top .rail-link:hover { transform: none; border-radius: 8px; box-shadow: none; background: var(--surface); color: var(--fg); }
-.top .rail-link:hover { background: var(--surface-hover); }
-.top .rail-link > * { transform: none; }
-.top .rail-link-text strong { font: 600 12px/1.2 var(--font-sans); }
-.tabs { background: var(--bg-elevated); }
-.tab { font-weight: 600; }
-.verdict h1, .page-head h1, #breadcrumb strong { font-stretch: normal; font-weight: 720; letter-spacing: -.02em; }
-.looks { padding: 0; gap: 8px; }
-.looks .look { transform: none; border-radius: 9px; min-height: 52px; padding-inline: 14px 9px; box-shadow: inset 0 0 0 1px var(--border); }
-.looks .look span { transform: none; font: 650 15px/1.3 var(--font-sans); font-stretch: normal; letter-spacing: 0; }
-.looks .look canvas { transform: none; opacity: .28; }
-.looks .look[aria-checked=true], .looks button.look[aria-checked=true]:hover:enabled { background: var(--surface-hover); color: var(--fg); box-shadow: inset 0 0 0 1px var(--accent); }
-.looks .look.custom[aria-checked=true] { background: var(--surface-hover); color: var(--fg); }
-#settings-content .setting-row { border-radius: 8px; }
-#settings-content .setting-row:hover { background: var(--bg-elevated); }
-#settings-content .setting-row.focused { background: var(--surface); box-shadow: inset 2px 0 var(--accent), var(--outline); }
-#settings-content .setting-label { font-size: 15px; font-weight: 550; }
-#settings-content .settings-group > h2 { font-size: 18px; font-weight: 700; }
-.btn { box-shadow: inset 0 0 0 1px var(--border); border-radius: 8px; }
-.btn.primary { box-shadow: none; }
-.btn.ghost { box-shadow: none; }
-.actionbar { background: var(--bg-elevated); }
-#topbar-launch, #launch-more { transform: none; border-radius: 9px; }
-#topbar-launch { font: 750 18px/1 var(--font-sans); font-stretch: normal; letter-spacing: .03em; }
-#topbar-launch > * { transform: none; }
-#launch-more svg { transform: rotate(180deg); }
+/* EXJIN glossy frosted-glass UI layer.
+ * Implements the 8 approved glass themes (Crimson Glass, Pearl Ruby, Obsidian Silver,
+ * Midnight Gold, Arctic Blue, Aurora Violet, Emerald Glass, Sunset Copper) while
+ * keeping every control, tab, keyboard focus ring, and accessibility hook intact. */
+
+:root {
+  --sk: 0deg;
+  --slab: var(--accent);
+  --inset: clamp(18px, 3vw, 44px);
+  --glass-bg: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
+  --glass-card: color-mix(in srgb, var(--bg-elevated) 64%, var(--surface) 24%);
+  --glass-border: color-mix(in srgb, var(--fg) 13%, transparent);
+  --glass-shine: color-mix(in srgb, var(--fg) 18%, transparent);
+  --glass-glow: color-mix(in srgb, var(--accent) 26%, transparent);
+  --glass-radius: 14px;
+  --glass-pill: 11px;
+}
+
+:root[data-theme="pearl-ruby"] {
+  --glass-bg: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  --glass-card: color-mix(in srgb, #ffffff 74%, var(--bg) 26%);
+  --glass-border: color-mix(in srgb, var(--accent) 16%, transparent);
+  --glass-shine: rgba(255, 255, 255, 0.85);
+  --glass-glow: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.app-frame {
+  background:
+    radial-gradient(92% 58% at 18% -10%, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 62%),
+    radial-gradient(75% 52% at 88% 4%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 64%),
+    radial-gradient(70% 60% at 50% 110%, color-mix(in srgb, var(--surface-hover) 55%, transparent) 0%, transparent 68%),
+    var(--bg);
+}
+
+.app-frame .titlebar {
+  background: color-mix(in srgb, var(--bg) 68%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.app-frame .top {
+  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    0 10px 30px color-mix(in srgb, #000000 18%, transparent);
+  gap: 14px;
+}
+
+.brand .brand-mark {
+  aspect-ratio: 1;
+  width: 34px;
+  height: 34px;
+  filter: drop-shadow(0 0 12px var(--glass-glow));
+}
+
+.brand b {
+  font: 800 22px/1 var(--font-sans);
+  font-stretch: normal;
+  letter-spacing: 0.055em;
+  text-shadow: 0 1px 16px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.top .nav {
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  height: 44px;
+  padding: 4px;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #000000 18%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.slab {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 26%, var(--surface)) 0%,
+    color-mix(in srgb, var(--accent) 14%, var(--surface)) 100%
+  );
+  border-radius: 9px;
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 -2px 0 var(--accent),
+    0 4px 14px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.top .nv {
+  font: 650 14px/1 var(--font-sans);
+  font-stretch: normal;
+  text-transform: none;
+  padding-inline: 16px;
+  border-radius: 9px;
+}
+
+.top .nv[aria-selected=true] {
+  color: var(--fg);
+}
+
+.top.compact-links .nv {
+  font-size: 13px;
+  padding-inline: 10px;
+}
+
+.top .rail-link,
+.top .rail-link:hover {
+  transform: none;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-shine);
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  color: var(--fg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.top .rail-link:hover {
+  background: color-mix(in srgb, var(--surface-hover) 88%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-border));
+}
+
+.top .rail-link > * {
+  transform: none;
+}
+
+.top .rail-link-text strong {
+  font: 650 12px/1.2 var(--font-sans);
+}
+
+/* Sub-tab navigation strip */
+.tabs {
+  background: color-mix(in srgb, var(--bg-elevated) 54%, transparent);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.tab {
+  font-weight: 600;
+  border-radius: 9px;
+}
+
+/* Glossy glass content cards & side rails */
+#settings-content .settings-group,
+.card,
+.panel,
+.info-card,
+.system-card,
+.runtime-card,
+.mod-card,
+.save-card,
+.palette-popover {
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--fg) 5%, var(--glass-card)) 0%,
+    var(--glass-card) 100%
+  );
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    0 12px 32px color-mix(in srgb, #000000 18%, transparent);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
+
+#settings-content .settings-group {
+  padding: 16px 18px;
+}
+
+.verdict h1,
+.page-head h1,
+#breadcrumb strong {
+  font-stretch: normal;
+  font-weight: 760;
+  letter-spacing: -0.025em;
+}
+
+/* Glossy preset tier cards (Max FPS / Performance / RTX 6GB / Balanced / Quality / Ultra Quality / Custom) */
+.looks {
+  padding: 0;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.looks .look {
+  transform: none;
+  border-radius: 12px;
+  min-height: 54px;
+  padding-inline: 15px 11px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fg) 6%, var(--surface)) 0%,
+    color-mix(in srgb, var(--surface) 78%, transparent) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px var(--glass-border),
+    0 4px 12px color-mix(in srgb, #000000 14%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.looks .look:hover:enabled {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, var(--glass-border)),
+    0 8px 20px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.looks .look span {
+  transform: none;
+  font: 680 14px/1.25 var(--font-sans);
+  font-stretch: normal;
+  letter-spacing: 0.01em;
+}
+
+.looks .look canvas {
+  transform: none;
+  opacity: 0.24;
+}
+
+.looks .look[aria-checked=true],
+.looks button.look[aria-checked=true]:hover:enabled {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--accent) 30%, var(--surface)) 0%,
+    color-mix(in srgb, var(--accent) 16%, var(--bg-elevated)) 100%
+  );
+  color: var(--fg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px var(--accent),
+    0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 10px 26px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.looks .look.custom[aria-checked=true] {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--accent) 24%, var(--surface)) 0%,
+    var(--surface-hover) 100%
+  );
+  color: var(--fg);
+}
+
+/* Setting rows */
+#settings-content .setting-row {
+  border-radius: 10px;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+#settings-content .setting-row:hover {
+  background: color-mix(in srgb, var(--surface) 64%, transparent);
+}
+
+#settings-content .setting-row.focused {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  box-shadow: inset 3px 0 var(--accent), inset 0 1px 0 var(--glass-shine), var(--outline);
+}
+
+#settings-content .setting-label {
+  font-size: 14.5px;
+  font-weight: 560;
+}
+
+#settings-content .settings-group > h2 {
+  font-size: 17px;
+  font-weight: 720;
+  letter-spacing: -0.015em;
+}
+
+/* Segmented pills, toggles & GPU memory bars */
+.segmented {
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 56%, transparent);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #000000 18%, transparent);
+}
+
+.seg-btn[aria-pressed=true],
+.seg-btn[aria-checked=true],
+.seg-btn.active {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 28%, var(--surface)) 0%,
+    color-mix(in srgb, var(--accent) 16%, var(--surface)) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.meter,
+.vram-bar,
+progress,
+.progress-track {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  border: 1px solid var(--glass-border);
+  overflow: hidden;
+}
+
+.meter > *,
+.vram-bar > *,
+.progress-fill {
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 82%, var(--fg)) 0%,
+    var(--accent) 100%
+  );
+  box-shadow: 0 0 14px var(--glass-glow);
+}
+
+/* Buttons & glowing primary PLAY action */
+.btn {
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px var(--glass-border);
+  border-radius: 10px;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: transform 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.btn:hover:enabled {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 44%, var(--glass-border)),
+    0 6px 16px color-mix(in srgb, #000000 18%, transparent);
+}
+
+.btn.primary {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 88%, #ffffff) 0%,
+    var(--accent) 100%
+  );
+  color: var(--accent-fg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 8px 24px var(--glass-glow);
+}
+
+.btn.ghost {
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.actionbar {
+  background: color-mix(in srgb, var(--bg-elevated) 68%, transparent);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border-top: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-shine);
+}
+
+#topbar-launch,
+#launch-more {
+  transform: none;
+  border-radius: 11px;
+}
+
+#topbar-launch {
+  font: 800 17px/1 var(--font-sans);
+  font-stretch: normal;
+  letter-spacing: 0.04em;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 86%, #ffffff) 0%,
+    var(--accent) 100%
+  );
+  color: var(--accent-fg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 26px var(--glass-glow);
+}
+
+#topbar-launch:hover:enabled {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 10px 30px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+#topbar-launch > * {
+  transform: none;
+}
+
+#launch-more svg {
+  transform: rotate(180deg);
+}
+
+/* Palette Studio cards: 4x2 grid showing all 8 glossy themes crisply */
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.preset-card {
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-shine);
+}
+
+.preset-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent),
+    0 8px 20px var(--glass-glow);
+}
+
 .boot-splash-mark { animation: none; }
 .boot-splash.is-playing .boot-splash-mark { animation: exjin-in 240ms ease-out both; }
 @keyframes exjin-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .boot-splash.is-playing .boot-splash-mark { animation: none; } }
-@media (max-width: 660px) { .top.icon-links { gap: 6px; } .top.icon-links .nv { padding-inline: 6px; font-size: 12px; } }
 
-/* Static highlights, not blur/backdrop filters: theme colours stay in control
- * and the launcher does not add an expensive live compositing layer. */
-:root {
-  --glass-edge: color-mix(in srgb, var(--fg) 13%, transparent);
-  --glass-sheen: color-mix(in srgb, var(--fg) 3%, transparent);
-  --glass-shadow: color-mix(in srgb, #000 10%, transparent);
-}
-.app-frame .titlebar,
-.app-frame .top,
-.actionbar,
-.tabs {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent 85%);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
-}
-.top .nav {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-  box-shadow: inset 0 1px 1px var(--glass-shadow);
-}
-.slab {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 -2px 0 var(--accent);
-}
-.looks .look {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 1px var(--border);
-}
-.looks .look[aria-checked=true],
-.looks button.look[aria-checked=true]:hover:enabled {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 1px var(--accent);
-}
-.btn:not(.primary):not(.ghost) {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 1px var(--border);
-}
-.btn.primary,
-.btn.primary:hover:not(:disabled) {
-  /* A top edge rather than a changed accent fill keeps text contrast intact. */
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 24%, transparent);
-}
-#settings-content .setting-row:hover {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
-}
-#settings-content .setting-row.focused {
-  background-image: linear-gradient(180deg, var(--glass-sheen), transparent);
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash.is-playing .boot-splash-mark { animation: none; }
+  .looks .look,
+  .btn,
+  #settings-content .setting-row { transition: none; }
 }
 
-/* Premium EXJIN glass across every route. Use static, token-aware reflections
- * instead of live blur: the app also runs on low-memory laptop GPUs. */
-:root {
-  --glass-sheen: color-mix(in srgb, var(--fg) 4%, transparent);
-  --glass-rim: color-mix(in srgb, var(--fg) 16%, transparent);
-  --glass-drop: color-mix(in srgb, #000 16%, transparent);
-  --glass-film: linear-gradient(180deg, var(--glass-sheen), transparent 66%);
+@media (max-width: 660px) {
+  .top.icon-links { gap: 6px; }
+  .top.icon-links .nv { padding-inline: 6px; font-size: 12px; }
 }
-.app-frame {
-  background-image: radial-gradient(ellipse at 12% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 48%),
-                    linear-gradient(150deg, var(--bg-elevated), var(--bg) 55%);
-}
-:where(.card, .side-card, .hero-card, .inspector, .palette-drawer, .save-confirm,
-       .runtimes-summary, .dropdown-list, .callout, .theme-chip, .palette-trigger,
-       .input, .select-native, .dropdown-trigger, .picker, .segmented, .progress-track) {
-  background-image: var(--glass-film);
-  border-radius: 10px;
-}
-:is(.dropdown-list, .save-confirm, .palette-drawer) {
-  background-image: var(--glass-film);
-  box-shadow: inset 0 1px 0 var(--glass-rim), 0 14px 34px var(--glass-drop);
-}
-:is(.card, .side-card, .hero-card, .callout, .runtimes-summary, .palette-trigger) {
-  background-image: var(--glass-film);
-  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--border), 0 4px 16px var(--glass-drop);
-}
-:is(.dropdown-trigger, .select-native, .input, .picker, .segmented) {
-  background-image: var(--glass-film);
-}
-.theme-chip, .theme-chip:hover, .theme-chip[aria-pressed="true"],
-.seg-btn[aria-checked="true"], .switch-track,
-.switch input:checked + .switch-track {
-  background-image: linear-gradient(180deg, var(--glass-rim), transparent 47%);
-}
-.switch-track::after {
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 25%, transparent), 0 1px 3px var(--glass-drop);
-}
-.slider-input::-webkit-slider-thumb {
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 30%, transparent), 0 2px 4px var(--glass-drop);
-}
-.btn.primary, #topbar-launch, #launch-more {
-  background-image: linear-gradient(180deg, color-mix(in srgb, #fff 10%, transparent), transparent 45%);
-}
-.btn.primary:enabled:hover, #topbar-launch:enabled:hover, #launch-more:enabled:hover {
-  background-image: linear-gradient(180deg, color-mix(in srgb, #fff 14%, transparent), transparent 48%);
-}
-#settings-content .setting-row { border-bottom: 1px solid var(--border); }
-#settings-content .setting-row:last-child { border-bottom-color: transparent; }
-#graphics-top .callout { margin-top: 12px; }
-#graphics-top .callout strong { display: block; font-size: 15px; letter-spacing: .01em; }
-.brand .brand-mark { width: 40px; height: 40px; }
-@media (max-width: 900px) { .brand .brand-mark { width: 33px; height: 33px; } }

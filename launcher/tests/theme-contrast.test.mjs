@@ -25,24 +25,25 @@ function readable(label, foreground, background) {
   assert.ok(contrast >= 4.5, label + ' contrast ' + contrast.toFixed(2))
 }
 
-test('both pickers offer nine named presets and preserve the legacy Ink representation', () => {
+test('both pickers offer eight named glossy presets that need no saved overrides', () => {
   assert.deepEqual(PALETTE_PRESETS.map(({ id, name }) => [id, name]), [
-    ['ember', 'EXJIN'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
-    ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
-    ['crimson', 'Crimson Glass'], ['pearl', 'Pearl Glass'], ['ink', 'Ink'],
+    ['crimson', 'Crimson Glass'], ['pearl-ruby', 'Pearl Ruby'],
+    ['obsidian-silver', 'Obsidian Silver'], ['midnight-gold', 'Midnight Gold'],
+    ['arctic-blue', 'Arctic Blue'], ['aurora-violet', 'Aurora Violet'],
+    ['emerald-glass', 'Emerald Glass'], ['sunset-copper', 'Sunset Copper'],
   ])
   for (const { id, tokens, scheme } of PALETTE_PRESETS) {
     const theme = buildThemeForPreset(id)
-    assert.deepEqual(theme, id === 'ink' ? { preset: 'obsidian', colors: tokens } : { preset: id, colors: {} })
+    assert.deepEqual(theme, { preset: id, colors: {} })
     assert.equal(detectActivePreset(theme), id)
-    assert.equal(scheme, ['paper', 'pearl'].includes(id) ? 'light' : 'dark')
+    assert.equal(scheme, id === 'pearl-ruby' ? 'light' : 'dark')
     assert.deepEqual(Object.keys(tokens).sort(), THEME_TOKENS.map(({ key }) => key).sort())
     assert.deepEqual(resolveEffectiveTokens(theme), tokens)
   }
 })
 
-test('saved legacy themes and Ink retain their surfaces and overrides', () => {
-  for (const [preset, bg] of [['zinc', '#18181b'], ['chalk', '#e6e6e4']]) {
+test('legacy themes retain their saved surfaces and overrides outside the pickers', () => {
+  for (const [preset, bg] of [['ember', '#0d1118'], ['zinc', '#18181b'], ['chalk', '#e6e6e4']]) {
     const theme = { preset, colors: { accent: '#123456' } }
     assert.equal(detectActivePreset(theme), preset)
     assert.deepEqual(resolveEffectiveTokens(theme), { ...getPreset(preset).tokens, bg, accent: '#123456' })
@@ -60,7 +61,7 @@ test('saved legacy themes and Ink retain their surfaces and overrides', () => {
 test('theme defaults keep descriptions and warnings readable on their actual surfaces', () => {
   const themes = css('theme.css')
   assert.match(css('shell.css').split('.profile-note {')[1].split('}')[0], /color: var\(--fg-muted\);/)
-  const legacy = ['zinc', 'chalk'].map(getPreset)
+  const legacy = ['ember', 'obsidian', 'paper', 'vice', 'ocean', 'leonida', 'zinc', 'chalk', 'ink'].map(getPreset)
   for (const { id, tokens, scheme } of [...PALETTE_PRESETS, ...legacy]) {
     const rules = themes.split(`[data-theme="${id}"] {`)[1].split('}')[0]
     assert.ok(rules.includes(`color-scheme: ${scheme};`), id)
