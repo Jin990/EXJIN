@@ -170,7 +170,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const [id, mode, draw, lod, density, texture, aniso, texQuality] of [
       ['max-fps', 'performance', '50%', '0.5', '40%', '2 levels down', 'off', 'low'],
       ['performance', 'balanced', '70%', '0.75', '50%', '1 level down', 'on', 'medium'],
-      ['rtx-6gb', 'balanced', '80%', '1', '50%', '1 level down', 'on', 'medium'],
+      ['rtx-6gb', 'balanced', '60%', '1', '25%', '1 level down', 'on', 'medium'],
       ['balanced', 'quality', '100%', '1', '75%', 'full', 'on', 'medium'],
       ['quality', 'quality', '100%', '1', '100%', 'full', 'on', 'high'],
       ['ultra-quality', 'quality', '100%', '1.5', '100%', 'full', 'on', 'ultra'],
@@ -198,6 +198,12 @@ test('all four graphics tiers preserve the console profile and personal choices 
       assert.equal(batch.texture_sharpness, 'sharp')
       assert.equal(batch.anisotropic_filtering, aniso)
       assert.equal(batch.texture_quality, texQuality)
+      if (id === 'rtx-6gb') {
+        assert.equal(batch.vrs_enabled, 'on')
+        assert.equal(batch.water_reflection_ssr, 'off')
+        assert.equal(batch.vehicle_hd_count, '0')
+        assert.equal(batch.manual_mip_bias, '0')
+      }
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
       assert.equal(batch.frame_generator, batch.upscaler)
@@ -208,6 +214,42 @@ test('all four graphics tiers preserve the console profile and personal choices 
     }
     assert.equal(app.writes.length, 7)
   }
+})
+
+test('applyWithUndo rolls back profile, launch flags, values, and history on save failure', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  // 1. saveConfig rejects
+  const app1 = fixture()
+  const beforeValues = { ...app1.values }
+  const beforeLaunch = { ...app1.config.launch }
+  app1.saveConfig = () => Promise.reject(new Error('disk full'))
+  app1.applyGraphicsPreset('rtx-6gb')
+  await flush()
+  assert.equal(app1.config.activeProfile, 'Default')
+  assert.deepEqual(Object.keys(app1.config.profiles), [])
+  assert.deepEqual({ ...app1.config.launch }, beforeLaunch)
+  assert.deepEqual({ ...app1.values }, beforeValues)
+  assert.equal(app1.presetHistory(), undefined)
+
+  // 2. flushSettingWrites fails via state.saveError after saveConfig succeeded
+  const app2 = fixture()
+  let saves = 0
+  app2.saveConfig = async () => { saves++ }
+  app2.flushSettingWrites = () => {
+    app2.writes.push(app2.pendingSettingWrites)
+    app2.pendingSettingWrites = {}
+    app2.saveError = 'settings.ini locked'
+    return Promise.resolve()
+  }
+  app2.applyGraphicsPreset('rtx-6gb')
+  await flush()
+  assert.equal(app2.config.activeProfile, 'Default')
+  assert.deepEqual(Object.keys(app2.config.profiles), [])
+  assert.deepEqual({ ...app2.config.launch }, beforeLaunch)
+  assert.deepEqual({ ...app2.values }, beforeValues)
+  assert.equal(app2.presetHistory(), undefined)
+  assert.equal(app2.saveError, 'settings.ini locked')
+  assert.equal(saves, 2)
 })
 
 test('Series S and X switches and Undo only change the console, preserving custom detail, RR and Reflex', () => {

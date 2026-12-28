@@ -2,7 +2,7 @@ import { t } from './i18n'
 import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
 import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
 import { state } from './state'
-import type { LaunchOptions, Values } from './types'
+import type { Config, LaunchOptions, Values } from './types'
 import { views } from './views'
 
 export type GraphicsPreset = {
@@ -108,14 +108,14 @@ function buildTierEngineOverrides(id: string, tier: TierLevel): Values {
       shadow_particle_shadows: 'off',
       tree_tessellation_enabled: 'off',
       volumetrics_raymarch_resolution_unclamped: 'off',
-      water_reflection_ssr: id === 'rtx-6gb' ? 'on' : 'off',
+      water_reflection_ssr: 'off',
       map_msaa: 'off',
-      vrs_enabled: id === 'rtx-6gb' ? 'off' : 'on',
+      vrs_enabled: 'on',
       async_compute_enabled: 'on',
       damage_models_enabled: 'on',
       decoration_resolution_shift: '1',
       directional_screen_space_shadow_quality: '1',
-      vehicle_hd_count: '1',
+      vehicle_hd_count: id === 'rtx-6gb' ? '0' : '1',
       grass_lod: '0.75',
       tex_lod_scale_global: id === 'rtx-6gb' ? '1' : '0.75',
     })
@@ -197,7 +197,7 @@ const profiles: {
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', lod: '0.75', density: '50%',
     texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
     hint: 'Mostly low engine overrides with medium textures and streaming.' },
-  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '80%', lod: '1', density: '50%',
+  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '60%', lod: '1', density: '25%',
     texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
     hint: 'Tuned for 6 GB VRAM: updates the existing RTX 6GB profile in place without duplicating it.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', lod: '1', density: '75%',
@@ -389,12 +389,28 @@ export function needsMoreVram(id: string): boolean {
   return id === 'ps5-pro' && bytes != null && bytes > 0 && bytes < 11.5 * 2 ** 30
 }
 
-export function applyPreset({ launch, settings }: GraphicsPreset, label?: string): void {
+export function applyPreset(
+  { launch, settings }: GraphicsPreset,
+  label?: string,
+  onFailure?: (configSaved: boolean) => void,
+): void {
+  let configSaved = false
+  let rolledBack = false
+  const rollback = () => {
+    if (rolledBack) return
+    rolledBack = true
+    onFailure?.(configSaved)
+  }
+  const prevError = state.saveError
   if (Object.keys(launch).length) {
     Object.assign(state.config.launch, launch)
-    void saveConfig(Object.keys(settings).length ? undefined : label).catch(() => undefined) // saveConfig reports the error.
+    void Promise.resolve(saveConfig(Object.keys(settings).length ? undefined : label))
+      .then(() => { configSaved = true }, () => { rollback() }) // saveConfig reports the error.
   }
-  void applyPresetSettings(settings, label)
+  void Promise.resolve(applyPresetSettings(settings, label))
+    .then(() => {
+      if (state.saveError && state.saveError !== prevError) rollback()
+    }, () => { rollback() })
 }
 
 export function applyPresetSettings(settings: Values, label?: string): Promise<void> {
@@ -490,8 +506,22 @@ function ensureNamedProfile(name: string): void {
   views.refreshProfileControls?.()
 }
 
+function cloneProfiles(profiles: Config['profiles'] | undefined): Config['profiles'] {
+  return Object.fromEntries(
+    Object.entries(profiles ?? {}).map(([name, profile]) => [name, {
+      launch: { ...profile.launch },
+      settings: { ...profile.settings },
+    }]),
+  )
+}
+
 export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): void {
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
+  const prevProfile = state.config.activeProfile
+  const prevProfiles = cloneProfiles(state.config.profiles)
+  const prevLaunch = { ...state.config.launch }
+  const prevValues = { ...state.values }
+  const prevHistory = historyEntry
   const undo = presetUndo(edit)
   const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
   const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
@@ -502,7 +532,25 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
   }
   if (leavingCustom) rememberCustom(undo)
   historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
-  applyPreset(edit, label)
+  applyPreset(edit, label, configSaved => {
+    const failure = state.saveError
+    state.config.activeProfile = prevProfile
+    state.config.profiles = prevProfiles
+    state.config.launch = prevLaunch
+    state.values = prevValues
+    state.pendingSettingWrites = {}
+    historyEntry = prevHistory
+    if (configSaved) {
+      void Promise.resolve(saveConfig()).finally(() => {
+        if (failure !== undefined) state.saveError = failure
+        views.refreshProfileControls?.()
+        views.refreshSettingsViewPreservingFocus()
+      })
+    } else {
+      views.refreshProfileControls?.()
+      views.refreshSettingsViewPreservingFocus()
+    }
+  })
   views.refreshSettingsViewPreservingFocus()
 }
 
