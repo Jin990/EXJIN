@@ -4,9 +4,12 @@ import { flushSettingWrites, saveConfig } from './persistence'
 
 // A binding save can enqueue a config save when it creates bindings.ini.
 // Include edits made while waiting, and stop launch/update if a write fails.
-async function flushPendingWrites(): Promise<void> {
+async function flushPendingWrites(waitPreset = true): Promise<void> {
   const previousFailure = state.lastSaveFailure
   while (true) {
+    // Preset writes serialize config and INI; wait for both or rollback.
+    const preset = state.presetQueue
+    if (waitPreset) await preset
     if (state.colorSaveTimer !== undefined) {
       window.clearTimeout(state.colorSaveTimer)
       state.colorSaveTimer = undefined
@@ -16,9 +19,10 @@ async function flushPendingWrites(): Promise<void> {
     void flushSettingWrites()
     const pending = [state.configQueue, state.settingsQueue, state.bindingsQueue]
     await Promise.all(pending)
-    if (pending[0] === state.configQueue && pending[1] === state.settingsQueue && pending[2] === state.bindingsQueue &&
+    if ((!waitPreset || preset === state.presetQueue) && pending[0] === state.configQueue && pending[1] === state.settingsQueue && pending[2] === state.bindingsQueue &&
         state.colorSaveTimer === undefined && state.bindingsSaveTimer === undefined && state.settingFlushTimer === undefined) break
   }
+  if (state.presetRollbackFailure) throw state.presetRollbackFailure.error
   if (state.lastSaveFailure && state.lastSaveFailure !== previousFailure) throw state.lastSaveFailure.error
 }
 

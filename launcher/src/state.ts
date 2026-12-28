@@ -56,6 +56,7 @@ class LauncherState {
   runtimeProgress: RuntimeProgress | undefined
   updateInfo: UpdateInfo | undefined
   updateChecking = false
+  updateCheckError: string | undefined
   updateInstalling = false
   /** A VIrage benchmark owns the game until it finishes. */
   benchmarkActive = false
@@ -71,6 +72,8 @@ class LauncherState {
   cacheWrite: { value: string; done: Promise<void> } | undefined
   configQueue: Promise<void> = Promise.resolve()
   settingsQueue: Promise<void> = Promise.resolve()
+  presetQueue: Promise<void> | undefined
+  presetRollbackFailure: { error: unknown } | undefined
   pendingSettingWrites: Values = {}
   settingFlushTimer: number | undefined
   savingCount = 0

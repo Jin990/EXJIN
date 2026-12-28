@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8 — EXJIN Integration Candidate
+
+- Integrate the premium launcher dashboard, eight approved glass themes, brand icons, responsive navigation, accessibility controls, and matching overlay polish.
+- Integrate enhanced scheduling and VRAM pressure diagnostics, opt-in hybrid CPU shedding support and the optional RTX 6GB preset adjustments. Preserve other graphics tiers and all original replacement shaders.
+- Harden settings persistence and restrict updates to the official Jin990/EXJIN repository.
+- Windows/Linux build validation and physical GPU performance and visual qualification are required before any release.
+
 ## 0.1.7 — EXJIN Premium Glass, RTX 6GB Preset & Full Isolation
 
 - Replace launcher, boot splash, and Windows executable/shortcut icons with the new EXJIN logo.

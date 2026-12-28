@@ -23,7 +23,7 @@ import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { consoleField } from './settings/presets'
-import { renderDashboard } from './dashboard'
+import { renderDashboard, updateDashboard } from './dashboard'
 import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
 
 function resetLiveMetrics(kind: ProcessKind): void {
@@ -40,7 +40,10 @@ function ingestLogMetrics(line: LogLine): void {
   if (state.process?.active && state.process.kind === 'play') {
     updateFrameMetrics(state.telemetry, text)
   }
-  if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) updateShaderDrawer()
+  if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) {
+    updateShaderDrawer()
+    if (state.tab === 'Play' && !state.firstRunPending) updateDashboard()
+  }
 }
 
 function updateShaderDrawer(): void {
@@ -235,7 +238,7 @@ export function launchNotices(): string {
 const playPage: Page = {
   render: () => state.firstRunPending ? renderFirstRunSetup() : renderDashboard(),
   restoreFocus: true,
-  update: () => { if (state.firstRunPending) updateFirstRunActions() },
+  update: () => { if (state.firstRunPending) updateFirstRunActions(); else updateDashboard() },
 }
 
 export {

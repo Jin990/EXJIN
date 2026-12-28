@@ -57,6 +57,12 @@ test('the list names each display once and tells identical monitors apart', () =
   assert.deepEqual(settingsSections([]).find(s => s.id === 'display').keys.slice(0, 2), ['display_mode', 'gameDisplay'])
 })
 
+test('partial display metadata remains useful without undefined labels or invalid ids', () => {
+  setup('last', [{ id: 'legacy', name: 'Legacy monitor' }, { device: 'DISPLAY2', width: 1920, height: 1080 }, {}])
+  assert.deepEqual(gameDisplayOptions().slice(2), [['legacy', 'Legacy monitor'], ['DISPLAY2', 'Unknown display (1920×1080)']])
+  assert.doesNotMatch(renderFieldByKey('gameDisplay'), /undefined/)
+})
+
 test('a disconnected choice stays selected and is marked only once the displays are known', () => {
   setup(RIGHT, undefined, 'DELL U2720Q')
   assert.deepEqual(selected(renderFieldByKey('gameDisplay')), [[RIGHT, 'DELL U2720Q']])

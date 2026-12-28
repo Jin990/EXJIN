@@ -166,19 +166,17 @@ export function renderFitHint(fit = currentFit()): string {
   return lastTrim ? `<span class="fit-hint">${tx('Graphics settings trimmed.')} ${undo}</span>` : ''
 }
 
-export function handleFitAction(action: 'trim-fit' | 'undo-fit') {
+export async function handleFitAction(action: 'trim-fit' | 'undo-fit') {
   if (!state.settingsLoaded || state.hardwarePending || !state.hardware || state.editingProfile) return
   const fit = currentFit()
   if (action === 'undo-fit' && lastTrim) {
-    applyPreset(lastTrim.undo)
-    lastTrim = undefined
+    if (await applyPreset(lastTrim.undo)) lastTrim = undefined
   } else if (action === 'trim-fit' && canTrim(fit)) {
     const tier = lowerTier(fit)
     clearPresetHistory()
     const { apply, undo } = tier ? { apply: tier, undo: presetUndo(tier) }
       : trimEdits(state.config, fitValues(), fit.trim_actions)
-    applyPreset(apply)
-    lastTrim = { context: trimContext(), signature: fitSignature(state.hardware, state.config, fitValues()), apply, undo }
+    if (await applyPreset(apply)) lastTrim = { context: trimContext(), signature: fitSignature(state.hardware, state.config, fitValues()), apply, undo }
   }
   views.updateQuickGraphics()
 }

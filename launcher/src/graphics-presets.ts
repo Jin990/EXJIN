@@ -1,8 +1,9 @@
 import { t } from './i18n'
-import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
+import { flushPendingWrites } from './flush'
+import { flushSettingWrites, forkDefaultProfile, reportSaveFailure, saveConfig } from './persistence'
 import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
 import { state } from './state'
-import type { LaunchOptions, Values } from './types'
+import type { Config, LaunchOptions, Values } from './types'
 import { views } from './views'
 
 export type GraphicsPreset = {
@@ -108,14 +109,14 @@ function buildTierEngineOverrides(id: string, tier: TierLevel): Values {
       shadow_particle_shadows: 'off',
       tree_tessellation_enabled: 'off',
       volumetrics_raymarch_resolution_unclamped: 'off',
-      water_reflection_ssr: id === 'rtx-6gb' ? 'on' : 'off',
+      water_reflection_ssr: 'off',
       map_msaa: 'off',
-      vrs_enabled: id === 'rtx-6gb' ? 'off' : 'on',
+      vrs_enabled: 'on',
       async_compute_enabled: 'on',
       damage_models_enabled: 'on',
       decoration_resolution_shift: '1',
       directional_screen_space_shadow_quality: '1',
-      vehicle_hd_count: '1',
+      vehicle_hd_count: id === 'rtx-6gb' ? '0' : '1',
       grass_lod: '0.75',
       tex_lod_scale_global: id === 'rtx-6gb' ? '1' : '0.75',
     })
@@ -197,7 +198,7 @@ const profiles: {
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', lod: '0.75', density: '50%',
     texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
     hint: 'Mostly low engine overrides with medium textures and streaming.' },
-  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '80%', lod: '1', density: '50%',
+  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '60%', lod: '1', density: '25%',
     texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
     hint: 'Tuned for 6 GB VRAM: updates the existing RTX 6GB profile in place without duplicating it.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', lod: '1', density: '75%',
@@ -389,12 +390,96 @@ export function needsMoreVram(id: string): boolean {
   return id === 'ps5-pro' && bytes != null && bytes > 0 && bytes < 11.5 * 2 ** 30
 }
 
-export function applyPreset({ launch, settings }: GraphicsPreset, label?: string): void {
-  if (Object.keys(launch).length) {
-    Object.assign(state.config.launch, launch)
-    void saveConfig(Object.keys(settings).length ? undefined : label).catch(() => undefined) // saveConfig reports the error.
+/** A preset spans launch JSON and settings.ini. Never submit the INI batch
+ * until the launch write succeeds, and never let close or Play overtake it. */
+export function applyPreset(
+  { launch, settings }: GraphicsPreset,
+  label?: string,
+  stage?: () => void,
+  committed?: () => void,
+): Promise<boolean> {
+  if (state.editingProfile) return Promise.resolve(false)
+  state.editingProfile = true
+  views.updateChrome?.()
+  const run = async (): Promise<boolean> => {
+    // Finish earlier debounced edits before taking the rollback snapshot.
+    try {
+      await flushPendingWrites(false)
+    } catch {
+      // The ordinary save queue already reports its failure. Do not begin the preset.
+      return false
+    }
+
+    const oldProfile = state.config.activeProfile
+    const oldProfiles = cloneProfiles(state.config.profiles)
+    const oldLaunch = { ...state.config.launch }
+    const oldValues = { ...state.values }
+    const oldHistory = historyEntry && { ...historyEntry }
+    let configSaved = false
+    try {
+      stage?.()
+      // A settings-only preset can also cause Default to fork. Include the
+      // fork in the config write above the INI write, so it is compensated
+      // if the INI batch fails.
+      if (state.config.activeProfile === 'Default' && Object.entries(settings)
+        .some(([key, value]) => value !== 'default' && state.definitions?.get(key)?.inProfiles !== false)) {
+        forkDefaultProfile()
+      }
+      Object.assign(state.config.launch, launch)
+      if (Object.keys(launch).length || oldProfile !== state.config.activeProfile) {
+        await saveConfig(Object.keys(settings).length ? undefined : label)
+        configSaved = true
+        await state.configQueue
+      }
+      const beforeFailure = state.lastSaveFailure
+      const beforeError = state.saveError
+      await applyPresetSettings(settings, label)
+      if (state.lastSaveFailure && state.lastSaveFailure !== beforeFailure) {
+        throw state.lastSaveFailure.error
+      }
+      if (state.saveError && state.saveError !== beforeError) throw state.saveError.message
+      committed?.()
+      return true
+    } catch (error) {
+      // saveConfig returns the raw write; its reporting queue settles afterward.
+      await state.configQueue
+      state.config.activeProfile = oldProfile
+      state.config.profiles = oldProfiles
+      state.config.launch = oldLaunch
+      state.values = oldValues
+      historyEntry = oldHistory
+      state.pendingSettingWrites = {}
+      state.settingsRequest++ // Ignore any reload started before compensation.
+      if (configSaved) {
+        try {
+          // Restoring Default must not auto-fork into a new profile.
+          await saveConfig(undefined, undefined, undefined, true)
+          await state.configQueue
+        } catch (rollbackError) {
+          await state.configQueue
+          error = `${String(error)}; ${String(rollbackError)}`
+          // Disk and UI may differ. Prevent Play/updates until the launcher
+          // has been restarted and its actual saved configuration reloaded.
+          state.presetRollbackFailure = { error }
+        }
+      }
+      // Never offer a retry of only one half of the failed transaction.
+      reportSaveFailure(error)
+      return false
+    }
   }
-  void applyPresetSettings(settings, label)
+  const work = run().finally(() => {
+    state.editingProfile = false
+    state.presetQueue = undefined
+    state.runtimeAuto?.settled()
+    views.refreshProfileControls?.()
+    views.refreshSettingsViewPreservingFocus()
+    views.updateChrome?.()
+  })
+  // The close/launch drain observes this promise without recursively calling
+  // itself during the earlier-write drain above.
+  state.presetQueue = work.then(() => undefined, error => { reportSaveFailure(error) })
+  return work
 }
 
 export function applyPresetSettings(settings: Values, label?: string): Promise<void> {
@@ -475,9 +560,20 @@ export function customPreset(): GraphicsPreset | undefined {
 }
 
 function ensureNamedProfile(name: string): void {
+  const previous = state.config.activeProfile
+  if (previous?.toLowerCase() === name.toLowerCase()) return
   const existing = Object.keys(state.config.profiles).find(
     key => key.toLowerCase() === name.toLowerCase(),
   )
+  // The active profile is represented by launch + settings.ini, not by a
+  // continuously updated entry in profiles. Preserve it before redirecting.
+  if (previous && previous !== 'Default') {
+    state.config.profiles[previous] = {
+      launch: { ...state.config.launch },
+      settings: Object.fromEntries(Object.entries(state.values)
+        .filter(([key]) => state.definitions?.get(key)?.inProfiles !== false)),
+    }
+  }
   if (existing) {
     state.config.activeProfile = existing
   } else {
@@ -487,67 +583,80 @@ function ensureNamedProfile(name: string): void {
     }
     state.config.activeProfile = name
   }
-  views.refreshProfileControls?.()
 }
 
-export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): void {
-  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  const undo = presetUndo(edit)
-  const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
-  const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
-  if (tier === 'rtx-6gb') {
-    ensureNamedProfile('RTX 6GB')
-  } else if (state.config.activeProfile === 'Default') {
-    forkDefaultProfile()
-  }
-  if (leavingCustom) rememberCustom(undo)
-  historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
-  applyPreset(edit, label)
-  views.refreshSettingsViewPreservingFocus()
+function cloneProfiles(profiles: Config['profiles'] | undefined): Config['profiles'] {
+  return Object.fromEntries(
+    Object.entries(profiles ?? {}).map(([name, profile]) => [name, {
+      launch: { ...profile.launch },
+      settings: { ...profile.settings },
+    }]),
+  )
+}
+
+export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): Promise<boolean> {
+  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return Promise.resolve(false)
+  let originalCustom: GraphicsPreset | undefined
+  return applyPreset(edit, label, () => {
+    const undo = presetUndo(edit)
+    const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
+    const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
+    if (tier === 'rtx-6gb') {
+      ensureNamedProfile('RTX 6GB')
+    } else if (state.config.activeProfile === 'Default') {
+      forkDefaultProfile()
+    }
+    if (leavingCustom) originalCustom = undo
+    historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
+  }, () => {
+    // Updating the recovery snapshot before both writes commit would replace
+    // a previously saved custom mix when the new preset actually failed.
+    if (originalCustom) rememberCustom(originalCustom)
+  })
 }
 
 // The saved values the console row's Pro replaced, given back once when the row leaves Pro.
 // Only keys still at their Pro value use them.
 let beforePro: { profile: string; dataDir: string; settings: Values } | undefined
 
-export function applyConsoleProfile(id: string): void {
+export async function applyConsoleProfile(id: string): Promise<void> {
   if (!['series-s', 'series-x', 'ps5-pro'].includes(id)) return
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
   const edit = consoleProfileEdit(id)
   const entering = id === 'ps5-pro' && activeConsoleProfile() !== 'ps5-pro'
   const replaced = entering ? presetUndo(edit).settings : undefined
   const { activeProfile, paths: { dataDir } } = state.config
-  if (id !== 'ps5-pro' && beforePro?.profile === activeProfile && beforePro.dataDir === dataDir) {
+  const leaving = id !== 'ps5-pro' && beforePro?.profile === activeProfile && beforePro.dataDir === dataDir
+  if (leaving && beforePro) {
     // Only keys still at their Pro value are in the edit; edits made under Pro stay.
     for (const key of Object.keys(edit.settings)) {
       const value = beforePro.settings[key]
       if (value && value !== 'default') edit.settings[key] = value
     }
-    // Once: no control returns to Pro after the row leaves it, so later values would be stale.
-    beforePro = undefined
   }
-  applyWithUndo(edit, t('Console profile'))
-  // After the edit, which may have forked the Default profile.
-  if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
+  if (await applyWithUndo(edit, t('Console profile'))) {
+    if (leaving) beforePro = undefined
+    // After the edit, which may have forked the Default profile.
+    if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
+  }
 }
 
-export function applyGraphicsPreset(id: string): void {
+export async function applyGraphicsPreset(id: string): Promise<void> {
   if (id === 'custom') {
     const saved = customPreset()
-    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(saved, t('Custom'))
+    if (saved && graphicsPresets().some(matchesPreset)) await applyWithUndo(saved, t('Custom'))
     return
   }
   const preset = graphicsPresets().find(item => item.id === id)
-  if (preset) applyWithUndo(preset, t(preset.label), id)
+  if (preset) await applyWithUndo(preset, t(preset.label), id)
 }
 
-export function undoGraphicsPreset(): void {
+export async function undoGraphicsPreset(): Promise<void> {
   const entry = presetHistory()
   if (!entry?.undo || state.editingProfile) return
-  for (const key of presetOverrides()) delete entry.undo.settings[key]
-  applyPreset(entry.undo, t('Undo'))
-  entry.undo = undefined
-  views.refreshSettingsViewPreservingFocus()
+  const settings = { ...entry.undo.settings }
+  for (const key of presetOverrides()) delete settings[key]
+  await applyPreset({ launch: entry.undo.launch, settings }, t('Undo'), undefined, () => { entry.undo = undefined })
 }
 
 export function experimentalOverrides(): string[] {
@@ -558,8 +667,7 @@ export function experimentalOverrides(): string[] {
     .map(def => def.key)
 }
 
-export function resetExperimental(): void {
+export async function resetExperimental(): Promise<void> {
   const settings = Object.fromEntries(experimentalOverrides().map(key => [key, 'default']))
-  applyPreset({ launch: {}, settings }, t('Reset'))
-  views.refreshSettingsViewPreservingFocus()
+  await applyPreset({ launch: {}, settings }, t('Reset'))
 }

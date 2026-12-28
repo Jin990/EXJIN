@@ -742,3 +742,23 @@ test('Allow tearing shows the VSync precedence instead of rewriting either choic
   app.setLaunchOptionValue('vsync', false)
   assert.equal(launch.allowTearing, false)
 })
+
+test('close and launch drains wait for a preset transaction before flushing ordinary edits', async () => {
+  const app = writeFixture()
+  const preset = Promise.withResolvers()
+  app.presetQueue = preset.promise
+  let settled = false
+  const drain = app.flushPendingWrites().then(() => { settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false)
+  app.presetQueue = undefined
+  preset.resolve()
+  await drain
+  assert.equal(settled, true)
+})
+
+test('the write drain refuses to start runtime work after failed preset compensation', async () => {
+  const app = writeFixture()
+  app.presetRollbackFailure = { error: Error('restore config denied') }
+  await assert.rejects(app.flushPendingWrites(), /restore config denied/)
+})

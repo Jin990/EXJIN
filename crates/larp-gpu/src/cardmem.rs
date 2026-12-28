@@ -589,6 +589,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     let pressure = sample.pressure();
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
+    let prev_level = p.level;
     let changed = p.step(Sample { refused: shortage, ram_held, pool_milli, card: pressure });
     let level = p.level;
     if changed.is_some() {
@@ -605,7 +606,10 @@ pub(crate) fn pressure_tick(frame: u64) {
             space_refused_total = space_total,
             memory = %crate::hostmem::snapshot(),
             cause = ?pressure,
+            prev_level,
             level,
+            fg_headroom_mb = configured_fg_headroom() >> 20,
+            base_target_mb = ?card.map(|f| f.base_target() >> 20),
             pool_mb = used >> 20,
             budget_mb = budget >> 20,
             refused,

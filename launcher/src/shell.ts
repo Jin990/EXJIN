@@ -459,6 +459,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
     resetBtn.disabled = !custom && activePreset === 'ember'
   }
 
+  if (state.tab === 'Play') pages.Play.page.update?.()
   scheduleColorSave()
 }
 
@@ -700,7 +701,7 @@ function selectTab(destination: string, focus = false): void {
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
   }
-  if (focus) el('tab-' + primaryTab())?.focus()
+  if (focus) (document.querySelector<HTMLElement>('.exjin-side-item.is-active') ?? el('tab-' + primaryTab()))?.focus()
   if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
   if (destination === 'Setup') {
     const canvas = el('canvas')
@@ -870,6 +871,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
+      updateChrome()
       await saveConfig()
       break
     }
@@ -894,7 +896,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'trim-fit':
     case 'undo-fit':
-      handleFitAction(name)
+      await handleFitAction(name)
       break
     case 'apply-six-gb-preset':
     case 'restore-six-gb-preset':
@@ -902,13 +904,13 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'graphics-preset':
       clearTrimUndo()
-      applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
+      await applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
       break
     case 'undo-preset':
-      undoGraphicsPreset()
+      await undoGraphicsPreset()
       break
     case 'reset-experimental':
-      resetExperimental()
+      await resetExperimental()
       break
     case 'reset-remap':
       await resetRemap()
@@ -1076,7 +1078,7 @@ function mountShell(): void {
   void document.fonts.ready.then(fitShell)
   const websiteTitle = 'EXJIN · GitHub'
   const brandMark = `<img class="brand-mark" width="36" height="36" src="/brand/exjin-logo.png" data-tauri-drag-region alt="EXJIN" draggable="false">`
-  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.7'
+  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
   const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '') =>
     `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${tx(label)}">
       <span class="side-icon" aria-hidden="true">${icon}</span>

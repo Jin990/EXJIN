@@ -43,7 +43,7 @@ function fixture() {
   const page = label => ({ render: () => label })
   const state = {
     closeDropdown() {}, syncDropdowns() {}, dropdownTarget: field => field,
-    esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
+    esc: String, tx: String, document: { querySelector: selector => ({ focus: () => calls.push(selector === '.exjin-side-item.is-active' ? 'focus sidebar' : 'focus row') }) },
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
     playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
@@ -99,16 +99,16 @@ test('legacy links focus the new tab and reveal the right System section', () =>
   s.selectTab('Runtimes', true)
   assert.equal(s.pane.innerHTML, 'system')
   assert.equal(s.pane['aria-labelledby'], 'tab-System')
-  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus tab-System', 'scroll runtime-section'])
+  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus sidebar', 'scroll runtime-section'])
   s.canvas.scrollTop = 600
   s.selectTab('Setup', true)
   assert.equal(s.canvas.scrollTop, 0)
   assert.equal(s.canvas.dataset.sub, 'Health')
-  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus tab-System'])
+  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus sidebar'])
   s.selectTab('Console', true)
   assert.equal(s.pane.innerHTML, 'logs')
   assert.equal(s.canvas.logs, true)
-  assert.deepEqual(s.calls, ['focus tab-System'])
+  assert.deepEqual(s.calls, ['focus sidebar'])
 })
 
 test('same-page and cross-page section selection show the panel named by Reset', async () => {

@@ -153,8 +153,10 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   if (state.boot?.platform?.updateMode === 'manual') return
   if (state.updateChecking || state.updateInstalling || (!manual && state.updateInfo)) return
   state.updateChecking = true
+  state.updateCheckError = undefined
   if (manual) showCheckResult(t('Checking…'), false, true)
   drawUpdateUi()
+  views.updateChrome()
   try {
     const info = await invoke<UpdateInfo>('check_update')
     state.updateInfo = info
@@ -165,10 +167,12 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       ? t('VODKA {0} is available', info.latestVersion)
       : t("You're up to date"))
   } catch (error) {
-    if (manual) showCheckResult(backendText(String(error)), true)
+    state.updateCheckError = backendText(String(error))
+    if (manual) showCheckResult(state.updateCheckError, true)
   } finally {
     state.updateChecking = false
     drawUpdateUi()
+    views.updateChrome()
   }
 }
 

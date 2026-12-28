@@ -58,8 +58,6 @@ jobs:
     needs: [policy, native-launcher, linux-portable]
     runs-on: windows-2025
     timeout-minutes: 180
-    env:
-      EXJIN_UPDATE_REPOSITORY: ${{ github.repository }}
     outputs:
       version: ${{ steps.identity.outputs.version }}
     defaults:
@@ -376,7 +374,7 @@ jobs:
         run: cargo test --locked
 
   draft-release:
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.draft_release || inputs.publish_latest) }}
+    if: ${{ github.repository == 'Jin990/EXJIN' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.draft_release || inputs.publish_latest) }}
     needs: [windows-exjin, linux-portable, native-launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 10

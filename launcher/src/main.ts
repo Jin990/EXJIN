@@ -136,7 +136,7 @@ function wireEvents(): void {
       }
       if (!button && !target.closest('label, input, select, .picker')) row.querySelector<HTMLButtonElement>('.sub-link')?.click()
     }
-    if (!button || (state.updateInstalling && !button.closest('.win-controls'))) return
+    if (!button || ((state.updateInstalling || state.presetQueue) && !button.closest('.win-controls'))) return
 
     try {
       if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
@@ -202,12 +202,12 @@ function wireEvents(): void {
         if (kind === 'setting') {
           if (state.tab === 'Play' && key === 'frame_generation') {
             if (state.hardwarePending || state.config.linux?.pins.frame_generation) return
-            applyPreset(smartFrameGeneration(val === '2x'), t('Frame generation'))
+            await applyPreset(smartFrameGeneration(val === '2x'), t('Frame generation'))
           } else saveSegmentedSetting(key, val)
           refreshSettingsViewPreservingFocus()
         } else if (key === 'console') {
           clearTrimUndo()
-          applyConsoleProfile(val)
+          await applyConsoleProfile(val)
         } else {
           setLaunchOptionValue(key as keyof LaunchOptions, val)
         }
@@ -221,7 +221,7 @@ function wireEvents(): void {
           resetRemapAction(key)
         } else if (key === 'console') {
           clearTrimUndo()
-          applyConsoleProfile(state.boot.defaultLaunch.console)
+          await applyConsoleProfile(state.boot.defaultLaunch.console)
         } else if (key === 'mfgUnlocker') {
           await changePath('mfgUnlocker', '')
         } else {
@@ -242,6 +242,7 @@ function wireEvents(): void {
         applyThemeToDocument(state.config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
+        updateChrome()
         if (state.changedOnly) drawSettingsTabContent()
         await saveConfig(t('Color Theme'))
       }

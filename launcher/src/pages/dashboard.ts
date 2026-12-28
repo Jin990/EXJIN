@@ -9,7 +9,8 @@ import {
   formatBytes,
   formatChoiceLabel,
   formatSliderReadout,
-  isBusyProcess,
+  el,
+  replaceContent,
   isNvidiaGpu,
   selectedRuntimes,
   settingValue,
@@ -41,9 +42,15 @@ function ramSummary(): string {
 }
 
 function updateStatusCopy(): { label: string; detail: string; tone: 'ok' | 'warn' | 'idle'; actionLabel: string } {
-  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.7'
+  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
   if (state.updateChecking) {
     return { label: t('Checking…'), detail: `EXJIN ${version}`, tone: 'idle', actionLabel: t('Checking…') }
+  }
+  if (state.boot?.platform?.updateMode === 'manual') {
+    return { label: t('Updates'), detail: `EXJIN ${version}`, tone: 'idle', actionLabel: t('Open releases') }
+  }
+  if (state.updateCheckError) {
+    return { label: t('Not checked'), detail: state.updateCheckError, tone: 'warn', actionLabel: t('Check again') }
   }
   const info = state.updateInfo
   if (info?.updateAvailable) {
@@ -93,9 +100,18 @@ function renderDashboard(): string {
   const presets = graphicsPresets()
   const currentPreset = presets.find(matchesPreset)
   const activePresetLabel = currentPreset ? t(currentPreset.label) : t('Custom')
-  const drawScale = formatSliderReadout('draw_scale', settingValue('draw_scale')).text
-  const crowdDensity = formatSliderReadout('crowd_density', settingValue('crowd_density')).text
-  const trafficDensity = formatSliderReadout('traffic_density', settingValue('traffic_density')).text
+  const percentReadout = (key: string) => {
+    if (!state.settingsLoaded) return '—'
+    const value = settingValue(key)
+    const label = formatSliderReadout(key, value).text
+    // Legacy or environment-derived fractional values (e.g. 0.6) are ratios.
+    const ratio = value === 'default' ? label : value
+    if (/^\d+(?:\.\d+)?$/.test(ratio) && Number(ratio) <= 1.5) return `${Math.round(Number(ratio) * 100)}%`
+    return label
+  }
+  const drawScale = percentReadout('draw_scale')
+  const crowdDensity = percentReadout('crowd_density')
+  const trafficDensity = percentReadout('traffic_density')
 
   const fit = currentFit()
   const [fitLabel, fitTone] = vramStatusLabel(fit.budget_gb ? fit.verdict : undefined)
@@ -115,7 +131,6 @@ function renderDashboard(): string {
   const runtimesChecked = state.runtimesChecked && runtimes.recommended.length > 0
   const gameProblem = state.setupChecks.some(check => check.id === 'gamefiles' && check.status === 'bad')
   const setupReady = firstRunReady()
-  const busy = isBusyProcess()
 
   const heroTone = playing ? 'active' : preparing ? 'busy' : gameProblem ? 'warn' : setupReady ? 'ok' : 'idle'
   const heroStatus = playing
@@ -143,12 +158,12 @@ function renderDashboard(): string {
 
   const presetPills = presets.map(item => `
     <button type="button" class="dash-preset-pill${item === currentPreset ? ' is-active' : ''}"
-      data-action="graphics-preset" data-profile="${esc(item.id)}" aria-pressed="${item === currentPreset}"
-      title="${tx(item.hint)}"${state.hardwarePending || !state.settingsLoaded ? ' disabled' : ''}>
+      id="dash-preset-${esc(item.id)}" data-action="graphics-preset" data-profile="${esc(item.id)}" aria-pressed="${item === currentPreset}"
+      title="${tx(item.hint)}"${state.hardwarePending || !state.settingsLoaded || state.editingProfile ? ' disabled' : ''}>
       ${tx(item.label)}
     </button>`).join('') + `
     <button type="button" class="dash-preset-pill${!currentPreset && !state.hardwarePending ? ' is-active' : ''}"
-      data-jump-settings="graphics" aria-pressed="${!currentPreset && !state.hardwarePending}">
+      id="dash-preset-custom" data-jump-settings="graphics" aria-pressed="${!currentPreset && !state.hardwarePending}">
       ${tx('Custom')}
     </button>`
 
@@ -165,7 +180,7 @@ function renderDashboard(): string {
           <div class="dash-hero-copy">
             <div class="dash-hero-kicker">
               <span class="dash-status-pill ${heroTone}"><span class="dot" aria-hidden="true"></span>${esc(heroStatus)}</span>
-              <span class="dash-version-pill">v${esc(state.boot?.appVersion ?? '0.1.7')}</span>
+              <span class="dash-version-pill">v${esc(state.boot?.appVersion ?? '0.1.8')}</span>
             </div>
             <h1>${renderBrandWordmark()} <span class="dash-title-sub">${tx('Control Center')}</span></h1>
             <p class="dash-hero-meta">
@@ -176,16 +191,6 @@ function renderDashboard(): string {
               <span>${esc(upscalerSummary)}</span>
             </p>
           </div>
-        </div>
-        <div class="dash-hero-actions">
-          <button type="button" class="btn primary dash-play-cta" data-action="topbar-launch"${!setupReady && !busy ? ' disabled' : ''}>
-            ${playing ? icons.stop : icons.play}
-            <span>${playing ? tx('Stop game') : preparing ? tx('Cancel') : tx('Play')}</span>
-          </button>
-          <button type="button" class="btn dash-secondary-cta" data-process="shaders"${busy ? ' disabled' : ''}>
-            ${icons.shaders}
-            <span>${ready ? tx('Verify shaders') : tx('Prepare shaders')}</span>
-          </button>
         </div>
       </div>
 
@@ -198,7 +203,7 @@ function renderDashboard(): string {
         <div class="dash-hw-chip">
           <span class="dash-hw-label">${tx('System RAM')}</span>
           <strong><bdi>${esc(ram)}</bdi></strong>
-          <small>${esc(cores)} · ${esc(hw?.os || 'Windows')}</small>
+          <small>${esc(cores)} · ${esc(hw?.os || t('Not reported'))}</small>
         </div>
         <div class="dash-hw-chip">
           <span class="dash-hw-label">${tx('Console profile')}</span>
@@ -275,7 +280,7 @@ function renderDashboard(): string {
           <div><span>${tx('Cached')}</span><strong>${esc(cachedText)}</strong></div>
           <div><span>${tx('Pipelines')}</span><strong>${esc(pipeText)}</strong></div>
         </div>
-        <button type="button" class="btn sm ghost dash-card-btn" ${preparing || ready ? 'data-tab="Logs"' : 'data-process="shaders"'}>
+        <button type="button" id="dash-shader-action" class="btn sm ghost dash-card-btn" ${preparing || ready ? 'data-tab="Logs"' : 'data-process="shaders"'}>
           ${preparing || ready ? tx('Open logs') : tx('Prepare shaders')}
         </button>
       </article>
@@ -293,7 +298,7 @@ function renderDashboard(): string {
             ? tx('{0} of {1} recommended runtimes verified.', runtimes.verified, runtimes.recommended.length)
             : tx('Check D3D12, DLSS, FSR, Streamline and SDL3 components.')}
         </p>
-        <button type="button" class="btn sm ghost dash-card-btn" data-tab="Runtimes">
+        <button type="button" id="dash-runtime-action" class="btn sm ghost dash-card-btn" data-tab="Runtimes">
           ${tx('Manage runtimes')}
         </button>
       </article>
@@ -308,7 +313,7 @@ function renderDashboard(): string {
           <bdi>${esc(update.detail)}</bdi><br>
           <span class="dash-subtle">${tx('Official source: Jin990/EXJIN')}</span>
         </p>
-        <button type="button" class="btn sm ghost dash-card-btn" data-action="${state.updateInfo?.updateAvailable ? 'review-update' : 'check-update'}"${state.updateChecking ? ' disabled' : ''}>
+        <button type="button" id="dash-update-action" class="btn sm ghost dash-card-btn" ${state.boot?.platform?.updateMode === 'manual' ? 'data-action="open-link" data-link="releases"' : `data-action="${state.updateInfo?.updateAvailable && !state.updateCheckError ? 'review-update' : 'check-update'}"`}${state.updateChecking || state.updateInstalling ? ' disabled' : ''}>
           ${esc(update.actionLabel)}
         </button>
       </article>
@@ -324,7 +329,7 @@ function renderDashboard(): string {
         <button type="button" class="dash-chip-link" data-tab="Saves">${icons.folder}<span>${tx('Saves')}</span></button>
         <button type="button" class="dash-chip-link" data-tab="Logs">${icons.console}<span>${tx('Logs')}</span></button>
       </div>
-      <button type="button" class="dash-theme-card glass-surface" data-action="open-palette">
+      <button type="button" id="dash-theme-action" class="dash-theme-card glass-surface" data-action="open-palette">
         <div class="dash-swatch-row" aria-hidden="true">${themeSwatches}</div>
         <div class="dash-theme-meta">
           <strong>${themeCustom ? tx('{0} (Custom)', t(activeTheme.name)) : tx(activeTheme.name)}</strong>
@@ -336,4 +341,17 @@ function renderDashboard(): string {
   </section>`
 }
 
-export { renderBrandWordmark, renderDashboard }
+// Re-render only when a live value actually changes, retaining stable button focus
+// via the same focus-preserving helper used by the settings pages.
+const dashboardMarkup = new WeakMap<HTMLElement, string>()
+function updateDashboard(): void {
+  const pane = el('pane')
+  if (!pane?.querySelector('.exjin-dashboard')) return
+  const html = renderDashboard()
+  if (dashboardMarkup.get(pane) !== html) {
+    replaceContent(pane, html)
+    dashboardMarkup.set(pane, html)
+  }
+}
+
+export { renderBrandWordmark, renderDashboard, updateDashboard }
