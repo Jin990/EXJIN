@@ -18,26 +18,34 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// EXJIN's original stacked EXJIN wordmark, matching the launcher artwork.
+/// EXJIN's original stacked EXJIN wordmark, matching the launcher artwork
+/// (silver-white E/J/I/N and metallic grey X with subtle white highlight).
 pub fn logo(canvas: &mut Canvas, _theme: &Theme, at: Point, size: f32) {
     if !size.is_finite() || size <= 0.0 {
         return;
     }
     let scale = size / 256.0;
-    canvas.rounded(
-        Rect::new(at.x + 8.0 * scale, at.y + 8.0 * scale, 240.0 * scale, 240.0 * scale),
-        48.0 * scale,
-        Rgb::hex(0x101014),
+    let tile = Rect::new(at.x + 8.0 * scale, at.y + 8.0 * scale, 240.0 * scale, 240.0 * scale);
+    canvas.rounded(tile, 52.0 * scale, Rgb::hex(0x111318));
+    canvas.outline(tile, 52.0 * scale, (2.2 * scale).max(0.75), Rgb::hex(0x7c8492));
+    // Subtle horizon divider matching the desktop icon.
+    canvas.fill(
+        Rect::new(at.x + 34.0 * scale, at.y + 130.0 * scale, 188.0 * scale, (2.0 * scale).max(0.5)),
+        Rgb::hex(0x3a3f4a),
     );
-    // Closed E, X, J, I and N polygons exactly matching the launcher wordmark.
-    let e = [(45,37),(115,37),(115,54),(64,54),(64,71),(109,71),(109,88),(64,88),(64,105),(115,105),(115,122),(45,122)];
-    let x = [(128,37),(152,37),(171,63),(190,37),(214,37),(184,79),(214,122),(190,122),(171,95),(152,122),(128,122),(158,79)];
-    let j = [(34,145),(88,145),(88,198),(75,215),(38,215),(24,201),(24,184),(42,184),(42,193),(48,198),(65,198),(70,192),(70,162),(34,162)];
-    let i = [(100,145),(144,145),(144,162),(131,162),(131,198),(144,198),(144,215),(100,215),(100,198),(113,198),(113,162),(100,162)];
-    let n = [(158,145),(177,145),(213,185),(213,145),(232,145),(232,215),(213,215),(177,175),(177,215),(158,215)];
-    for (glyph, colour) in [(&e[..], Rgb::hex(0xf7f7f9)), (&x[..], Rgb::hex(0xff6575)), (&j[..], Rgb::hex(0xf7f7f9)), (&i[..], Rgb::hex(0xf7f7f9)), (&n[..], Rgb::hex(0xf7f7f9))] {
-        let points: Vec<Point> = glyph.iter().map(|&(x, y)|
-            Point::new(at.x + x as f32 * scale, at.y + y as f32 * scale)).collect();
+    // Closed E, X, J, I and N polygons matching the launcher wordmark.
+    let e = [(40,42),(112,42),(112,59),(61,59),(61,74),(105,74),(105,90),(61,90),(61,105),(112,105),(112,122),(40,122)];
+    let x = [(124,42),(150,42),(170,70),(190,42),(216,42),(184,82),(217,122),(190,122),(170,93),(150,122),(123,122),(156,82)];
+    let x_hi = [(124,42),(150,42),(170,70),(156,82)];
+    let j = [(42,142),(94,142),(94,198),(78,216),(46,216),(36,202),(36,184),(55,184),(55,193),(60,199),(70,199),(75,193),(75,159),(42,159)];
+    let i = [(108,142),(147,142),(147,159),(137,159),(137,199),(147,199),(147,216),(108,216),(108,199),(118,199),(118,159),(108,159)];
+    let n = [(161,142),(180,142),(205,184),(205,142),(224,142),(224,216),(205,216),(180,174),(180,216),(161,216)];
+    let silver = Rgb::hex(0xf2f5f9);
+    let metal_x = Rgb::hex(0x9ca5b3);
+    let metal_hi = Rgb::hex(0xdce2ea);
+    for (glyph, colour) in [(&e[..], silver), (&x[..], metal_x), (&x_hi[..], metal_hi), (&j[..], silver), (&i[..], silver), (&n[..], silver)] {
+        let points: Vec<Point> = glyph.iter().map(|&(px, py)|
+            Point::new(at.x + px as f32 * scale, at.y + py as f32 * scale)).collect();
         canvas.polygon(&points, colour);
     }
 }

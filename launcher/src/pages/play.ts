@@ -23,6 +23,7 @@ import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { consoleField } from './settings/presets'
+import { renderDashboard } from './dashboard'
 import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
 
 function resetLiveMetrics(kind: ProcessKind): void {
@@ -200,7 +201,8 @@ export function graphicsSummary(): string {
 }
 
 function updateQuickGraphics(): void {
-  if (state.tab === 'Settings') views.drawSettingsTabContent()
+  if (state.tab === 'Play') views.renderPane()
+  else if (state.tab === 'Settings') views.drawSettingsTabContent()
   views.updateChrome()
 }
 
@@ -231,7 +233,9 @@ export function launchNotices(): string {
 }
 
 const playPage: Page = {
-  render: renderFirstRunSetup, restoreFocus: true, update: updateFirstRunActions,
+  render: () => state.firstRunPending ? renderFirstRunSetup() : renderDashboard(),
+  restoreFocus: true,
+  update: () => { if (state.firstRunPending) updateFirstRunActions() },
 }
 
 export {

@@ -6,8 +6,11 @@ use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, widgets};
 impl Layout<'_> {
     pub fn draw(self, t: &Theme, scale: f32, opacity: u32) -> Picture {
         let mut canvas = Canvas::panel(self.size, scale, t.bg, opacity);
-        canvas.glass_surface(Rect::new(0.0, 0.0, self.size.width, (ROW + PAD * 2.0).min(self.size.height)),
-            0.0, t.bg.mix(t.fg, 0.04), t.bg);
+        let head_h = (12.0 + ROW + 6.0).min(self.size.height);
+        canvas.glass_surface(Rect::new(0.0, 0.0, self.size.width, head_h),
+            0.0, t.bg.mix(t.fg, 0.06), t.bg);
+        // Subtle theme-tinted accent divider separates the EXJIN header from metrics.
+        canvas.fill(Rect::new(PAD, head_h - 1.0, (self.size.width - PAD * 2.0).max(0.0), 1.0), t.line.mix(t.accent, 0.36));
         for (r, block) in self.blocks {
             let y = r.center().y;
             match block {
@@ -53,7 +56,7 @@ impl Layout<'_> {
                 Block::Divider => canvas.fill(r, t.line),
             }
         }
-        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line.mix(t.fg, 0.13));
+        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line.mix(t.fg, 0.22));
         canvas.finish(10.0)
     }
 }

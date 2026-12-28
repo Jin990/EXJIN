@@ -7,7 +7,8 @@ use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, Vram};
 pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32) -> Picture {
     let mut canvas = Canvas::panel(SIZE, scale, theme.bg, opacity);
     canvas.glass_surface(Rect::new(0.0, 0.0, SIZE.width, LEAD.y), 0.0,
-        theme.bg.mix(theme.fg, 0.04), theme.bg);
+        theme.bg.mix(theme.fg, 0.06), theme.bg);
+    canvas.fill(Rect::new(EDGE, LEAD.y - 1.0, LEAD.width, 1.0), theme.line.mix(theme.accent, 0.34));
     header(&mut canvas, theme, view);
     lead(&mut canvas, theme, view);
     list(&mut canvas, theme, view);
@@ -18,8 +19,8 @@ pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32
         info(&mut canvas, theme, view);
     }
     footer(&mut canvas, theme, view);
-    // A restrained edge highlight mirrors the launcher without changing opacity or hit targets.
-    canvas.outline(PANEL, 10.0, 1.0, theme.line.mix(theme.fg, 0.13));
+    // Crisp specular edge highlight mirrors the launcher glass panels.
+    canvas.outline(PANEL, 10.0, 1.0, theme.line.mix(theme.fg, 0.22));
     canvas.finish(10.0)
 }
 
@@ -128,6 +129,7 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
     let selected = view.selected == i;
     if selected {
         c.surface(rect, 8.0, t.surface);
+        c.rounded(Rect::new(rect.x + 2.0, rect.y + 8.0, 3.0, (rect.height - 16.0).max(0.0)), 1.5, t.accent);
     }
     let y = rect.center().y;
     let control = control_rect(&setting.control, y);
