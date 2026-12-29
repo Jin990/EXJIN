@@ -29,7 +29,7 @@ EXJIN now focuses on stable visual quality, efficient memory use, and responsive
 | CPU / RAM | Intel Core i5-13420H, 16 GB DDR5-4800, 12 logical processors |
 | OS / output | Windows 11, 1680 × 1050 |
 | Recommended tested starting point | Series S, DLSS Performance, XeSS 2×, Reflex On + Boost |
-| Visual settings | Half texture detail, draw 70%, pedestrians 10%, traffic 10%, advanced settings at Console/default |
+| Visual settings | Half texture detail, draw 70%, pedestrians 40%, traffic 40%, advanced settings at Console/default |
 
 The owner reported no major gameplay issue in the initial runs. The heavier manually customized quality profile was noticeably worse indoors: **approximately 11–13 real FPS and 5.8–6.2 GB observed VRAM**, with perceived input delay. It used full texture detail, 100% draw distance, 40% pedestrian and traffic densities, multiple non-default medium/high engine overrides, manual mip bias −1, and DLSS 2× FG in the final exported configuration. This is not evidence that the unmodified Quality preset alone causes the slowdown.
 
