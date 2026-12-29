@@ -3,6 +3,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
+import { controlCenterMarkup, wireControlCenterShell } from './control-center'
 import { applyGraphicsPreset, resetExperimental, resetLegacyPresetOverrides, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
@@ -1160,6 +1161,9 @@ function mountShell(): void {
             <span class="exjin-titlebar-title" id="topbar-title" data-tauri-drag-region></span>
           </div>
           <div class="exjin-titlebar-actions">
+            <button type="button" class="cc-trigger-btn" id="control-center-trigger" aria-expanded="false" aria-controls="control-center-drawer" title="${tx('EXJIN Control Center')}">
+              ${icons.spark}<span>${tx('EXJIN Control Center')}</span>
+            </button>
             <button type="button" class="top-theme-pill" id="palette-trigger" data-action="open-palette" aria-expanded="false" aria-controls="palette-drawer" title="${tx('Palette Studio')}">
               <span id="palette-trigger-swatches" class="trigger-swatches" aria-hidden="true"></span>
               <span id="palette-trigger-name"></span>
@@ -1210,8 +1214,10 @@ function mountShell(): void {
         <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">${tx('Reset')}</button>
         <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>${tx('Copy CSS Tokens')}</span></button>
       </div>
-    </aside>`
+    </aside>
+    ${controlCenterMarkup(icons.close, icons.spark)}`
 
+  wireControlCenterShell()
   if (state.coreMismatch) drawCoreMismatch()
   el<HTMLInputElement>('play-after')!.onchange = event => {
     setPlayWhenDone((event.target as HTMLInputElement).checked)

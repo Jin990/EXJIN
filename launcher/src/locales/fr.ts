@@ -2573,4 +2573,5 @@ export default {
   "Saved config. Console changes apply on next launch.": "Configuration enregistrée. Les changements de console s'appliquent au prochain lancement.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "Estimation uniquement ({0} Go dédiés). Ce n'est pas une limite garantie.",
   "Support EXJIN": "Soutenir EXJIN",
+  "EXJIN Control Center": "Centre de contrôle EXJIN",
 } satisfies Record<string, string>

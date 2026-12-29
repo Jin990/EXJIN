@@ -313,3 +313,62 @@ test('update modal sits outside .exjin-workspace and Support EXJIN uses allowlis
   const mainRs = read('../src-tauri/src/main.rs')
   assert.match(mainRs, /\("support",\s*"https:\/\/buymeacoffee\.com\/jin990"\)/)
 })
+
+test('Control Center drawer and all 7 native Rust EXJIN IPC commands are wired end-to-end', () => {
+  const shell = read('../src/shell.ts')
+  assert.match(shell, /id="control-center-trigger"/)
+  assert.match(shell, /controlCenterMarkup\(icons\.close, icons\.spark\)/)
+  assert.match(shell, /wireControlCenterShell\(\)/)
+
+  const cc = read('../src/control-center.ts')
+  for (const cmd of [
+    'exjin_system_snapshot',
+    'exjin_scan_caches',
+    'exjin_clean_caches',
+    'exjin_import_local_mod',
+    'exjin_read_session_telemetry',
+    'exjin_export_diagnostics_bundle',
+    'exjin_update_policy',
+  ]) {
+    assert.match(cc, new RegExp(cmd), `control-center.ts missing ${cmd}`)
+  }
+
+  const mainRs = read('../src-tauri/src/main.rs')
+  assert.match(mainRs, /^mod exjin;/m)
+  for (const cmd of [
+    'exjin::exjin_system_snapshot',
+    'exjin::exjin_scan_caches',
+    'exjin::exjin_clean_caches',
+    'exjin::exjin_import_local_mod',
+    'exjin::exjin_read_session_telemetry',
+    'exjin::exjin_export_diagnostics_bundle',
+    'exjin::exjin_update_policy',
+  ]) {
+    assert.match(mainRs, new RegExp(cmd), `main.rs missing ${cmd}`)
+  }
+
+  const githubRs = read('../src-tauri/src/updater/github.rs')
+  assert.match(githubRs, /const OFFICIAL_REPO: &str = "repos\/Jin990\/EXJIN";/)
+  assert.match(githubRs, /crate::exjin::update_policy::MAX_REDIRECT_HOPS/)
+  assert.match(githubRs, /crate::exjin::update_policy::ALLOWED_CDN_HOSTS/)
+  assert.match(githubRs, /crate::exjin::update_policy::is_channel_allowed/)
+  assert.match(githubRs, /crate::exjin::update_policy::parse_strict_sha256/)
+
+  const telRs = read('../src-tauri/src/exjin/telemetry.rs')
+  for (const field of [
+    'real_fps=',
+    'p50_ms',
+    'p95_ms',
+    'p99_ms',
+    'stalls_50',
+    'stalls_100',
+    'stalls_250',
+    'vram_peak_mb',
+    'vram_budget_min_mb',
+    'ram_free_min_mb',
+    'pressure_max',
+  ]) {
+    assert.match(telRs, new RegExp(field), `telemetry.rs missing MK field ${field}`)
+  }
+})
+

@@ -34,8 +34,15 @@ fn known_version(tag: &str) -> Option<SemVer> {
 
 fn info(release: Release) -> Result<UpdateInfo> {
     let tag = &release.tag_name;
-    ensure!(!release.prerelease && !release.draft && known_version(tag).is_some(),
-        "Not a versioned EXJIN release");
+    ensure!(
+        crate::exjin::update_policy::is_channel_allowed(
+            release.prerelease,
+            release.draft,
+            crate::exjin::update_policy::UpdateChannel::Stable,
+            false,
+        ) && known_version(tag).is_some(),
+        "Not a versioned EXJIN release"
+    );
     let asset = |name: &str, max: u64| -> Result<&Asset> {
         let mut matches = release.assets.iter().filter(|asset| asset.name.eq_ignore_ascii_case(name));
         let file = matches.next().with_context(|| format!("Missing {name}"))?;
@@ -68,10 +75,13 @@ fn info(release: Release) -> Result<UpdateInfo> {
 // Only asset responses may redirect, and only to GitHub's release CDNs.
 fn allowed_asset_redirect(url: &Url, previous: usize) -> bool {
     previous <= 3
+        && previous <= crate::exjin::update_policy::MAX_REDIRECT_HOPS
         && url.scheme() == "https"
         && url.username().is_empty() && url.password().is_none()
         && url.port().is_none()
-        && matches!(url.host_str(), Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
+        && url
+            .host_str()
+            .is_some_and(|h| crate::exjin::update_policy::ALLOWED_CDN_HOSTS.contains(&h))
 }
 
 fn public_client(allow_asset_redirects: bool) -> Result<Client> {
@@ -169,6 +179,12 @@ pub(super) fn download(app: &AppHandle, info: &UpdateInfo, dir: &Path) -> Result
     let sums = download_asset(sums_url, &info.latest_version, CHECKSUMS_NAME, dir, 64 * 1024)?;
     let expected = parse_checksum(&fs::read_to_string(sums.path())?, ASSET_NAME)
         .context("Release does not contain a valid archive checksum")?;
+    let strict = crate::exjin::update_policy::parse_strict_sha256(
+        &fs::read_to_string(sums.path())?,
+        ASSET_NAME,
+    )
+    .context("Release checksum manifest contains duplicate or invalid entries")?;
+    ensure!(expected == strict, "Checksum manifest validation mismatch");
     emit_progress(app, "downloading", "Downloading EXJIN update…", 0, info.asset_size);
     let mut zip = download_asset(zip_url, &info.latest_version, ASSET_NAME, dir, MAX_RELEASE_ZIP)?;
     let size = zip.as_file().metadata()?.len();

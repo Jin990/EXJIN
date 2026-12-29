@@ -7,6 +7,7 @@ mod config;
 mod cpu;
 mod diagnostics;
 mod displays;
+mod exjin;
 mod first_run;
 mod hardware;
 mod instance;
@@ -1144,6 +1145,13 @@ fn main() {
             save_import::commands::check_save_folder,
             save_import::commands::import_save_slots,
             save_import::commands::open_saves_folder,
+            exjin::exjin_system_snapshot,
+            exjin::exjin_scan_caches,
+            exjin::exjin_clean_caches,
+            exjin::exjin_import_local_mod,
+            exjin::exjin_read_session_telemetry,
+            exjin::exjin_export_diagnostics_bundle,
+            exjin::exjin_update_policy,
         ])
         .run(tauri::generate_context!())
         .expect("VODKA Launcher failed to start");

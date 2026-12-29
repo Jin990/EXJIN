@@ -2344,4 +2344,5 @@ export default {
   "Saved config. Console changes apply on next launch.": "تكوين محفوظ. تُطبَّق تغييرات وحدة التحكم عند التشغيل التالي.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "تقدير فقط ({0} جيجابايت مخصصة). ليس حدًا مضمونًا.",
   "Support EXJIN": "ادعم EXJIN",
+  "EXJIN Control Center": "مركز تحكم EXJIN",
 } satisfies Record<string, string>
