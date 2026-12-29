@@ -161,7 +161,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
             settings_write(&state.settings_io)?
         }
     };
-    let config_path = state.base.join("exvodka-config.json");
+    let config_path = state.base.join("exjin-config.json");
     let first_run = first_run::no_config(&config_path);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
@@ -183,8 +183,12 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 }
 
 #[tauri::command]
-async fn hardware_info() -> Reply<hardware::Hardware> {
-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+async fn hardware_info(state: State<'_, Launcher>) -> Reply<hardware::Hardware> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        let runner = Config::read_saved(&base).ok().flatten().map(|config| config.paths.larp_exe);
+        hardware::detect_for_runner(runner.as_deref())
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -279,7 +283,7 @@ fn updater_webview_reload_can_bootstrap_after_a_failed_install() {
     });
     assert_eq!(failure.unwrap_err().to_string(), "failed to restart");
     let boot = reloaded.unwrap().join().unwrap().unwrap();
-    assert_eq!(boot.config_path, state.base.join("exvodka-config.json"));
+    assert_eq!(boot.config_path, state.base.join("exjin-config.json"));
 }
 
 #[test]
@@ -317,7 +321,7 @@ fn updater_drains_saves_rejects_late_writes_and_reopens_only_on_failure() {
 fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let path = state.base.join("exvodka-config.json");
+    let path = state.base.join("exjin-config.json");
     let original = br#"{"language":"obsolete"}"#;
     fs::write(&path, original).unwrap();
 
@@ -330,7 +334,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
     let change = change_mod(&state, || -> Result<()> { panic!("changed mods") });
     assert_eq!(change.unwrap_err(), frozen);
     assert_eq!(guarded_pc_checks(&state, || ()).unwrap_err(), frozen);
-    let install = runtime_operation(&state, &state.base.join("exvodka.exe"), false, |_| panic!("installed"));
+    let install = runtime_operation(&state, &state.base.join("exjin.exe"), false, |_| panic!("installed"));
     assert_eq!(install.err().unwrap().to_string(), frozen);
     assert!(*state.settings_io.try_lock().unwrap());
     assert!(state.operations.try_lock().is_ok());
@@ -340,7 +344,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
 fn automatic_runtime_install_only_reserves_the_installation() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("exvodka.exe");
+    let exe = state.base.join("exjin.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, true, |root| {
         assert!(begin_operation(&state, "busy").is_ok());
@@ -355,7 +359,7 @@ fn automatic_runtime_install_only_reserves_the_installation() {
 fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("exvodka.exe");
+    let exe = state.base.join("exjin.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, false, |_| {
         assert!(!*state.settings_io.try_lock().unwrap());
@@ -746,12 +750,15 @@ async fn install_update(
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
     version: Option<String>,
+    expected_version: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         reply(freeze_for_update(&state, || {
-            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
+            updater::install_and_restart(
+                &app, &state.base, &larp_exe, version.as_deref(), expected_version.as_deref(),
+            )
         }))
     })
     .await
@@ -761,9 +768,9 @@ async fn install_update(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://github.com/Jin990/ExVodka/releases"),
+    ("releases", "https://github.com/Jin990/EXJIN/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
-    ("website", "https://github.com/Jin990/ExVodka"),
+    ("website", "https://github.com/Jin990/EXJIN"),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
@@ -771,8 +778,8 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("virage", "https://github.com/VIrage-bench/VIrage"),
 ];
 
-/// The folder `exvodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when exvodka.exe is not chosen yet.
+/// The folder `exjin.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when exjin.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
 }
@@ -1145,7 +1152,7 @@ fn main() {
 // on a new player's PC just because a folder happens to exist there.
 #[cfg(test)]
 fn use_legacy_directory(dir: &Path, debug: bool) -> bool {
-    dir.join("exvodka-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
+    dir.join("exjin-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
 }
 
 #[test]
@@ -1156,12 +1163,12 @@ fn release_only_reuses_an_existing_legacy_configuration() {
     assert!(!use_legacy_directory(&old, false));
     fs::create_dir(&old).unwrap();
     assert!(!use_legacy_directory(&old, false));
-    fs::write(old.join("exvodka-config.json"), b"{}").unwrap();
+    fs::write(old.join("exjin-config.json"), b"{}").unwrap();
     assert!(use_legacy_directory(&old, false));
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("exvodka-config.json").is_file() || dir.join("exvodka-portable.txt").is_file()
+    dir.join("exjin-config.json").is_file() || dir.join("exjin-portable.txt").is_file()
 }
 
 #[test]
@@ -1169,14 +1176,14 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("exvodka-portable.txt");
+    let marker = dir.join("exjin-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
-    assert!(!dir.join("exvodka-config.json").exists());
+    assert!(!dir.join("exjin-config.json").exists());
     fs::remove_file(&marker).unwrap();
     fs::create_dir(&marker).unwrap();
     assert!(!portable_directory(dir));
-    fs::write(dir.join("exvodka-config.json"), b"{}").unwrap();
+    fs::write(dir.join("exjin-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
 }
 

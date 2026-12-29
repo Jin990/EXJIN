@@ -19,6 +19,11 @@ pub(super) fn refresh(s: &mut State, now: Instant, mut dirty: bool) {
         let frame_gen = larp_gpu::dlssfg::live();
         dirty |= frame_gen != s.menu.frame_gen;
         s.menu.frame_gen = frame_gen;
+        // A queued write may have been consumed without changing sampled FPS or VRAM.
+        dirty |= s.menu.shown.as_ref().is_some_and(|view| view.rows.iter().any(|row| {
+            matches!(row, Row::Setting(setting) if setting.tag.as_ref().is_some_and(|tag|
+                tag.text == "Pending reset" || tag.text == "Pending apply"))
+        }));
         s.menu.sampled = Some(now);
     }
     if !dirty && generation == s.menu.limiter_seen {
@@ -123,7 +128,7 @@ fn value(opt: &Opt, number: Option<f64>) -> String {
     if opt.def.target == OptionTarget::ColorFilter {
         return format!("{v:.0}%");
     }
-    if opt.def.target == OptionTarget::PanelScale {
+    if matches!(opt.def.target, OptionTarget::PanelScale | OptionTarget::DrawScale | OptionTarget::CrowdDensity | OptionTarget::TrafficDensity) {
         return format!("{:.0}%", v * 100.0);
     }
     opt.number(v).replace('x', "×")
@@ -175,8 +180,14 @@ fn setting(s: &State, item: Item) -> Setting {
                 Some("Environment".into())
             } else if opt.held().is_some() {
                 Some("Raw reflections".into())
+            } else if s.manager.is_none() && def.target.in_block() && !def.at_launch() {
+                Some(Tag { text: "Unsupported".into(), warn: true })
             } else if waits_for_start(s, opt, saved) {
                 Some("Next start".into())
+            } else if opt.queued.is_some() {
+                // This is an actual queued runtime write, not an inferred success.
+                let text = if opt.when(s.live) == When::Reset { "Pending reset" } else { "Pending apply" };
+                Some(Tag { text: text.into(), warn: true })
             } else if follows(s, opt) {
                 // Its slider has only room for a number.
                 Some(FOLLOWS.into())
@@ -314,6 +325,14 @@ pub(super) fn status(s: &State, item: Item) -> Option<Status> {
                     problem: true,
                 });
             }
+            if opt.queued.is_some() {
+                let text = if opt.when(s.live) == When::Reset {
+                    "Pending graphics reset"
+                } else {
+                    "Pending runtime apply"
+                };
+                return Some(Status { text: text.into(), problem: false });
+            }
             if framegen::report(s, key).blocked && s.menu.frame_gen.running.is_none() {
                 return Some(Status { text: "Frame generation is not running.".into(), problem: true });
             }
@@ -326,4 +345,18 @@ pub(super) fn status(s: &State, item: Item) -> Option<Status> {
         }
     };
     (!text.is_empty()).then_some(Status { text, problem: false })
+}
+
+#[cfg(test)]
+mod readout_tests {
+    use super::*;
+
+    #[test]
+    fn fractional_live_scale_is_shown_as_percent() {
+        for key in ["draw_scale", "crowd_density", "traffic_density"] {
+            let def = larp_game::settings::SETTINGS.iter().find(|def| def.key == key).unwrap();
+            let opt = Opt { def, wanted: None, running: None, queued: None, title: None, env: None };
+            assert_eq!(value(&opt, Some(0.63)), "63%");
+        }
+    }
 }

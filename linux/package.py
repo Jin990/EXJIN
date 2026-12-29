@@ -16,7 +16,7 @@ import tempfile
 # Keep this list in sync with scripts/build-release.ps1. Never archive an
 # entire installation, which can contain saves, prefixes and downloaded DLLs.
 REQUIRED = (
-    "exvodka.exe", "LICENSE", "README.md", "CHANGELOG.md",
+    "exjin.exe", "LICENSE", "README.md", "CHANGELOG.md",
     "licenses/Archivo-OFL.txt",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
     "licenses/NIS-LICENSE.txt", "licenses/VI-Ultrawide-CREDITS.txt",
@@ -25,7 +25,7 @@ REQUIRED = (
 )
 SHADER = re.compile(r"[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 SHADOW = "191ecaed66eea3b1.compute.dxil"
-LAUNCHER = "vodka-launcher"
+LAUNCHER = "exjin-launcher"
 
 
 def checked(path: Path, *, directory: bool = False) -> Path:
@@ -90,13 +90,13 @@ def payload(root: Path) -> dict[str, Path]:
 def write_archive(archive: tarfile.TarFile, files: dict[str, Path]) -> None:
     # TarInfo defaults to uid/gid and mtime zero. Synthesize modes even on
     # Windows, where extracting the portable ZIP loses Unix execute bits.
-    for folder in sorted({f"vodka/{name}".rsplit("/", 1)[0] for name in files}):
+    for folder in sorted({f"exjin/{name}".rsplit("/", 1)[0] for name in files}):
         item = tarfile.TarInfo(folder)
         item.type = tarfile.DIRTYPE
         item.mode = 0o755
         archive.addfile(item)
     for name, path in files.items():
-        item = tarfile.TarInfo(f"vodka/{name}")
+        item = tarfile.TarInfo(f"exjin/{name}")
         if name.endswith(".sh"):
             script = path.read_bytes().replace(b"\r\n", b"\n")
             item.size = len(script)
@@ -114,7 +114,7 @@ def package(root: Path, output: Path, native: Path, sha256: str,
             launcher_commit: str | None = None) -> None:
     native_digest(checked(native).read_bytes(), sha256, commit, version, build_id, launcher_commit)
     files = payload(root)
-    check_identity(files["exvodka.exe"].read_bytes(), build_id)
+    check_identity(files["exjin.exe"].read_bytes(), build_id)
     files[LAUNCHER] = native
     if native.resolve() == output.resolve():
         raise ValueError("Choose a separate output for the Linux archive")
@@ -132,8 +132,8 @@ def package(root: Path, output: Path, native: Path, sha256: str,
             write_archive(archive, files)
         # Verify the bytes that will ship, including a change during staging.
         with tarfile.open(temp, mode="r:gz") as archive:
-            for name in ("exvodka.exe", LAUNCHER):
-                item = archive.getmember(f"vodka/{name}")
+            for name in ("exjin.exe", LAUNCHER):
+                item = archive.getmember(f"exjin/{name}")
                 if not item.isfile() or item.mode != (0o755 if name == LAUNCHER else 0o644):
                     raise ValueError(f"Invalid archived mode for {name}")
                 blob = archive.extractfile(item).read()
@@ -148,7 +148,7 @@ def package(root: Path, output: Path, native: Path, sha256: str,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("portable", type=Path, help="extracted exvodka-win64.zip directory")
+    parser.add_argument("portable", type=Path, help="extracted exjin-win64.zip directory")
     parser.add_argument("output", type=Path, help="destination .tar.gz file")
     parser.add_argument("--native", type=Path, required=True, help="Tauri launcher from the matching Linux build")
     parser.add_argument("--sha256", required=True)

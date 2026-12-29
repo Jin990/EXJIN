@@ -44,15 +44,21 @@ export function showPreset(id?: string): void {
     ['texture_detail', formatChoiceLabel(textures === 'default' ? 'full' : textures)],
     ...['draw_scale', 'crowd_density', 'traffic_density'].map(key => [key, formatSliderReadout(key, value(key)).text] as [string, string]),
   ]
+  const extraRows = [
+    ['Texture quality', value('texture_quality')],
+    ['Object detail distance', value('lod_scale')],
+    ['Texture sharpness', value('texture_sharpness')],
+    ['16x anisotropic', value('anisotropic_filtering')],
+  ].filter(([, v]) => v && v !== 'default')
   document.querySelector('.setting-row.focused')?.classList.remove('focused')
   info.dataset.preset = preset?.id ?? 'custom'
   const hint = saved ? 'Restore custom settings' : preset?.hint ?? customHint
   info.innerHTML = `<h2>${tx(preset?.label ?? 'Custom')}</h2><p>${tx(hint)}</p>
-    <dl class="costs">${facts.map(([key, text]) => `<div><dt>${tx(settingCopy[key].label)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl>`
+    <dl class="costs">${facts.map(([key, text]) => `<div><dt>${tx(settingCopy[key].label)}</dt><dd>${esc(text)}</dd></div>`).join('')}${extraRows.map(([label, v]) => `<div><dt>${tx(label)}</dt><dd>${esc(formatChoiceLabel(v))}</dd></div>`).join('')}</dl>`
 }
 
 // The logo, coarser or finer like the picture each preset gives.
-const letter = 'M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z'
+const letter = 'M45 37L115 37L115 54L64 54L64 71L109 71L109 88L64 88L64 105L115 105L115 122L45 122ZM128 37L152 37L171 63L190 37L214 37L184 79L214 122L190 122L171 95L152 122L128 122L158 79ZM34 145L88 145L88 198L75 215L38 215L24 201L24 184L42 184L42 193L48 198L65 198L70 192L70 162L34 162ZM100 145L144 145L144 162L131 162L131 198L144 198L144 215L100 215L100 198L113 198L113 162L100 162ZM158 145L177 145L213 185L213 145L232 145L232 215L213 215L177 175L177 215L158 215Z'
 
 function drawArt(): void {
   const path = new Path2D(letter)
@@ -68,8 +74,7 @@ function drawArt(): void {
     const look = canvas.closest<HTMLElement>('.look')!
     const color = getComputedStyle(look).color
     const alpha = look.getAttribute('aria-checked') === 'true' ? 0.24 : 0.15
-    draw.scale(grid / 330, grid / 330)
-    draw.translate(-604, -575)
+    draw.scale(grid / 256, grid / 256)
     draw.fillStyle = draw.strokeStyle = color
     draw.fill(path)
     if (id === 'quality') {
@@ -79,8 +84,8 @@ function drawArt(): void {
       draw.lineWidth = 5
       draw.beginPath()
       for (let x = -40; x < 60; x++) {
-        draw.moveTo(560 + x * 15, 900)
-        draw.lineTo(640 + x * 15, 560)
+        draw.moveTo(x * 15, 256)
+        draw.lineTo(70 + x * 15, 0)
       }
       draw.stroke()
       draw.restore()

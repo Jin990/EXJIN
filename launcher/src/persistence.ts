@@ -34,7 +34,7 @@ function forkDefaultProfile(): void {
   views.refreshProfileControls()
 }
 
-function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Promise<void>): Promise<void> {
+function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Promise<void>, preserveProfile = false): Promise<void> {
   if (state.boot?.platform?.importPath) return Promise.reject(t('Review the previous settings before saving or playing.'))
   const localLaunchKeys = new Set<string>([
     'mfgUnlocker',
@@ -50,7 +50,7 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     'gameDisplay',
     'gameDisplayName',
   ])
-  if (state.config.activeProfile === 'Default' && Object.keys(state.boot.defaultLaunch)
+  if (!preserveProfile && state.config.activeProfile === 'Default' && Object.keys(state.boot.defaultLaunch)
     .some(key => !localLaunchKeys.has(key) && isLaunchModified(key as keyof LaunchOptions))) forkDefaultProfile()
   const duringProfileEdit = !!state.editingProfile
   const snapshot = structuredClone(state.config)

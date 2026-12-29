@@ -226,7 +226,7 @@ pub fn resolve_path(bindings: &Path, _game_dir: &Path, data_dir: &Path, base: &P
     base.join(FILE)
 }
 
-/// Keep all default writes in the ExVodka data folder; never redirect on error.
+/// Keep all default writes in the EXJIN data folder; never redirect on error.
 pub fn write_resolved<T>(
     bindings: &Path,
     game_dir: &Path,

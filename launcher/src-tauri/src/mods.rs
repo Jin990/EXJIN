@@ -872,7 +872,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("runner");
             let mut config = Config::default();
-            config.paths.larp_exe = root.join("exvodka.exe");
+            config.paths.larp_exe = root.join("exjin.exe");
             config.paths.mods_dir = temp.path().join("user mods");
             config.paths.game_dir = temp.path().join("game");
             for dir in [&root, &config.paths.mods_dir, &config.paths.game_dir] {
@@ -935,7 +935,7 @@ mod tests {
         assert!(f.root.join("scripts/.disabled/game.luau").exists());
         assert!(f.root.join("scripts/active.luau").exists());
         let restored: Config =
-            serde_json::from_slice(&fs::read(base.join("exvodka-config.json"))?)?;
+            serde_json::from_slice(&fs::read(base.join(crate::config::CONFIG_FILE))?)?;
         let config = edit(base, restored, Action::Select("Patrol".into()))?;
         assert!(config.launch.disable_native_mods);
         assert!(!default_file.exists() && extra_file.exists());
@@ -968,7 +968,7 @@ mod tests {
             let sidecar = base.join("mod-profiles.json");
             let before = fs::read(&sidecar)?;
             // Simulate the old read/save cycle with the unchanged Config schema.
-            let bytes = fs::read(base.join("exvodka-config.json"))?;
+            let bytes = fs::read(base.join(crate::config::CONFIG_FILE))?;
             assert!(
                 serde_json::from_slice::<serde_json::Value>(&bytes)?
                     .get("modProfiles")
@@ -1003,11 +1003,11 @@ mod tests {
             assert!(edit(base, config.clone(), Action::Create(name.into())).is_err());
         }
         let config = edit(base, config, Action::Rename("Patrol".into()))?;
-        let before = fs::read(base.join("exvodka-config.json"))?;
+        let before = fs::read(base.join(crate::config::CONFIG_FILE))?;
         fs::write(path.with_extension("dll.disabled"), b"parked")?;
         assert!(edit(base, config, Action::Select("Default".into())).is_err());
         assert_eq!(fs::read(path)?, b"live");
-        assert_eq!(fs::read(base.join("exvodka-config.json"))?, before);
+        assert_eq!(fs::read(base.join(crate::config::CONFIG_FILE))?, before);
         Ok(())
     }
 

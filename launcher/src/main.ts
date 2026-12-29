@@ -110,6 +110,7 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
+import './exjin.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -135,7 +136,7 @@ function wireEvents(): void {
       }
       if (!button && !target.closest('label, input, select, .picker')) row.querySelector<HTMLButtonElement>('.sub-link')?.click()
     }
-    if (!button || (state.updateInstalling && !button.closest('.win-controls'))) return
+    if (!button || ((state.updateInstalling || state.presetQueue) && !button.closest('.win-controls'))) return
 
     try {
       if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
@@ -201,12 +202,12 @@ function wireEvents(): void {
         if (kind === 'setting') {
           if (state.tab === 'Play' && key === 'frame_generation') {
             if (state.hardwarePending || state.config.linux?.pins.frame_generation) return
-            applyPreset(smartFrameGeneration(val === '2x'), t('Frame generation'))
+            await applyPreset(smartFrameGeneration(val === '2x'), t('Frame generation'))
           } else saveSegmentedSetting(key, val)
           refreshSettingsViewPreservingFocus()
         } else if (key === 'console') {
           clearTrimUndo()
-          applyConsoleProfile(val)
+          await applyConsoleProfile(val)
         } else {
           setLaunchOptionValue(key as keyof LaunchOptions, val)
         }
@@ -220,7 +221,7 @@ function wireEvents(): void {
           resetRemapAction(key)
         } else if (key === 'console') {
           clearTrimUndo()
-          applyConsoleProfile(state.boot.defaultLaunch.console)
+          await applyConsoleProfile(state.boot.defaultLaunch.console)
         } else if (key === 'mfgUnlocker') {
           await changePath('mfgUnlocker', '')
         } else {
@@ -241,6 +242,7 @@ function wireEvents(): void {
         applyThemeToDocument(state.config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
+        updateChrome()
         if (state.changedOnly) drawSettingsTabContent()
         await saveConfig(t('Color Theme'))
       }
@@ -562,8 +564,6 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
     if (state.process.kind === 'shaders') beginPreparation()
   }
   const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
-  // After finishPreparation, so the page sees whether shaders are now ready.
-  if (state.tab === 'Benchmark' && wasActive !== state.process.active) renderPane()
   if (!state.process.active) {
     state.stopping = false
     // Run an automatic runtime install that waited for the game to exit.
@@ -596,7 +596,7 @@ async function main(): Promise<void> {
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
   state.firstRunPending = state.boot.firstRun
-  if (state.firstRunPending) state.tab = 'Play'
+  state.tab = 'Play'
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))
   if (state.boot.platform?.importPath) {
     applyThemeToDocument(state.config.theme)

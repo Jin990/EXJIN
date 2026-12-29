@@ -196,6 +196,19 @@ impl Canvas {
         self.draw_rect(rect, radius, 0.0, 0.0, colour, colour, 255);
     }
 
+    /// A static vertical sheen. It shares the existing panel opacity and
+    /// uses the same premultiplied rasterizer as every other surface.
+    pub fn glass_surface(&mut self, rect: Rect, radius: f32, top: Rgb, bottom: Rgb) {
+        let top = Rgb(premultiply(top, self.opacity));
+        let bottom = Rgb(premultiply(bottom, self.opacity));
+        self.draw_rect(rect, radius, 0.0, 0.0, top, bottom, self.opacity);
+    }
+
+    /// An opaque control with a restrained vertical highlight, no extra blur pass.
+    pub fn glass_control(&mut self, rect: Rect, radius: f32, top: Rgb, bottom: Rgb) {
+        self.draw_rect(rect, radius, 0.0, 0.0, top, bottom, 255);
+    }
+
     /// A line `width` thick just inside the rectangle's edge.
     pub fn outline(&mut self, rect: Rect, radius: f32, width: f32, colour: Rgb) {
         if width.is_finite() && width > 0.0 {

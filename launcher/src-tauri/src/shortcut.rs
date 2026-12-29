@@ -20,7 +20,7 @@ pub enum Outcome {
     Absent,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     // Only the Windows installer provides an existing launcher shortcut.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -137,7 +137,7 @@ mod tests {
         let exe = desktop
             .path()
             .join("Portable VODKA 日本語")
-            .join("exvodka-launcher.exe");
+            .join("exjin-launcher.exe");
         fs::create_dir(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"fixture").unwrap();
         (desktop, exe)

@@ -3530,7 +3530,10 @@ pub(crate) const HITCH_ADAPTIVE_WAIT: usize = 11;
 pub(crate) const HITCH_FG_LOCK: usize = 12;
 pub(crate) const HITCH_FG_SUBMIT: usize = 13;
 pub(crate) const HITCH_FG_PRESENT: usize = 14;
-const HITCH_SLOTS: usize = HITCH_FG_PRESENT + 1;
+pub(crate) const HITCH_THIN_CLOSE: usize = 15;
+pub(crate) const HITCH_THIN_INLINE: usize = 16;
+pub(crate) const HITCH_THIN_SLEEP: usize = 17;
+const HITCH_SLOTS: usize = HITCH_THIN_SLEEP + 1;
 static HITCH_US: [AtomicU64; HITCH_SLOTS] = [const { AtomicU64::new(0) }; HITCH_SLOTS];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HITCH_CARD_COPIES_PREV: AtomicU64 = AtomicU64::new(0);
@@ -22509,6 +22512,10 @@ impl Meter {
                     pre_prep_ms = format_args!("{:.1}", h_us[HITCH_PRE_PREP] as f64 / 1e3),
                     gpu_wait_ms = format_args!("{:.1}", h_us[HITCH_GPU_WAIT] as f64 / 1e3),
                     thin_wait_ms = format_args!("{:.1}", h_us[HITCH_THIN_WAIT] as f64 / 1e3),
+                    thin_close_ms = (h_us[HITCH_THIN_CLOSE] != 0).then_some(h_us[HITCH_THIN_CLOSE] as f64 / 1e3),
+                    thin_inline_ms = (h_us[HITCH_THIN_INLINE] != 0).then_some(h_us[HITCH_THIN_INLINE] as f64 / 1e3),
+                    thin_sleep_ms = (h_us[HITCH_THIN_SLEEP] != 0).then_some(h_us[HITCH_THIN_SLEEP] as f64 / 1e3),
+                    thin_mode = (h_us[HITCH_THIN_WAIT] != 0).then_some(crate::list::thin_mode_label()),
                     reflex_ms = format_args!("{:.1}", h_us[HITCH_REFLEX] as f64 / 1e3),
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     pace_wait_ms = (h_us[HITCH_ADAPTIVE_WAIT] != 0).then_some(h_us[HITCH_ADAPTIVE_WAIT] as f64 / 1e3),
@@ -22937,7 +22944,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | ExVodka {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | EXJIN {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -23411,7 +23418,7 @@ impl Host {
                 CHECK_RTSS.call_once(|| {
                     if GetModuleHandleW(w!("RTSSHooks64.dll")).is_ok() {
                         tracing::warn!(
-                            "RTSSHooks64.dll is loaded with DLSS Frame Generation. If the game crashes, close RTSS or set Application detection level to None for exvodka.exe and restart the game."
+                            "RTSSHooks64.dll is loaded with DLSS Frame Generation. If the game crashes, close RTSS or set Application detection level to None for exjin.exe and restart the game."
                         );
                     }
                 });
@@ -25682,7 +25689,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("ExVodka"),
+            w!("EXJIN"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             x,
             y,

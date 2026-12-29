@@ -10,13 +10,16 @@ let request = 0
 
 // The number tells two monitors of the same model apart.
 function displayLabel({ number, name, width, height }: GameDisplay): string {
-  return (name ? `${number}: ${name}` : t('Display {0}', number)) + ` (${width}×${height})`
+  const validNumber = typeof number === 'number' && Number.isInteger(number) && number > 0
+  const title = name ? (validNumber ? `${number}: ${name}` : name) : validNumber ? t('Display {0}', number) : t('Unknown display')
+  const size = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+  return title + (size ? ` (${width}×${height})` : '')
 }
 
 /** The connected display `launch.gameDisplay` names, by either of its ids. */
 function chosenDisplay(): GameDisplay | undefined {
   const id = state.config.launch.gameDisplay?.toLowerCase()
-  return state.displays?.find(display => display.id.toLowerCase() === id || display.device.toLowerCase() === id)
+  return state.displays?.find(display => display.id?.toLowerCase() === id || display.device?.toLowerCase() === id)
 }
 
 /** Values and labels of the Game display list. A disconnected choice stays in it. */
@@ -25,7 +28,8 @@ function gameDisplayOptions(): [string, string][] {
   const chosen = chosenDisplay()
   const options: [string, string][] = [['last', t('Last used')], ['primary', t('Primary display')]]
   for (const display of state.displays ?? []) {
-    options.push([display === chosen ? gameDisplay : display.id, displayLabel(display)])
+    const id = display === chosen && gameDisplay ? gameDisplay : display.id || display.device
+    if (id && !options.some(([value]) => value === id)) options.push([id, displayLabel(display)])
   }
   if (gameDisplay && !options.some(([value]) => value === gameDisplay)) {
     const name = gameDisplayName || t('Unknown display')

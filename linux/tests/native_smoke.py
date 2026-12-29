@@ -53,7 +53,7 @@ def run(binary, cwd, env, ready):
                 # GTK window alone does not prove the frontend initialized.
                 if not ready and (Path(env["HOME"]) / "ui-check").exists():
                     info = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
-                    found = re.findall(r'^\s*(0x[0-9a-f]+) "VODKA":', info, re.M)
+                    found = re.findall(r'^\s*(0x[0-9a-f]+) "EXJIN":', info, re.M)
                     for window in found:
                         prop = subprocess.check_output(["xprop", "-id", window, "_NET_WM_PID"], text=True)
                         if prop.strip().endswith(f"= {child.pid}"):
@@ -83,10 +83,10 @@ def smoke(args, base):
             shutil.copyfile(ROOT / name, path)
         else:
             path.write_bytes(b"fixture")
-    (stage / "exvodka.exe").write_bytes(f"VODKA-BUILD-ID:{args.build_id};".encode())
+    (stage / "exjin.exe").write_bytes(f"VODKA-BUILD-ID:{args.build_id};".encode())
     (stage / "shader-replace").mkdir()
     (stage / "shader-replace/1234567890abcdef.pixel.dxil").write_bytes(b"fixture")
-    output = base / "exvodka-linux-x86_64.tar.gz"
+    output = base / "exjin-linux-x86_64.tar.gz"
     version = json.loads((ROOT / "launcher/package.json").read_text())["version"]
     package.package(stage, output, args.native, args.sha256, args.commit, version, args.build_id)
     with tarfile.open(output) as archive:
@@ -97,8 +97,8 @@ def smoke(args, base):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.extractfile(item).read())
                 dest.chmod(item.mode)
-    install = base / "vodka"
-    launcher = install / "vodka-launcher"
+    install = base / "exjin"
+    launcher = install / package.LAUNCHER
     if launcher.read_bytes() != args.native.read_bytes():
         raise RuntimeError("ELF changed during packaging")
     # Substitute a fixture compiler digest in this extracted test copy only.
@@ -116,8 +116,8 @@ def smoke(args, base):
     (tools / "proton").write_text("#!/bin/sh\nexit 99\n")
     (tools / "umu-run").write_text("""#!/bin/bash
 set -eu
-[[ $1 == *'\\exvodka.exe' && $2 == run && $3 == *'\\fixture.exe' && $4 == --execute ]]
-[[ $LARP_LOG_FILE == *'\\vodka\\last-run.log' ]]
+[[ $1 == *'\\exjin.exe' && $2 == run && $3 == *'\\fixture.exe' && $4 == --execute ]]
+[[ $LARP_LOG_FILE == *'\\exjin\\last-run.log' ]]
 touch "$HOME/ready"
 for _ in {1..200}; do
     if [[ -f $HOME/ready.ack ]]; then exit 0; fi

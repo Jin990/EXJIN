@@ -1389,9 +1389,42 @@ pub(super) mod tests {
 
     impl Fixture {
         pub fn new() -> Self {
-            let mut device = None;
-            unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap() };
-            Self::on_device(device.unwrap())
+            use windows::Win32::Graphics::Dxgi::{
+                CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory4,
+            };
+            let mode = std::env::var("LARP_RRRAW_ADAPTER").unwrap_or_else(|_| "default".into());
+            let mut device: Option<ID3D12Device> = None;
+            unsafe {
+                if mode == "default" {
+                    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+                } else {
+                    let factory = CreateDXGIFactory1::<IDXGIFactory4>().expect("DXGI factory");
+                    let adapter: IDXGIAdapter1 = if mode == "warp" {
+                        factory.EnumWarpAdapter().expect("explicit WARP adapter")
+                    } else {
+                        let vendor = match mode.as_str() {
+                            "nvidia" => 0x10de,
+                            "amd" => 0x1002,
+                            "intel" => 0x8086,
+                            _ => panic!("Unknown LARP_RRRAW_ADAPTER: {mode}"),
+                        };
+                        (0..).map_while(|i| factory.EnumAdapters1(i).ok())
+                            .find(|a| a.GetDesc1().is_ok_and(|d| {
+                                d.VendorId == vendor && d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+                            }))
+                            .expect("requested hardware adapter not available")
+                    };
+                    let desc = adapter.GetDesc1().expect("adapter description");
+                    eprintln!("rrraw adapter mode={mode}, name={}, vendor={:04x}, dedicated_bytes={}",
+                        String::from_utf16_lossy(&desc.Description).trim_end_matches('\0'),
+                        desc.VendorId, desc.DedicatedVideoMemory);
+                    D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+                }
+                let device = device.unwrap();
+                let luid = device.GetAdapterLuid();
+                eprintln!("rrraw device mode={mode}, LUID={:08x}:{:08x}", luid.HighPart, luid.LowPart);
+                Self::on_device(device)
+            }
         }
 
         pub fn on_device(device: ID3D12Device) -> Self {

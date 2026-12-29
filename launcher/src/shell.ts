@@ -1,3 +1,4 @@
+import { runSixGbPreset } from './optimizer'
 import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
@@ -15,7 +16,6 @@ import { refreshBindings } from './pages/keybinds'
 import { resetPlaytime } from './pages/settings-launcher-rows'
 import { resetRemap } from './pages/remap'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
-import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
@@ -75,7 +75,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
-  Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
@@ -157,10 +156,8 @@ function getTopbarSubtitle(): string {
         ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
     case 'Mods':
       return t('Changes apply the next time you play.')
-    case 'Benchmark':
-      return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
-      return t('ExVodka backs up your saves before every import or update.')
+      return t('VODKA backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -173,17 +170,57 @@ function updatePaletteTrigger(): void {
   const resolved = resolveEffectiveTokens(state.config.theme)
   const nameEl = el('palette-trigger-name')
   const swatchesEl = el('palette-trigger-swatches')
-  if (nameEl) nameEl.textContent = custom ? t('{0} (Custom)', t(preset.name)) : t(preset.name)
-  if (swatchesEl) {
-    swatchesEl.innerHTML = [resolved.bg, resolved.surface, resolved.accent]
+  const sideName = el('sidebar-palette-name')
+  const sideSwatches = el('sidebar-palette-swatches')
+  if (nameEl || sideName) {
+    const label = custom ? t('{0} (Custom)', t(preset.name)) : t(preset.name)
+    if (nameEl) nameEl.textContent = label
+    if (sideName) sideName.textContent = label
+  }
+  if (swatchesEl || sideSwatches) {
+    const dots = [resolved.bg, resolved.surface, resolved.accent]
       .map(c => `<span class="swatch-dot" style="background:${c}"></span>`)
       .join('')
+    if (swatchesEl) swatchesEl.innerHTML = dots
+    if (sideSwatches) sideSwatches.innerHTML = dots
   }
   const chips = document.querySelectorAll<HTMLButtonElement>('.theme-chip[data-preset]')
   for (const btn of chips) {
     btn.setAttribute('aria-pressed', String(btn.dataset.preset === active && !custom))
   }
   if (nameEl || chips.length) syncSettingsCounts()
+}
+
+function reducedTransparencyOn(): boolean {
+  try { return localStorage.getItem('exjin.reducedTransparency') === '1' } catch { return false }
+}
+
+function applyReducedTransparency(on: boolean): void {
+  document.documentElement.dataset.reducedTransparency = on ? 'true' : 'false'
+  const btn = el('sidebar-transparency-btn')
+  if (btn) btn.setAttribute('aria-pressed', String(on))
+  const drawerBtn = el('drawer-transparency-btn')
+  if (drawerBtn) drawerBtn.setAttribute('aria-pressed', String(on))
+}
+
+function updateSidebarState(): void {
+  const activeKey = state.tab === 'Play' ? 'Play'
+    : state.tab === 'Settings' ? `settings:${parents[state.settingsTab] ?? state.settingsTab}`
+    : state.tab
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.exjin-side-item[data-side-key]')) {
+    const active = btn.dataset.sideKey === activeKey
+    btn.classList.toggle('is-active', active)
+    btn.setAttribute('aria-current', active ? 'page' : 'false')
+  }
+  const sysBadge = el('side-badge-system')
+  const navBadge = el('nav-badge-system')
+  if (sysBadge && navBadge) {
+    sysBadge.hidden = navBadge.hidden
+    sysBadge.textContent = navBadge.textContent
+  }
+  const logDot = el('side-dot-console')
+  const navDot = el('nav-dot-console')
+  if (logDot && navDot) logDot.hidden = navDot.hidden
 }
 
 function updateSystemBadge(): void {
@@ -227,6 +264,7 @@ function updateChrome(): void {
 
   const consoleDot = el('nav-dot-console')
   if (consoleDot) consoleDot.hidden = !state.process?.active
+  updateSidebarState()
 
   updateActionbar()
   updateFactsBar()
@@ -304,21 +342,32 @@ function drawPaletteDrawer(): void {
   const presetsHtml = PALETTE_PRESETS.map(preset => {
     const isPressed = preset.id === activePreset && !custom
     return `
-      <button type="button" class="preset-card" id="preset-${preset.id}" data-preset="${preset.id}" aria-pressed="${isPressed}">
-        <span class="preset-card-left">
-          <span class="preset-chip" aria-hidden="true">
-            <span style="background:${preset.tokens.bg}"></span>
-            <span style="background:${preset.tokens.surface}"></span>
-            <span style="background:${preset.tokens.accent}"></span>
+      <button type="button" class="preset-card preset-preview-card" id="preset-${preset.id}" data-preset="${preset.id}" aria-pressed="${isPressed}">
+        <span class="preset-mini-win" aria-hidden="true" style="--p-bg:${preset.tokens.bg};--p-surface:${preset.tokens.surface};--p-accent:${preset.tokens.accent};--p-fg:${preset.tokens.fg}">
+          <span class="preset-mini-rail"></span>
+          <span class="preset-mini-body">
+            <span class="preset-mini-line"></span>
+            <span class="preset-mini-pill"></span>
           </span>
-          <span>
-            <span class="preset-name">${tx(preset.name)}</span><br>
-            <span class="preset-tagline">${tx(preset.tagline)}</span>
-          </span>
+        </span>
+        <span class="preset-card-meta">
+          <span class="preset-name">${tx(preset.name)}</span>
+          <span class="preset-tagline">${tx(preset.tagline)}</span>
         </span>
         <span class="preset-check">${icons.check}</span>
       </button>`
   }).join('')
+
+  const reducedOn = reducedTransparencyOn()
+  const accessibilityHtml = `
+    <div class="drawer-section-label">${tx('Glass & Accessibility')}</div>
+    <button type="button" class="transparency-toggle" id="drawer-transparency-btn" data-action="toggle-transparency" aria-pressed="${reducedOn}">
+      <span>
+        <strong>${tx('Reduced transparency')}</strong>
+        <small>${tx('Solid frosted surfaces for maximum readability')}</small>
+      </span>
+      <span class="toggle-pill" aria-hidden="true"><span class="toggle-knob"></span></span>
+    </button>`
 
   const coreHtml = CORE_TOKEN_KEYS.map(key => {
     const meta = THEME_TOKENS.find(t => t.key === key)!
@@ -346,8 +395,9 @@ function drawPaletteDrawer(): void {
   replaceContent(body, `
     <div>
       <div class="drawer-section-label">${tx('Color Presets')}</div>
-      <div class="preset-list">${presetsHtml}</div>
+      <div class="preset-grid">${presetsHtml}</div>
     </div>
+    <div>${accessibilityHtml}</div>
     <div>
       <div class="drawer-section-label">${tx('Quick Swatches')}</div>
       <div class="swatch-grid">${coreHtml}</div>
@@ -409,20 +459,17 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
     resetBtn.disabled = !custom && activePreset === 'ember'
   }
 
+  if (state.tab === 'Play') pages.Play.page.update?.()
   scheduleColorSave()
 }
 
 const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
-  get System() {
-    return state.boot?.platform.actions.includes('benchmark')
-      ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
-      : ['Health', 'Runtimes', 'Logs']
-  },
+  System: ['Health', 'Runtimes', 'Logs'],
 }
 
 function primaryTab(): Tab {
-  return state.tab === 'Logs' || state.tab === 'Benchmark' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
+  return state.tab === 'Logs' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
 }
 
 function sectionTabs(): string {
@@ -512,7 +559,6 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
-  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Settings'
   canvas.dataset.screen = state.tab
   canvas.dataset.sub = state.subTab
   const sub = el('section-tabs')!
@@ -621,7 +667,7 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
-    case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
+    case 'Benchmark': return 'System' // Legacy navigation resolves to Health.
     case 'Play':
     case 'Settings':
     case 'Saves':
@@ -633,9 +679,9 @@ function normalizeTab(value: string): Tab {
 }
 
 function selectTab(destination: string, focus = false): void {
-  const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
+  const next = normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
-    : next === 'Logs' || next === 'Benchmark' ? next
+    : next === 'Logs' ? next
     : destination === 'Benchmark' ? 'Health'
     : next === state.tab ? state.subTab : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
@@ -655,7 +701,7 @@ function selectTab(destination: string, focus = false): void {
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
   }
-  if (focus) el('tab-' + primaryTab())?.focus()
+  if (focus) (document.querySelector<HTMLElement>('.exjin-side-item.is-active') ?? el('tab-' + primaryTab()))?.focus()
   if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
   if (destination === 'Setup') {
     const canvas = el('canvas')
@@ -802,6 +848,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'close-palette':
       setPaletteOpen(false)
       break
+    case 'toggle-transparency': {
+      const next = !reducedTransparencyOn()
+      try { localStorage.setItem('exjin.reducedTransparency', next ? '1' : '0') } catch { /* ignore */ }
+      applyReducedTransparency(next)
+      break
+    }
     case 'win-min':
       await getCurrentWindow().minimize()
       break
@@ -819,6 +871,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
+      updateChrome()
       await saveConfig()
       break
     }
@@ -843,17 +896,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'trim-fit':
     case 'undo-fit':
-      handleFitAction(name)
+      await handleFitAction(name)
+      break
+    case 'apply-six-gb-preset':
+    case 'restore-six-gb-preset':
+      await runSixGbPreset(name)
       break
     case 'graphics-preset':
       clearTrimUndo()
-      applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
+      await applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
       break
     case 'undo-preset':
-      undoGraphicsPreset()
+      await undoGraphicsPreset()
       break
     case 'reset-experimental':
-      resetExperimental()
+      await resetExperimental()
       break
     case 'reset-remap':
       await resetRemap()
@@ -988,7 +1045,7 @@ let shellObserver: ResizeObserver | undefined
 function fitTopBar(): void {
   const top = app.querySelector<HTMLElement>('.top')
   const nav = top?.querySelector<HTMLElement>('.nav')
-  if (!top || !nav) return
+  if (!top || !nav || top.classList?.contains?.('exjin-compat-nav')) return
   // Measure only tab boxes. The animated slab and badge can extend beyond them.
   const tabs = nav.querySelectorAll<HTMLElement>('.nv')
   const overflows = () => {
@@ -1015,52 +1072,125 @@ function fitShell(): void {
 
 function mountShell(): void {
   state.tab = normalizeTab(state.tab)
+  applyReducedTransparency(reducedTransparencyOn())
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const websiteTitle = tx('Open the ExVodka GitHub repository')
-  const brandMark = `<svg class="brand-mark" width="30" height="30" data-tauri-drag-region xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="ExVodka"><rect x="8" y="8" width="240" height="240" rx="40" fill="#141210"/><path fill="#ff7412" d="M42 65H119V86H64V116H110V137H64V170H119V191H42Z M130 65H157L179 105L201 65H228L193 127L230 191H203L179 149L155 191H128L165 127Z"/></svg>`
+  const websiteTitle = 'EXJIN · GitHub'
+  const brandMark = `<img class="brand-mark" width="36" height="36" src="/brand/exjin-logo.png" data-tauri-drag-region alt="EXJIN" draggable="false">`
+  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
+  const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '') =>
+    `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${tx(label)}">
+      <span class="side-icon" aria-hidden="true">${icon}</span>
+      <span class="side-label">${tx(label)}</span>
+      ${extra}
+    </button>`
   closeDropdown(app)
   app.innerHTML = `
-    <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
-          <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+    <div class="app-frame exjin-shell" id="app-frame">
+      <aside class="exjin-sidebar" aria-label="${tx('Primary views')}">
+        <div class="exjin-side-brand" data-tauri-drag-region>
+          <div class="brand" data-tauri-drag-region>
+            ${brandMark}
+            <div class="exjin-brand-stack" data-tauri-drag-region>
+              <b class="exjin-wordmark" dir="ltr" data-tauri-drag-region>E<span class="brand-x">X</span>JIN</b>
+              <span class="exjin-brand-ver" data-tauri-drag-region>${esc(appVersion)}</span>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>ExVodka</b></div>
-        <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
-          <span class="slab"></span>
-          ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
-            aria-selected="${id === primaryTab()}">${tx(id)}
-            ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
-          </button>`).join('')}
-        </nav>
-        <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links">
-          <button type="button" class="rail-link website" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
-            <span class="rail-link-icon">${icons.website}</span>
-            <span class="rail-link-text"><strong dir="ltr">ExVodka GitHub</strong><small>${tx('Official website')}</small></span>
+        <div class="exjin-side-scroll">
+          <div class="exjin-side-group">
+            <div class="exjin-side-heading">${tx('Launch')}</div>
+            ${sideItem('Play', 'Play', icons.play, 'data-tab="Play"')}
+          </div>
+
+          <div class="exjin-side-group">
+            <div class="exjin-side-heading">${tx('Configuration')}</div>
+            ${sideItem('settings:graphics', 'Graphics', icons.shaders, 'data-jump-settings="graphics"')}
+            ${sideItem('settings:display', 'Display', icons.settings, 'data-jump-settings="display"')}
+            ${sideItem('settings:advanced', 'Performance', icons.spark, 'data-jump-settings="advanced"')}
+            ${sideItem('settings:controls', 'Controls', icons.setup, 'data-jump-settings="controls"')}
+            ${sideItem('settings:game', 'Game', icons.play, 'data-jump-settings="game"')}
+          </div>
+
+          <div class="exjin-side-group">
+            <div class="exjin-side-heading">${tx('Library & Tools')}</div>
+            ${sideItem('Mods', 'Mods', icons.mods, 'data-tab="Mods"')}
+            ${sideItem('Saves', 'Saves', icons.folder, 'data-tab="Saves"')}
+            ${sideItem('System', 'System', icons.shieldCheck, 'data-tab="System"', '<span class="badge side-badge" id="side-badge-system" aria-hidden="true" hidden></span>')}
+            ${sideItem('Logs', 'Logs', icons.console, 'data-tab="Logs"', '<span class="side-dot" id="side-dot-console" aria-hidden="true" hidden></span>')}
+          </div>
+
+          <div class="exjin-side-group">
+            <div class="exjin-side-heading">${tx('Preferences')}</div>
+            ${sideItem('settings:launcher', 'Launcher', icons.palette, 'data-jump-settings="launcher"')}
+          </div>
+        </div>
+
+        <div class="exjin-side-foot">
+          <button type="button" class="side-theme-btn" id="sidebar-palette-btn" data-action="open-palette" aria-label="${tx('Palette Studio')}">
+            <span class="side-theme-swatches" id="sidebar-palette-swatches" aria-hidden="true"></span>
+            <span class="side-theme-meta">
+              <strong id="sidebar-palette-name">${tx('Theme')}</strong>
+              <small>${tx('8 glass themes')}</small>
+            </span>
+            <span class="side-theme-icon" aria-hidden="true">${icons.palette}</span>
           </button>
+          <div class="side-foot-links">
+            <button type="button" class="side-mini-btn" id="sidebar-transparency-btn" data-action="toggle-transparency" aria-pressed="${reducedTransparencyOn()}" title="${tx('Reduced transparency')}">
+              ${icons.spark}<span>${tx('Solid glass')}</span>
+            </button>
+            <button type="button" class="side-mini-btn" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
+              ${icons.website}<span>GitHub</span>
+            </button>
+          </div>
         </div>
-      </header>
-      <div id="section-tabs" class="tabs" hidden></div>
-      <main class="canvas" id="canvas">
-        <div class="canvas-inner">
-          <div class="notice error" id="core-mismatch" role="alert" hidden></div>
-          <div class="notice" id="notice" role="status" hidden></div>
-          <div class="launch-notices">${launchNotices()}</div>
-          ${renderLogActions()}
-          <div id="pane" role="tabpanel"></div>
-        </div>
-      </main>
+      </aside>
 
-      ${actionbar()}
-      <div class="update-banner" id="update-progress" role="status" hidden></div>
+      <div class="exjin-workspace">
+        <div class="titlebar" data-tauri-drag-region>
+          <div class="exjin-titlebar-left" data-tauri-drag-region>
+            <span class="exjin-titlebar-title" id="topbar-title" data-tauri-drag-region></span>
+          </div>
+          <div class="exjin-titlebar-actions">
+            <button type="button" class="top-theme-pill" id="palette-trigger" data-action="open-palette" aria-expanded="false" aria-controls="palette-drawer" title="${tx('Palette Studio')}">
+              <span id="palette-trigger-swatches" class="trigger-swatches" aria-hidden="true"></span>
+              <span id="palette-trigger-name"></span>
+            </button>
+          </div>
+          <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
+            <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
+            <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+          </div>
+        </div>
+
+        <header class="top exjin-compat-nav" aria-hidden="true">
+          <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
+            <span class="slab"></span>
+            ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
+              aria-selected="${id === primaryTab()}">${tx(id)}
+              ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+            </button>`).join('')}
+          </nav>
+          <span id="nav-dot-console" hidden></span>
+        </header>
+
+        <div id="section-tabs" class="tabs" hidden></div>
+        <main class="canvas" id="canvas">
+          <div class="canvas-inner">
+            <div class="notice error" id="core-mismatch" role="alert" hidden></div>
+            <div class="notice" id="notice" role="status" hidden></div>
+            <div class="launch-notices">${launchNotices()}</div>
+            ${renderLogActions()}
+            <div id="pane" role="tabpanel"></div>
+          </div>
+        </main>
+
+        ${actionbar()}
+        <div class="update-banner" id="update-progress" role="status" hidden></div>
+      </div>
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>

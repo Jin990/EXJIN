@@ -1,5 +1,5 @@
 /* ============================================================================
- * VODKA Launcher Design Tokens
+ * EXJIN Launcher Design Tokens
  * ----------------------------------------------------------------------------
  * Edit any block below (or use the in-app Palette Studio) to re-skin the
  * entire desktop launcher. Every surface, border, ink, control, and status
@@ -23,22 +23,167 @@
  * ============================================================================ */
 
 :root,
+:root[data-theme="crimson"] {
+  color-scheme: dark;
+  --bg: #130a0e;
+  --bg-elevated: #201017;
+  --surface: #2b151e;
+  --surface-hover: #3a1c28;
+  --border: #492232;
+  --border-strong: #7f3652;
+  --fg: #fff4f5;
+  --fg-muted: #d9b6c1;
+  --fg-subtle: #a37b88;
+  --accent: #ff526d;
+  --accent-fg: #1d060c;
+  --ok: #5be0b3;
+  --warn: #ffca72;
+  --danger: #ff7d91;
+}
+
+:root[data-theme="pearl-ruby"] {
+  color-scheme: light;
+  --bg: #f5f1f2;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-hover: #ebe3e6;
+  --border: #e0d4d8;
+  --border-strong: #c492a5;
+  --fg: #25161d;
+  --fg-muted: #5d3a46;
+  --fg-subtle: #80626d;
+  --accent: #a41532;
+  --accent-fg: #fff7f9;
+  --ok: #1f7a5a;
+  --warn: #87540d;
+  --danger: #b31d37;
+}
+
+:root[data-theme="obsidian-silver"] {
+  color-scheme: dark;
+  --bg: #111318;
+  --bg-elevated: #1a1d24;
+  --surface: #22262d;
+  --surface-hover: #2d333d;
+  --border: #353c47;
+  --border-strong: #586272;
+  --fg: #f5f7fa;
+  --fg-muted: #b6c0cf;
+  --fg-subtle: #838fa1;
+  --accent: #d9dfe8;
+  --accent-fg: #10141a;
+  --ok: #6fd9b2;
+  --warn: #f0c97e;
+  --danger: #ff8e9d;
+}
+
+:root[data-theme="midnight-gold"] {
+  color-scheme: dark;
+  --bg: #15120d;
+  --bg-elevated: #211c13;
+  --surface: #2e2618;
+  --surface-hover: #3d321f;
+  --border: #493b22;
+  --border-strong: #7b6335;
+  --fg: #fff4dc;
+  --fg-muted: #d4c4a2;
+  --fg-subtle: #9c8c6c;
+  --accent: #e9bf6c;
+  --accent-fg: #1a1306;
+  --ok: #67d8a8;
+  --warn: #f5c35e;
+  --danger: #ff8f8f;
+}
+
+:root[data-theme="arctic-blue"] {
+  color-scheme: dark;
+  --bg: #0b1427;
+  --bg-elevated: #131f36;
+  --surface: #1c2944;
+  --surface-hover: #253759;
+  --border: #2b4069;
+  --border-strong: #4e70a8;
+  --fg: #f0f6ff;
+  --fg-muted: #adc2de;
+  --fg-subtle: #7893b8;
+  --accent: #8ebeff;
+  --accent-fg: #0a172b;
+  --ok: #63ddb7;
+  --warn: #f6ca7c;
+  --danger: #ff96a4;
+}
+
+:root[data-theme="aurora-violet"] {
+  color-scheme: dark;
+  --bg: #180f22;
+  --bg-elevated: #261731;
+  --surface: #382040;
+  --surface-hover: #462850;
+  --border: #52305e;
+  --border-strong: #845099;
+  --fg: #fff2fd;
+  --fg-muted: #d6b6d8;
+  --fg-subtle: #a27ca6;
+  --accent: #f3a8e3;
+  --accent-fg: #1d0c24;
+  --ok: #6de0c2;
+  --warn: #ffd080;
+  --danger: #ff8ea5;
+}
+
+:root[data-theme="emerald-glass"] {
+  color-scheme: dark;
+  --bg: #071a17;
+  --bg-elevated: #0f2722;
+  --surface: #16332d;
+  --surface-hover: #1f453d;
+  --border: #255248;
+  --border-strong: #3c8574;
+  --fg: #effff8;
+  --fg-muted: #a6d4c5;
+  --fg-subtle: #6fa393;
+  --accent: #63e4b5;
+  --accent-fg: #061c15;
+  --ok: #63e4b5;
+  --warn: #f7cf78;
+  --danger: #ff99a4;
+}
+
+:root[data-theme="sunset-copper"] {
+  color-scheme: dark;
+  --bg: #1b1210;
+  --bg-elevated: #281b17;
+  --surface: #36231d;
+  --surface-hover: #462e26;
+  --border: #54372d;
+  --border-strong: #8c5d4c;
+  --fg: #fff2e7;
+  --fg-muted: #d9baa8;
+  --fg-subtle: #a3826e;
+  --accent: #ffb27e;
+  --accent-fg: #211108;
+  --ok: #67d9b0;
+  --warn: #ffd07a;
+  --danger: #ff9090;
+}
+
+/* Earlier palettes still used by saved configurations. */
 :root[data-theme="ember"] {
   color-scheme: dark;
-  --bg: #0c0b0a;
-  --bg-elevated: #141210;
-  --surface: #1c1917;
-  --surface-hover: #26221f;
-  --border: #2a2522;
-  --border-strong: #433b35;
-  --fg: #f5f2ee;
-  --fg-muted: #a89f96;
-  --fg-subtle: #736a62;
-  --accent: #f97316;
-  --accent-fg: #140900;
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --danger: #f87171;
+  --bg: #0d1118;
+  --bg-elevated: #151d28;
+  --surface: #202b39;
+  --surface-hover: #293749;
+  --border: #2c3a4a;
+  --border-strong: #465a70;
+  --fg: #eef3fa;
+  --fg-muted: #b0bed0;
+  --fg-subtle: #8496ad;
+  --accent: #8dc5ff;
+  --accent-fg: #101c2b;
+  --ok: #74d9b5;
+  --warn: #f6c77b;
+  --danger: #ff909d;
 }
 
 :root[data-theme="obsidian"] {

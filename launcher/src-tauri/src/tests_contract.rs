@@ -127,26 +127,26 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
                 }
             );
 
-            fs::write(install.join("exvodka-portable.txt"), "").unwrap();
+            fs::write(install.join("exjin-portable.txt"), "").unwrap();
             assert!(portable_directory(&install));
             assert!(!use_legacy_directory(&install, false));
             fs::create_dir(install.join("cache")).unwrap();
             fs::create_dir(install.join("data")).unwrap();
-            fs::write(install.join("exvodka.exe"), "").unwrap();
+            fs::write(install.join("exjin.exe"), "").unwrap();
             fs::write(install.join(GAME_EXE), "").unwrap();
             assert_eq!(initial().game_dir, install);
             assert_eq!(initial().data_dir, base.join("data"));
 
             fs::write(game.join(GAME_EXE), "").unwrap();
             fs::write(game.join("bindings.ini"), "").unwrap();
-            fs::write(game.join("exvodka.exe"), "").unwrap();
+            fs::write(game.join("exjin.exe"), "").unwrap();
             fs::create_dir(game.join("data")).unwrap();
             fs::create_dir(game.join("cache")).unwrap();
             assert_eq!(
                 initial(),
                 Paths {
                     game_dir: game.clone(),
-                    larp_exe: install.join("exvodka.exe"),
+                    larp_exe: install.join("exjin.exe"),
                     bindings: base.join("data/bindings.ini"),
                     data_dir: base.join("data"),
                     cache_dir: base.join("cache"),
@@ -185,9 +185,10 @@ fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
                 config.paths,
                 Paths {
                     game_dir: root.join("game"),
-                    data_dir: base.join("data"),
-                    cache_dir: base.join("cache"),
-                    bindings: base.join("data/bindings.ini"),
+                    data_dir: root.join("profile"),
+                    cache_dir: root.join("warm cache"),
+                    bindings: root.join("keys.ini"),
+                    shader_replace: root.join("pack"),
                     ..Paths::default()
                 }
             );
@@ -206,22 +207,22 @@ fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
 fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let file = root.join("exvodka-config.json");
+    let file = root.join("exjin-config.json");
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
     let stamp = format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"));
-    fs::write(old.join("exvodka.exe"), &stamp).unwrap();
-    fs::write(root.join("exvodka.exe"), &stamp).unwrap();
+    fs::write(old.join("exjin.exe"), &stamp).unwrap();
+    fs::write(root.join("exjin.exe"), &stamp).unwrap();
     let mut paths = Paths {
         larp_exe: old.join("LARP.EXE"),
         ..Paths::default()
     };
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, old.join("exvodka.exe"));
+    assert_eq!(paths.larp_exe, old.join("exjin.exe"));
     assert!(!config::migrate_core_exe(&mut paths, Some(root)));
     paths.larp_exe = old.join("missing.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, root.join("exvodka.exe"));
+    assert_eq!(paths.larp_exe, root.join("exjin.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
@@ -235,7 +236,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         )
         .unwrap();
         let loaded = Config::load(root).unwrap();
-        assert_eq!(loaded.paths.larp_exe, old.join("exvodka.exe"));
+        assert_eq!(loaded.paths.larp_exe, old.join("exjin.exe"));
         assert_eq!(loaded.language, "auto");
         assert_eq!(loaded.launch.game_language, "auto");
         assert_eq!(loaded.launch.rt, "hardware");
@@ -283,7 +284,7 @@ fn retired_mission_choices_never_hide_saved_preferences() {
     let temp = tempfile::tempdir().unwrap();
     for choice in ["catering", "scriptRead", "unknown"] {
         let saved = json!({"missionGuard": choice, "language": "de", "launch": {"steadierSound": true}});
-        fs::write(temp.path().join("exvodka-config.json"), saved.to_string()).unwrap();
+        fs::write(temp.path().join("exjin-config.json"), saved.to_string()).unwrap();
         let config = Config::read_saved(temp.path()).unwrap().unwrap();
         assert_eq!(config.language, "de");
         assert!(config.launch.steadier_sound);
@@ -295,7 +296,7 @@ fn retired_mission_choices_never_hide_saved_preferences() {
 fn unknown_json_survives_a_clean_read_but_is_dropped_on_rewrite() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let file = root.join("exvodka-config.json");
+    let file = root.join("exjin-config.json");
     let exe = root.join("custom.exe");
     fs::write(&exe, "").unwrap();
     let mut input = json!({
@@ -323,11 +324,11 @@ fn unknown_json_survives_a_clean_read_but_is_dropped_on_rewrite() {
 #[test]
 fn malformed_json_bootstraps_with_a_notice_without_rewriting_the_file() {
     let temp = tempfile::tempdir().unwrap();
-    let file = temp.path().join("exvodka-config.json");
+    let file = temp.path().join("exjin-config.json");
     fs::write(&file, "{").unwrap();
     let bootstrap = load_bootstrap(&Launcher::new(temp.path().to_owned())).unwrap();
     assert_eq!(bootstrap.config_path, file);
-    assert!(bootstrap.notice.unwrap().contains("exvodka-config.json"));
+    assert!(bootstrap.notice.unwrap().contains("exjin-config.json"));
     assert_eq!(fs::read(&file).unwrap(), b"{");
 }
 
@@ -339,7 +340,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
         GAME_EXE,
         "custom.EXE",
         "larp-launcher.exe",
-        "exvodka-launcher.exe",
+        "exjin-launcher.exe",
         "file.INI",
         "file.DLL",
     ] {
@@ -403,7 +404,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
     }
     for name in [
         "larp-launcher.exe",
-        "exvodka-launcher.exe",
+        "exjin-launcher.exe",
         "file.INI",
         "missing.exe",
     ] {

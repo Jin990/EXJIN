@@ -6,13 +6,18 @@ use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, widgets};
 impl Layout<'_> {
     pub fn draw(self, t: &Theme, scale: f32, opacity: u32) -> Picture {
         let mut canvas = Canvas::panel(self.size, scale, t.bg, opacity);
+        let head_h = (12.0 + ROW + 6.0).min(self.size.height);
+        canvas.glass_surface(Rect::new(0.0, 0.0, self.size.width, head_h),
+            0.0, t.bg.mix(t.fg, 0.06), t.bg);
+        // Subtle theme-tinted accent divider separates the EXJIN header from metrics.
+        canvas.fill(Rect::new(PAD, head_h - 1.0, (self.size.width - PAD * 2.0).max(0.0), 1.0), t.line.mix(t.accent, 0.36));
         for (r, block) in self.blocks {
             let y = r.center().y;
             match block {
                 Block::Header(version) => {
                     widgets::logo(&mut canvas, t, Point::new(r.x, r.y), ROW);
-                    let brand = TextStyle::new(Face::ItalicBlack, 15.0);
-                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "ExVodka", brand, t.fg);
+                    let brand = TextStyle::new(Face::Bold, 15.0);
+                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "EXJIN", brand, t.fg);
                     let version = fit(version, VALUE, r.right() - end - 10.0);
                     right(&mut canvas, r.right(), y, &version, VALUE, t.muted);
                 }
@@ -35,7 +40,7 @@ impl Layout<'_> {
                 Block::Meter { label, value, fraction, warn } => {
                     let bar = Rect::new(r.x + 106.0, y - 2.5, r.width - 106.0 - 72.0, 5.0);
                     if let Some(f) = fraction.filter(|f| f.is_finite()) {
-                        widgets::meter(&mut canvas, t, bar, f.clamp(0.0, 1.0), false);
+                        widgets::meter(&mut canvas, t, bar, f.clamp(0.0, 1.0), !warn);
                     }
                     left(&mut canvas, r.x, y, label, LABEL, t.muted);
                     let colour = if warn { t.warn } else { t.fg };
@@ -51,7 +56,7 @@ impl Layout<'_> {
                 Block::Divider => canvas.fill(r, t.line),
             }
         }
-        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line);
+        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line.mix(t.fg, 0.22));
         canvas.finish(10.0)
     }
 }
@@ -79,7 +84,7 @@ fn rate(c: &mut Canvas, t: &Theme, r: Rect, displayed: f32, real: Option<f32>) {
     let displayed = digits(displayed);
     let mut style = TextStyle::new(Face::ItalicBlack, 50.0);
     style.size *= (available / measure(&displayed, style)).min(1.0);
-    let x = left(c, r.x, r.center().y - 0.5, &displayed, style, t.fg) + 8.0;
+    let x = left(c, r.x, r.center().y - 0.5, &displayed, style, t.accent) + 8.0;
     if let Some(value) = real {
         left(c, x, r.y + 8.5, "FPS", units, t.muted);
         // Both runs share the baseline of the lower line in the mock.

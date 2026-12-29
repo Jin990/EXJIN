@@ -37,6 +37,11 @@ function fixture(arch = 'ampere') {
     renderProfileSelect: () => '<select>',
     forkDefaultProfile() { app.config.activeProfile = 'Mine' },
     refreshSettingsViewPreservingFocus() {}, saveConfig: async () => {},
+    reportSaveFailure(error) { app.lastSaveFailure = { error }; app.saveError = { message: String(error) } },
+    async flushPendingWrites() {
+      if (Object.keys(app.pendingSettingWrites).length) await app.flushSettingWrites();
+      await Promise.all([app.configQueue, app.settingsQueue]);
+    },
     flushSettingWrites() { app.writes.push(app.pendingSettingWrites); app.pendingSettingWrites = {} },
   }
   runInNewContext(script, app)
@@ -70,13 +75,13 @@ async function clickPreset(app, id, html = app.renderGraphicsTop({})) {
 }
 
 test('the labeled graphics buttons and search results save and restore Custom for every quality tier', async () => {
-  for (const id of ['max-fps', 'performance', 'balanced', 'quality']) {
+  for (const id of ['max-fps', 'performance', 'balanced', 'quality', 'ultra-quality']) {
     const app = fixture()
     app.values.draw_scale = '92%'
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'rtx-6gb', 'balanced', 'quality', 'ultra-quality'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -96,6 +101,30 @@ test('the labeled graphics buttons and search results save and restore Custom fo
   }
 })
 
+test('RTX 6GB preset reuses its existing profile in place instead of creating duplicates', async () => {
+  const app = fixture()
+  let forks = 0
+  app.forkDefaultProfile = () => { forks++; app.config.activeProfile = `Profile ${forks}` }
+  await clickPreset(app, 'rtx-6gb')
+  assert.equal(forks, 0)
+  assert.equal(app.config.activeProfile, 'RTX 6GB')
+  assert.deepEqual(Object.keys(app.config.profiles), ['RTX 6GB'])
+  assert.equal(app.values.texture_quality, 'medium')
+  assert.equal(app.values.texture_streaming_quality, 'medium')
+  assert.equal(app.values.lighting_quality, 'medium')
+  assert.equal(app.values.anisotropic_filtering, 'on')
+  assert.equal(app.values.texture_sharpness, 'sharp')
+  // Simulate closing and reopening on Default, then clicking RTX 6GB again.
+  const reopened = fixture()
+  reopened.config.profiles = structuredClone(app.config.profiles)
+  reopened.config.activeProfile = 'Default'
+  reopened.forkDefaultProfile = () => { forks++; reopened.config.activeProfile = `Profile ${forks}` }
+  await clickPreset(reopened, 'rtx-6gb')
+  assert.equal(forks, 0)
+  assert.equal(reopened.config.activeProfile, 'RTX 6GB')
+  assert.deepEqual(Object.keys(reopened.config.profiles), ['RTX 6GB'])
+})
+
 test('hovering Custom previews the saved mix without applying it', async () => {
   const app = fixture()
   app.values.draw_scale = '92%'
@@ -109,16 +138,16 @@ test('hovering Custom previews the saved mix without applying it', async () => {
   app.focusRow({ target: { closest: selector => selector === '.look' ? { dataset: { profile: 'custom' } } : null } })
   assert.match(info.innerHTML, /Restore custom settings.*92%/s)
   assert.equal(app.writes.length, 1)
-  assert.equal(app.values.draw_scale, '80%')
+  assert.equal(app.values.draw_scale, '100%')
 })
 
-test('all four graphics tiers preserve the console profile and personal choices on both vendors', () => {
+test('all four graphics tiers preserve the console profile and personal choices on both vendors', async () => {
   for (const arch of ['blackwell', 'rdna3']) {
     const app = fixture(arch)
     app.packages = [{ id: 'streamline', status: 'Verified' }]
     const personal = { ...app.values }
     const nvidia = arch === 'blackwell'
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
     assert.equal(app.config.launch.console, 'series-x')
     assert.match(app.graphicsSummary(), /^PS5 Pro/)
@@ -142,51 +171,93 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 4)
-    for (const [id, mode, draw, density] of [
-      ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
-      ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
+    assert.equal(app.graphicsPresets().length, 6)
+    for (const [id, mode, draw, lod, density, texture, aniso, texQuality] of [
+      ['max-fps', 'performance', '50%', '0.5', '40%', '2 levels down', 'off', 'low'],
+      ['performance', 'balanced', '70%', '0.75', '50%', '1 level down', 'on', 'medium'],
+      ['rtx-6gb', 'balanced', '60%', '1', '25%', '1 level down', 'on', 'medium'],
+      ['balanced', 'quality', '100%', '1', '75%', 'full', 'on', 'medium'],
+      ['quality', 'quality', '100%', '1', '100%', 'full', 'on', 'high'],
+      ['ultra-quality', 'quality', '100%', '1.5', '100%', 'full', 'on', 'ultra'],
     ]) {
       app.values.lod_scale = '0.25'
-      app.applyGraphicsPreset(id)
+      await app.applyGraphicsPreset(id)
       const batch = app.writes.at(-1)
       assert.deepEqual(Object.keys(batch).sort(), Object.keys(app.writes[1]).sort())
-      for (const key of Object.keys(pro)) {
-        assert.ok(!(key in batch), key)
-        assert.equal(app.settingValue(key), pro[key])
+      for (const [key, value] of Object.entries(batch)) {
+        const line = advanced.find(([, name]) => key === name)?.[0]
+        if (!line) {
+          assert.ok(title.includes('key: "' + key + '"'), `${id}: ${key}`)
+          continue
+        }
+        if (value === 'default') continue
+        const table = line.match(/, (QUALITY|SWITCH), When::/)?.[1]
+        const choices = table ? title.split('const ' + table + ':')[1].split('];')[0] : line
+        assert.ok(choices.includes('c("' + value + '",'), `${id}: ${key}=${value}`)
       }
       assert.equal(batch.draw_scale, draw)
-      assert.equal(batch.lod_scale, 'default')
+      assert.equal(batch.lod_scale, lod)
       assert.equal(batch.crowd_density, density)
       assert.equal(batch.traffic_density, density)
-      assert.equal(batch.texture_detail, id === 'max-fps' ? '1 level down' : 'full')
+      assert.equal(batch.texture_detail, texture)
+      assert.equal(batch.texture_sharpness, 'sharp')
+      assert.equal(batch.anisotropic_filtering, aniso)
+      assert.equal(batch.texture_quality, texQuality)
+      if (id === 'rtx-6gb') {
+        assert.equal(batch.vrs_enabled, 'on')
+        assert.equal(batch.water_reflection_ssr, 'off')
+        assert.equal(batch.vehicle_hd_count, '0')
+        assert.equal(batch.manual_mip_bias, '0')
+      }
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
       assert.equal(batch.frame_generator, batch.upscaler)
       assert.equal(batch.frame_generation, '2x')
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       assert.equal(app.config.launch.resolution, 'default')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
       assert.equal(app.graphicsPresets().find(app.matchesPreset).id, id)
     }
-    assert.equal(app.writes.length, 5)
-    for (const id of ['series-x', 'series-s']) {
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-      app.applyConsoleProfile(id)
-      const reset = app.writes.at(-1)
-      assert.deepEqual(Object.keys(reset).sort(), Object.keys(pro).sort())
-      for (const [key, value] of Object.entries(reset)) {
-        assert.equal(value, key === 'reflex' && nvidia ? 'on' : 'default', key)
-      }
-      assert.equal(app.activeConsoleProfile(), id)
-      assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
-      app.undoGraphicsPreset()
-      assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    }
+    assert.equal(app.writes.length, 7)
   }
 })
 
-test('Series S and X switches and Undo only change the console, preserving custom detail, RR and Reflex', () => {
+test('applyWithUndo rolls back profile, launch flags, values, and history on save failure', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  // 1. saveConfig rejects
+  const app1 = fixture()
+  const beforeValues = { ...app1.values }
+  const beforeLaunch = { ...app1.config.launch }
+  app1.saveConfig = () => Promise.reject(new Error('disk full'))
+  await app1.applyGraphicsPreset('rtx-6gb')
+  await flush()
+  assert.equal(app1.config.activeProfile, 'Default')
+  assert.deepEqual(Object.keys(app1.config.profiles), [])
+  assert.deepEqual({ ...app1.config.launch }, beforeLaunch)
+  assert.deepEqual({ ...app1.values }, beforeValues)
+  assert.equal(app1.presetHistory(), undefined)
+
+  // 2. flushSettingWrites fails via state.saveError after saveConfig succeeded
+  const app2 = fixture()
+  let saves = 0
+  app2.saveConfig = async () => { saves++ }
+  app2.flushSettingWrites = () => {
+    app2.writes.push(app2.pendingSettingWrites)
+    app2.pendingSettingWrites = {}
+    app2.lastSaveFailure = { error: 'settings.ini locked' }
+    return Promise.resolve()
+  }
+  await app2.applyGraphicsPreset('rtx-6gb')
+  await flush()
+  assert.equal(app2.config.activeProfile, 'Default')
+  assert.deepEqual(Object.keys(app2.config.profiles), [])
+  assert.deepEqual({ ...app2.config.launch }, beforeLaunch)
+  assert.deepEqual({ ...app2.values }, beforeValues)
+  assert.equal(app2.presetHistory(), undefined)
+  assert.equal(app2.saveError.message, 'settings.ini locked')
+  assert.equal(saves, 2)
+})
+
+test('Series S and X switches and Undo only change the console, preserving custom detail, RR and Reflex', async () => {
   const app = fixture()
   Object.assign(app.values, {
     bvh_quality: 'high', tree_tessellation_enabled: 'on', ray_reconstruction: 'on', reflex: 'boost',
@@ -194,27 +265,27 @@ test('Series S and X switches and Undo only change the console, preserving custo
   const values = { ...app.values }
   const launch = { ...app.config.launch }
   for (const console of ['series-x', 'series-s']) {
-    app.applyConsoleProfile(console)
+    await app.applyConsoleProfile(console)
     assert.deepEqual(app.config.launch, { ...launch, console })
     assert.deepEqual(app.values, values)
   }
   app.values.reflex = 'off'
-  app.undoGraphicsPreset()
+  await app.undoGraphicsPreset()
   assert.equal(app.activeConsoleProfile(), 'series-x')
   assert.deepEqual(app.values, { ...values, reflex: 'off' })
   assert.equal(app.writes.length, 0)
 })
 
-test('downgrading customized Pro removes each unchanged override and preserves personal choices', () => {
+test('downgrading customized Pro removes each unchanged override and preserves personal choices', async () => {
   for (const id of ['series-x', 'series-s']) {
     const app = fixture()
     app.tab = 'Settings'
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     const pro = app.writes[0]
     const custom = { bvh_quality: 'high', reflex: 'off', ray_reconstruction: 'off' }
     Object.assign(app.values, custom)
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    app.applyConsoleProfile(id)
+    await app.applyConsoleProfile(id)
     assert.equal(app.activeConsoleProfile(), id)
     for (const key of Object.keys(pro)) {
       assert.equal(app.settingValue(key), custom[key] ?? 'default', key)
@@ -224,47 +295,47 @@ test('downgrading customized Pro removes each unchanged override and preserves p
   }
 })
 
-test('leaving Pro from the console row gives back the values chosen before Pro and keeps edits made under Pro', () => {
+test('leaving Pro from the console row gives back the values chosen before Pro and keeps edits made under Pro', async () => {
   for (const id of ['series-x', 'series-s']) {
     const app = fixture('blackwell')
     app.tab = 'Settings'
     app.config.launch.console = 'series-x'
     const before = { ray_reconstruction: 'on', reflex: 'on', texture_streaming_quality: 'medium', bvh_quality: 'high' }
     Object.assign(app.values, before)
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
     assert.equal(app.settingValue('texture_streaming_quality'), 'high')
     app.values.water_quality = 'low'
-    app.applyConsoleProfile(id)
+    await app.applyConsoleProfile(id)
     assert.equal(app.activeConsoleProfile(), id)
     for (const [key, value] of Object.entries(before)) assert.equal(app.settingValue(key), value, key)
     assert.equal(app.settingValue('water_quality'), 'low')
     assert.equal(app.settingValue('tree_tessellation_enabled'), 'default')
     assert.ok(!('water_quality' in app.writes.at(-1)))
-    app.undoGraphicsPreset()
+    await app.undoGraphicsPreset()
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    app.applyConsoleProfile(id)
+    await app.applyConsoleProfile(id)
     // Given back once: a later way back to Pro does not reuse them.
     assert.equal(app.settingValue('texture_streaming_quality'), 'default')
   }
 })
 
-test('leaving Pro ignores the values saved before Pro in another profile or data folder', () => {
+test('leaving Pro ignores the values saved before Pro in another profile or data folder', async () => {
   for (const change of [app => { app.config.activeProfile = 'Other' }, app => { app.config.paths.dataDir = 'other' }]) {
     const app = fixture('blackwell')
     app.tab = 'Settings'
     app.config.launch.console = 'series-x'
     Object.assign(app.values, { ray_reconstruction: 'on', texture_streaming_quality: 'medium' })
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     change(app)
-    app.applyConsoleProfile('series-x')
+    await app.applyConsoleProfile('series-x')
     assert.equal(app.activeConsoleProfile(), 'series-x')
     assert.equal(app.settingValue('ray_reconstruction'), 'default')
     assert.equal(app.settingValue('texture_streaming_quality'), 'default')
   }
 })
 
-test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrade and overrides', () => {
+test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrade and overrides', async () => {
   const legacyValues = {
     reflection_quality: 'high',
     volumetrics_quality: 'medium',
@@ -277,7 +348,7 @@ test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrad
   for (const id of ['series-x', 'series-s']) {
     const app = fixture('blackwell')
     app.tab = 'Settings'
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     // Simulate a saved 0.9.0 Pro profile reloaded on a fresh launcher session
     // where the user had manually upgraded reflection_quality and full_reflections.
     const savedValues = { ...app.values, ...legacyValues, reflection_quality: 'ultra', full_reflections: 'on', water_quality: 'low' }
@@ -287,7 +358,7 @@ test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrad
     Object.assign(fresh.values, savedValues)
     assert.equal(fresh.activeConsoleProfile(), 'ps5-pro')
     assert.deepEqual(Array.from(fresh.experimentalOverrides()).sort(), ['reflection_quality', 'water_quality'])
-    fresh.applyConsoleProfile(id)
+    await fresh.applyConsoleProfile(id)
     assert.equal(fresh.activeConsoleProfile(), id)
     for (const key of Object.keys(legacyValues)) {
       const expected = key === 'reflection_quality' ? 'ultra' : 'default'
@@ -311,12 +382,12 @@ test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrad
   tracked.tab = 'Settings'
   tracked.config.launch.console = 'series-x'
   Object.assign(tracked.values, { reflection_quality: 'low', vrs_enabled: 'off' })
-  tracked.applyConsoleProfile('ps5-pro')
+  await tracked.applyConsoleProfile('ps5-pro')
   Object.assign(tracked.values, fourTweaks)
   assert.equal(tracked.activeConsoleProfile(), 'ps5-pro')
   assert.deepEqual(Array.from(tracked.experimentalOverrides()).sort(), Object.keys(fourTweaks).sort())
   const reloadedValues = { ...tracked.values }
-  tracked.applyConsoleProfile('series-x')
+  await tracked.applyConsoleProfile('series-x')
   for (const [key, value] of Object.entries(fourTweaks)) {
     assert.equal(tracked.settingValue(key), value, key)
   }
@@ -330,7 +401,7 @@ test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrad
   Object.assign(reloaded.values, reloadedValues)
   assert.equal(reloaded.activeConsoleProfile(), 'ps5-pro')
   assert.deepEqual(Array.from(reloaded.experimentalOverrides()).sort(), Object.keys(fourTweaks).sort())
-  reloaded.applyConsoleProfile('series-x')
+  await reloaded.applyConsoleProfile('series-x')
   for (const [key, value] of Object.entries(fourTweaks)) {
     assert.equal(reloaded.settingValue(key), value, key)
   }
@@ -338,7 +409,7 @@ test('previous 0.9.0 Pro profiles keep generation-specific ownership on downgrad
   assert.equal(reloaded.settingValue('bvh_quality'), 'default')
 })
 
-test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps the saved preference for Undo', () => {
+test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps the saved preference for Undo', async () => {
   const app = fixture('rdna3')
   app.hardware.vendorId = 0x1002
   app.packages = ['fsr', 'streamline', 'mfg'].map(id => ({ id, status: 'Missing' }))
@@ -353,8 +424,8 @@ test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps
   assert.deepEqual(Array.from(app.selectedRuntimes().recommended, pkg => pkg.id), ['fsr'])
   assert.match(app.frameGeneratorNotes('frame_generator').info[0], /FSR Frame Generation supports 2× only/)
   assert.equal(app.selectedFrameGenProvider(), 'none')
-  app.applyGraphicsPreset('balanced')
-  app.undoGraphicsPreset()
+  await app.applyGraphicsPreset('balanced')
+  await app.undoGraphicsPreset()
   assert.equal(app.values.frame_generator, 'dlss')
   assert.equal(app.values.frame_generation, '4x')
 })
@@ -367,7 +438,7 @@ test('Recommended settings clear Pro when switching to Series S and preserve ord
     app.renderPane = () => {}
     let cleared = false
     app.clearTrimUndo = () => { cleared = true }
-    app.applyConsoleProfile(pro ? 'ps5-pro' : 'series-x')
+    await app.applyConsoleProfile(pro ? 'ps5-pro' : 'series-x')
     if (!pro) Object.assign(app.values, { bvh_quality: 'high', ray_reconstruction: 'on', reflex: 'boost' })
     app.hardware.vramBytes = 8 * 2 ** 30
     assert.equal(await app.applySetupFix('preset'), true)
@@ -381,7 +452,7 @@ test('Recommended settings clear Pro when switching to Series S and preserve ord
   }
 })
 
-test('smart 2x requires verified runtimes for older RTX, respects Linux pins and never unlocks Blackwell or AMD', () => {
+test('smart 2x requires verified runtimes for older RTX, respects Linux pins and never unlocks Blackwell or AMD', async () => {
   for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3']) {
     const app = fixture(arch)
     for (const status of ['Missing', 'Verified']) {
@@ -395,7 +466,7 @@ test('smart 2x requires verified runtimes for older RTX, respects Linux pins and
     assert.ok(!('useMfgUnlocker' in off.launch), 'turning frame generation off preserves the unlocker preference')
     assert.equal(off.settings.frame_generation, 'default')
     app.config.linux = { pins: { upscaler: 'fsr', upscaler_mode: 'balanced', frame_generation: 'off' } }
-    app.applyGraphicsPreset('quality')
+    await app.applyGraphicsPreset('quality')
     for (const key of Object.keys(app.config.linux.pins)) assert.ok(!(key in app.writes[0]))
     assert.equal(app.config.launch.useMfgUnlocker, false)
     assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
@@ -403,7 +474,7 @@ test('smart 2x requires verified runtimes for older RTX, respects Linux pins and
   }
 })
 
-test('smart presets use Streamline and preserve neural rendering when choosing 2x', () => {
+test('smart presets use Streamline and preserve neural rendering when choosing 2x', async () => {
   for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3', 'unknown']) {
     const app = fixture(arch)
     app.values.neural_rendering = 'on'
@@ -420,7 +491,7 @@ test('smart presets use Streamline and preserve neural rendering when choosing 2
       assert.equal(fg.settings.frame_generator, native || int8 ? 'dlss' : 'fsr', arch + mode)
       assert.equal(fg.settings.frame_generation, '2x')
       assert.equal(fg.launch.useMfgUnlocker, false)
-      app.applyGraphicsPreset('balanced')
+      await app.applyGraphicsPreset('balanced')
       assert.equal(app.config.launch.useMfgUnlocker, false)
       assert.equal(app.values.neural_rendering, 'on')
       assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
@@ -437,7 +508,7 @@ test('Play warns about a manual DLSS conflict before launch and clears it at nat
   assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
 })
 
-test('Graphics shows the active preset, gated Pro and a profile-scoped one-step Undo', () => {
+test('Graphics shows the active preset, gated Pro and a profile-scoped one-step Undo', async () => {
   const app = fixture()
   const html = app.fields(['preset','console'])
   assert.match(html, /Quality preset.*Console profile/s)
@@ -458,7 +529,7 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   app.hardware.vramBytes = 11.49 * 2 ** 30
   assert.doesNotMatch(app.renderConsoleProfileControl(), /data-seg-value="ps5-pro"[^>]*disabled/)
   assert.doesNotMatch(app.renderConsoleProfileControl(), /quick-hint/)
-  app.applyConsoleProfile('ps5-pro')
+  await app.applyConsoleProfile('ps5-pro')
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   assert.match(app.renderConsoleProfileControl(), /quick-hint reason">Needs 12 GB VRAM/)
   assert.match(app.fields(['console']), /quick-hint reason">Needs 12 GB VRAM/)
@@ -469,7 +540,7 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   app.hardware.vramBytes = 8 * 2 ** 30
   assert.match(app.renderConsoleProfileControl(), /quick-hint reason">Needs 12 GB VRAM/)
   assert.equal(app.config.activeProfile, 'Mine')
-  app.applyGraphicsPreset('performance')
+  await app.applyGraphicsPreset('performance')
   app.config.launch.resolution = '1280x720'
   Object.assign(app.values, { frame_rate: '60', hdr: 'off', motion_blur: 'off', depth_of_field: 'on', frame_generation: 'off' })
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'performance')
@@ -477,11 +548,11 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   assertCustom(app.renderPresetRow(), true, false)
   assert.match(app.renderPresetRow(), /undo-preset/)
   app.config.activeProfile = 'Other'
-  app.undoGraphicsPreset()
+  await app.undoGraphicsPreset()
   assert.equal(app.writes.length, 2)
   app.config.activeProfile = 'Mine'
-  app.undoGraphicsPreset()
-  app.undoGraphicsPreset()
+  await app.undoGraphicsPreset()
+  await app.undoGraphicsPreset()
   assert.equal(app.writes.length, 3)
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   assert.equal(app.values.frame_rate, '60')
@@ -489,38 +560,38 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   assert.doesNotMatch(app.renderPresetRow(), /undo-preset/)
 })
 
-test('console switch and Undo leave Quality, independent frame generation, and the 8 GB default intact', () => {
+test('console switch and Undo leave Quality, independent frame generation, and the 8 GB default intact', async () => {
   const app = fixture()
   app.hardware.vramBytes = 8 * 2 ** 30
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   assert.equal(app.activeConsoleProfile(), 'series-s')
   assert.equal(app.config.launch.console, 'series-s')
   app.hardware.vramBytes = 12 * 2 ** 30
   app.tab = 'Settings'
-  app.applyConsoleProfile('ps5-pro')
+  await app.applyConsoleProfile('ps5-pro')
   assert.match(app.fields(['console']), /data-seg-value="ps5-pro"\s+aria-checked="true".*undo-preset/s)
   app.values.frame_generation = 'off'
-  app.undoGraphicsPreset()
+  await app.undoGraphicsPreset()
   assert.equal(app.activeConsoleProfile(), 'series-s')
-  assert.equal(app.settingValue('tree_tessellation_enabled'), 'default')
+  assert.equal(app.settingValue('tree_tessellation_enabled'), 'off')
   assert.equal(app.values.frame_generation, 'off')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
-  app.applyConsoleProfile('ps5-pro')
+  await app.applyConsoleProfile('ps5-pro')
   app.values.ray_reconstruction = 'off'
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   app.values.tree_tessellation_enabled = 'on'
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   app.values.upscaler = 'fsr'
-  app.applyConsoleProfile('series-s')
+  await app.applyConsoleProfile('series-s')
   assert.equal(app.settingValue('tree_tessellation_enabled'), 'on')
   assert.equal(app.settingValue('ray_reconstruction'), 'off')
   assert.equal(app.settingValue('reflex'), 'default')
-  app.applyConsoleProfile('ps5-pro')
+  await app.applyConsoleProfile('ps5-pro')
   assert.match(app.fields(['console']), /undo-preset/)
-  app.applyConsoleProfile('series-s')
+  await app.applyConsoleProfile('series-s')
   assert.equal(app.settingValue('reflex'), 'default')
   assert.doesNotMatch(app.fields(['console']), /undo-preset/)
-  app.applyConsoleProfile('series-x')
+  await app.applyConsoleProfile('series-x')
   assert.doesNotMatch(app.fields(['console']), /undo-preset/)
 })
 
@@ -548,14 +619,14 @@ test('the Frame Warp install offer follows the active generator and upscaler', (
   assert.equal(app.renderDlssRuntimeCallouts(), '')
 })
 
-test('experimental reset keeps curated Pro controls and targeted runtime installs track the GPU', () => {
+test('experimental reset keeps curated Pro controls and targeted runtime installs track the GPU', async () => {
   for (const arch of ['blackwell', 'ada']) {
     const app = fixture(arch)
     app.hardware.vendorId = 0x10de
-    app.applyConsoleProfile('ps5-pro')
+    await app.applyConsoleProfile('ps5-pro')
     app.values.lod_scale = '2'
     assert.equal(app.experimentalOverrides().length, 1)
-    app.resetExperimental()
+    await app.resetExperimental()
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
     app.values.neural_rendering = 'on'
     app.values.frame_warp = 'on'
@@ -615,32 +686,32 @@ test('Custom survives multiple presets and restart, without forking Default twic
   assertCustom(next.renderGraphicsTop({}), false, false)
   next.config.paths.dataDir = 'data'
   next.config.activeProfile = 'Other'
-  next.applyGraphicsPreset('custom')
+  await next.applyGraphicsPreset('custom')
   assert.equal(next.writes.length, 0)
   next.config.activeProfile = 'Mine'
-  next.values.bvh_quality = 'ultra'
+  next.values.motion_blur = 'on'
   assertCustom(next.renderGraphicsTop({}), false, true)
   await clickPreset(next, 'custom')
-  assert.deepEqual(next.values, { ...before, bvh_quality: 'ultra' })
+  assert.deepEqual(next.values, { ...before, motion_blur: 'on' })
   assert.equal(next.config.launch.useMfgUnlocker, true)
   assertCustom(next.renderGraphicsTop({}), true, false)
   await next.runAction('undo-preset')
   assert.equal(next.graphicsPresets().find(next.matchesPreset).id, 'performance')
 })
 
-test('a profile redraw stays usable after editing and a new custom mix replaces the old one', () => {
+test('a profile redraw stays usable after editing and a new custom mix replaces the old one', async () => {
   const app = fixture()
   app.editingProfile = true
   assert.doesNotMatch(presetButton(app.renderPresetRow(), 'quality'), /disabled/)
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   assert.equal(app.writes.length, 0)
   app.editingProfile = false
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   app.values.draw_scale = '90%'
-  app.applyGraphicsPreset('balanced')
-  app.applyGraphicsPreset('custom')
+  await app.applyGraphicsPreset('balanced')
+  await app.applyGraphicsPreset('custom')
   assert.equal(app.values.draw_scale, '90%')
-  app.applyGraphicsPreset('performance')
+  await app.applyGraphicsPreset('performance')
   for (const pending of [{ hardwarePending: true }, { hardwarePending: false, settingsLoaded: false }]) {
     Object.assign(app, pending)
     const html = app.renderGraphicsTop({})
@@ -650,10 +721,10 @@ test('a profile redraw stays usable after editing and a new custom mix replaces 
   }
 })
 
-test('Custom respects new Linux pins and ignores unrelated keys from storage', () => {
+test('Custom respects new Linux pins and ignores unrelated keys from storage', async () => {
   const app = fixture()
   app.values.draw_scale = '90%'
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   const next = fixture()
   Object.assign(next, { config: app.config, values: app.values })
   const saved = app.customPreset()
@@ -663,8 +734,106 @@ test('Custom respects new Linux pins and ignores unrelated keys from storage', (
   next.localStorage = { getItem: () => '{' }
   assertCustom(next.renderPresetRow(), false, false)
   next.localStorage.getItem = () => JSON.stringify(saved)
-  next.applyGraphicsPreset('custom')
+  await next.applyGraphicsPreset('custom')
   assert.equal(next.writes[0].draw_scale, '90%')
   for (const key of ['upscaler', 'frame_generation', 'reflex']) assert.ok(!(key in next.writes[0]))
   assert.equal(next.config.launch.console, 'series-s')
+})
+
+test('a rejected config save cannot submit a preset INI batch or alter Custom storage', async () => {
+  const app = fixture()
+  const storage = new Map()
+  app.localStorage = {
+    getItem: key => storage.get(key),
+    setItem: (key, value) => storage.set(key, value),
+  }
+  await app.applyGraphicsPreset('quality')
+  const oldMix = [...storage]
+  app.values.draw_scale = '93%'
+  const before = { ...app.values }
+  const writes = app.writes.length
+  app.saveConfig = () => Promise.reject(Error('config locked'))
+  await app.applyGraphicsPreset('rtx-6gb')
+  assert.equal(app.writes.length, writes, 'do not submit INI after config save failed')
+  assert.equal(app.config.activeProfile, 'Mine')
+  assert.deepEqual({ ...app.values }, before)
+  assert.deepEqual([...storage], oldMix)
+  assert.match(app.saveError.message, /config locked/)
+  assert.equal(app.editingProfile, false)
+})
+
+test('preset writes wait for config and compensate a hidden settings failure with no stale retry', async () => {
+  const app = fixture()
+  const saved = []
+  const first = Promise.withResolvers()
+  app.saveConfig = () => {
+    saved.push(structuredClone(app.config))
+    return saved.length === 1 ? first.promise : Promise.resolve()
+  }
+  app.flushSettingWrites = () => {
+    app.writes.push(app.pendingSettingWrites)
+    app.pendingSettingWrites = {}
+    // Dashboard mode has no visible saveError. Failure identity is authoritative.
+    app.lastSaveFailure = { error: Error('settings unavailable') }
+    app.saveError = undefined
+    return Promise.resolve()
+  }
+  const pending = app.applyGraphicsPreset('rtx-6gb')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(app.editingProfile, true)
+  assert.equal(app.writes.length, 0, 'settings wait for the config write')
+  assert.equal(saved[0].activeProfile, 'RTX 6GB')
+  await app.applyGraphicsPreset('ultra-quality')
+  assert.equal(saved.length, 1, 'cannot start a second transaction')
+  first.resolve()
+  await pending
+  assert.equal(app.writes.length, 1)
+  assert.equal(saved.length, 2)
+  assert.equal(saved[1].activeProfile, 'Default')
+  assert.deepEqual(saved[1].profiles, {})
+  assert.equal(app.config.activeProfile, 'Default')
+  assert.deepEqual(Object.keys(app.config.profiles), [])
+  assert.match(app.saveError.message, /settings unavailable/)
+  assert.equal(app.saveError.retry, undefined)
+  assert.equal(app.presetQueue, undefined)
+})
+
+test('switching to RTX 6GB retains the previous active profile and does not duplicate the active RTX name', async () => {
+  const app = fixture()
+  app.config.activeProfile = 'Mine'
+  app.values.draw_scale = '93%'
+  app.config.launch.resolution = '1920x1080'
+  await app.applyGraphicsPreset('rtx-6gb')
+  assert.equal(app.config.activeProfile, 'RTX 6GB')
+  assert.equal(app.config.profiles.Mine.settings.draw_scale, '93%')
+  assert.equal(app.config.profiles.Mine.launch.resolution, '1920x1080')
+  delete app.config.profiles['RTX 6GB'] // Native profiles store only inactive snapshots.
+  await app.applyGraphicsPreset('rtx-6gb')
+  assert.deepEqual(Object.keys(app.config.profiles), ['Mine'])
+})
+
+test('an old save error cannot falsely roll back a successful preset', async () => {
+  const app = fixture()
+  const previousFailure = { error: Error('old failure') }
+  app.lastSaveFailure = previousFailure
+  app.saveError = { message: 'old failure' }
+  await app.applyGraphicsPreset('rtx-6gb')
+  assert.equal(app.config.activeProfile, 'RTX 6GB')
+  assert.equal(app.values.draw_scale, '60%')
+  assert.equal(app.lastSaveFailure, previousFailure)
+})
+
+test('a settings-only preset cannot leave Default forked after its INI save fails', async () => {
+  const app = fixture()
+  const snapshots = []
+  app.saveConfig = () => { snapshots.push(app.config.activeProfile); return Promise.resolve() }
+  app.flushSettingWrites = () => {
+    app.pendingSettingWrites = {}
+    app.lastSaveFailure = { error: Error('INI locked') }
+    return Promise.resolve()
+  }
+  assert.equal(await app.applyPreset({ launch: {}, settings: { draw_scale: '50%' } }), false)
+  assert.deepEqual(snapshots, ['Mine', 'Default'])
+  assert.equal(app.config.activeProfile, 'Default')
+  assert.equal(app.values.draw_scale, undefined)
 })

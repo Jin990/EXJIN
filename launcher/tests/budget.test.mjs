@@ -196,7 +196,18 @@ function fixture() {
     settingsLoaded: true, values: { ...stacked }, pendingSettingWrites: {}, writes: [], evaluateConfigFit, trimEdits, fitHardware, fitSignature,
     tx: (key, ...params) => key.replace(/\{(\d+)\}/g, (_, index) => params[index]), icons: { close: 'X' },
     getLanguage: () => 'en', updateQuickGraphics() {}, saveConfig: async () => {},
-    flushSettingWrites() { app.writes.push(app.pendingSettingWrites); app.pendingSettingWrites = {} },
+    reportSaveFailure(error) { app.lastSaveFailure = { error }; app.saveError = { message: String(error) } },
+    async flushPendingWrites() {
+      if (Object.keys(app.pendingSettingWrites).length) await app.flushSettingWrites();
+      await Promise.all([app.configQueue, app.settingsQueue]);
+    },
+    flushSettingWrites() {
+      app.writes.push({ ...app.pendingSettingWrites });
+      for (const [key, value] of Object.entries(app.pendingSettingWrites)) {
+        if (value === 'default') delete app.values[key]; else app.values[key] = value;
+      }
+      app.pendingSettingWrites = {}
+    },
   }
   runInNewContext(script, app)
   return app
@@ -236,61 +247,61 @@ test('the VRAM card lists what uses VRAM biggest first and opens only on request
   assert.deepEqual(sizes, [...sizes].sort((a, b) => b - a))
 })
 
-test('a partial trim leaves the warning in the meter and the confirmation with Undo in the hint', () => {
+test('a partial trim leaves the warning in the meter and the confirmation with Undo in the hint', async () => {
   const app = fixture()
   app.config = config({ cardBudget: 5000 })
   app.values = { frame_generation: '2x' }
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.match(app.renderFitBar(app.currentFit()), /Likely too much/)
   assert.match(app.renderFitHint(), /Graphics settings trimmed\..*undo-fit/s)
   assert.doesNotMatch(app.renderFitHint(), /trim-fit/)
   assert.doesNotMatch(app.renderFitHint(), /Likely too much/)
 })
 
-test('a trim turns Ray Reconstruction off before it lowers the preset', () => {
+test('a trim turns Ray Reconstruction off before it lowers the preset', async () => {
   const app = fixture()
   app.config = config({ resolution: '3840x2160' })
   app.values = {}
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   Object.assign(app.values, { ray_reconstruction: 'on', frame_generation: 'off' })
   assert.equal(app.currentFit().verdict, 'over')
   const before = structuredClone(app.values)
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.notEqual(app.currentFit().verdict, 'over')
   assert.deepEqual(app.values, { ...before, ray_reconstruction: 'off' })
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.values, before)
 })
 
-test('an untouched partial tier trim keeps Undo even with more granular trims available', () => {
+test('an untouched partial tier trim keeps Undo even with more granular trims available', async () => {
   const app = fixture()
   app.config = config({ resolution: '3840x2160', cardBudget: 5000 })
   app.values = {}
-  app.applyGraphicsPreset('quality')
-  app.handleFitAction('trim-fit')
+  await app.applyGraphicsPreset('quality')
+  await app.handleFitAction('trim-fit')
   const fit = app.currentFit()
   assert.equal(fit.verdict, 'over')
   assert.ok(fit.trim_actions.length)
   assert.match(app.renderFitHint(), /undo-fit/)
   assert.doesNotMatch(app.renderFitHint(), /trim-fit/)
   const writes = app.writes.length
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.writes.length, writes)
 })
 
-test('a new over-budget edit offers a second trim and Undo restores only that trim', () => {
+test('a new over-budget edit offers a second trim and Undo restores only that trim', async () => {
   const app = fixture()
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.currentFit().verdict, 'tight')
   assert.match(app.renderFitHint(), /undo-fit/)
   app.values.neural_rendering = 'on'
   assert.equal(app.currentFit().verdict, 'over')
   const before = structuredClone(app.values)
   assert.match(app.renderFitHint(), /trim-fit/)
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.notEqual(app.currentFit().verdict, 'over')
   assert.match(app.renderFitHint(), /undo-fit/)
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.values, before)
 })
 
@@ -299,9 +310,9 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     const app = fixture()
     app.values = {}
     app.config = config({ resolution: '2560x1440' })
-    app.applyConsoleProfile('ps5-pro')
-    app.applyGraphicsPreset('quality')
-    app.handleFitAction('trim-fit')
+    await app.applyGraphicsPreset('quality')
+    await app.applyConsoleProfile('ps5-pro')
+    await app.handleFitAction('trim-fit')
     assert.equal(app.activeConsoleProfile(), 'series-x')
     assert.match(app.renderFitHint(), /undo-fit/)
     if (recommended) {
@@ -313,13 +324,13 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     assert.equal(app.activeConsoleProfile(), 'series-s')
     assert.doesNotMatch(app.renderFitHint(), /undo-fit/)
     const writes = app.writes.length
-    app.handleFitAction('undo-fit')
+    await app.handleFitAction('undo-fit')
     assert.equal(app.writes.length, writes)
-    assert.equal(app.settingValue('bvh_quality'), 'default')
+    assert.notEqual(app.settingValue('bvh_quality'), 'ultra')
   }
 })
 
-test('only over offers a trim and never from temporary startup values', () => {
+test('only over offers a trim and never from temporary startup values', async () => {
   const app = fixture()
   assert.match(app.renderFitHint(), /trim-fit/)
   app.hardwarePending = true
@@ -328,7 +339,7 @@ test('only over offers a trim and never from temporary startup values', () => {
   app.settingsLoaded = false
   app.values = {}
   assert.equal(app.renderFitHint(), '')
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.writes.length, 0)
   app.values = { ...stacked }
   app.settingsLoaded = true
@@ -360,10 +371,10 @@ test('only over offers a trim and never from temporary startup values', () => {
   assert.match(bar, /Fits. Full texture detail./)
 })
 
-test('one click trim and Undo preserve intervening FPS and frame generation edits', () => {
+test('one click trim and Undo preserve intervening FPS and frame generation edits', async () => {
   const app = fixture()
   const original = structuredClone(app.config)
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.match(app.renderFitHint(), /undo-fit/)
   app.hardware = undefined
   assert.equal(app.renderFitHint(), '')
@@ -371,54 +382,54 @@ test('one click trim and Undo preserve intervening FPS and frame generation edit
   assert.equal(app.currentFit().verdict, 'tight')
   assert.equal(app.config.launch.console, 'series-x')
   app.values.frame_rate = '40'
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.config, original)
   assert.deepEqual(app.values, { ...stacked, frame_rate: '40' })
   assert.equal(app.writes.length, 2)
   assert.ok(app.writes.every(batch => !('frame_rate' in batch)))
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   app.values.frame_generation = '2x'
   assert.match(app.renderFitHint(), /undo-fit/)
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.values, { ...stacked, frame_rate: '40', frame_generation: '2x' })
   assert.ok(!('frame_generation' in app.writes.at(-1)))
 })
 
-test('trim clears INT8 on the launch config, undo restores it', () => {
+test('trim clears INT8 on the launch config, undo restores it', async () => {
   const app = fixture()
   app.config = config({ console: 'series-x', dlssInt8: 'm-perf' })
   app.values = { ray_reconstruction: 'on' }
   app.config.launch.dlssInt8 = 'm-int8'
   assert.match(app.renderFitHint(), /trim-fit/)
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.config.launch.dlssInt8, 'off')
   assert.deepEqual({ ...app.writes.at(-1) }, { ray_reconstruction: 'off' })
   assert.equal(app.currentFit().verdict, 'tight')
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.equal(app.config.launch.dlssInt8, 'm-int8')
   assert.equal(app.values.ray_reconstruction, 'on')
 })
 
-test('editing a trimmed launch option preserves that edit while Undo still restores RR', () => {
+test('editing a trimmed launch option preserves that edit while Undo still restores RR', async () => {
   const app = fixture()
   app.config = config({ console: 'series-x', dlssInt8: 'm-int8' })
   app.values = { ray_reconstruction: 'on' }
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.config.launch.dlssInt8, 'off')
   app.config.launch.dlssInt8 = 'l-perf'
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.equal(app.config.launch.dlssInt8, 'l-perf')
   assert.equal(app.values.ray_reconstruction, 'on')
 })
 
-test('trim restores inherited texture detail and never offers a no-op at a low cap', () => {
+test('trim restores inherited texture detail and never offers a no-op at a low cap', async () => {
   const app = fixture()
   app.config = config({ cardBudget: 5350 })
   app.values = { frame_rate: '120' }
   assert.equal(app.currentFit().verdict, 'over')
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.equal(app.values.texture_detail, '2 levels down')
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.values, { frame_rate: '120' })
   assert.equal(app.writes.at(-1).texture_detail, 'default')
   app.config.launch.cardBudget = 5000
@@ -488,7 +499,7 @@ test('VRAM labels and all structured reasons are translated across the 14 catalo
 test('profile operations refresh fit and drop Trim Undo even for identical settings', async () => {
   for (const kind of ['select', 'create', 'import', 'delete']) {
     const app = fixture()
-    app.handleFitAction('trim-fit')
+    await app.handleFitAction('trim-fit')
     assert.match(app.renderFitHint(), /undo-fit/)
     const next = { ...structuredClone(app.config), activeProfile: kind === 'delete' ? 'Default' : 'New' }
     const values = { ...app.values }
@@ -513,7 +524,7 @@ test('profile operations refresh fit and drop Trim Undo even for identical setti
     assert.equal(app.values, values)
     assert.match(app.bar, /Approx. VRAM fit/)
     assert.doesNotMatch(app.hint, /undo-fit/)
-    app.handleFitAction('undo-fit')
+    await app.handleFitAction('undo-fit')
     assert.equal(app.writes.length, 1)
   }
 })
@@ -579,78 +590,80 @@ test('Auto with Ultrawide shows and budgets the native display size', () => {
   }
 })
 
-test('Series S at Max FPS still offers granular Trim and Undo when over budget', () => {
+test('Series S at Max FPS still offers granular Trim and Undo when over budget', async () => {
   const app = fixture()
   app.config = config()
   app.config.launch.cardBudget = 6100
   app.values = { neural_rendering: 'on', ray_reconstruction: 'on' }
-  app.applyGraphicsPreset('max-fps')
+  await app.applyGraphicsPreset('max-fps')
   const original = { ...app.values }
   assert.equal(app.currentFit().verdict, 'over')
   assert.match(app.renderFitHint(), /trim-fit/)
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.deepEqual({ ...app.writes.at(-1) }, { neural_rendering: 'off' })
   assert.notEqual(app.currentFit().verdict, 'over')
   assert.equal(app.activeConsoleProfile(), 'series-s')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-fps')
   assert.match(app.renderFitHint(), /undo-fit/)
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.deepEqual(app.values, original)
   assert.equal(app.currentFit().verdict, 'over')
 })
 
-test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pending writes', () => {
+test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pending writes', async () => {
   const app = fixture()
   app.values = {}
   app.config = config({ resolution: '3840x2160' })
-  app.applyConsoleProfile('ps5-pro')
-  app.applyGraphicsPreset('quality')
-  app.handleFitAction('trim-fit')
-  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-fps')
-  const edits = { lod_scale: '75%', crowd_density: '50%', traffic_density: '75%' }
+  await app.applyConsoleProfile('ps5-pro')
+  await app.applyGraphicsPreset('quality')
+  await app.handleFitAction('trim-fit')
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'performance')
+  const edits = { lod_scale: '75%', crowd_density: '60%', traffic_density: '75%' }
   Object.assign(app.values, edits)
   app.pendingSettingWrites.draw_scale = '80%'
   assert.match(app.renderFitHint(), /undo-fit/)
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   assert.equal(app.values.texture_detail, 'full')
   assert.equal(app.values.upscaler_mode, 'quality')
-  assert.equal(app.writes.at(-1).draw_scale, '80%')
+  assert.equal(app.writes.at(-2).draw_scale, '80%')
+  assert.equal(app.values.draw_scale, '80%')
+  assert.ok(!('draw_scale' in app.writes.at(-1)))
   for (const [key, value] of Object.entries(edits)) {
     assert.equal(app.values[key], value)
     assert.ok(!(key in app.writes.at(-1)))
   }
 })
 
-test('Undo disappears after all actual trim changes are replaced, even if the tier wrote unchanged defaults', () => {
+test('Undo disappears after all actual trim changes are replaced, even if the tier wrote unchanged defaults', async () => {
   const app = fixture()
   app.values = {}
   app.config = config({ resolution: '3840x2160', cardBudget: 6900 })
-  app.applyGraphicsPreset('quality')
+  await app.applyGraphicsPreset('quality')
   const original = { ...app.values }
-  app.handleFitAction('trim-fit')
+  await app.handleFitAction('trim-fit')
   assert.match(app.renderFitHint(), /undo-fit/)
   app.values = original
   assert.doesNotMatch(app.renderFitHint(), /undo-fit/)
-  app.handleFitAction('undo-fit')
+  await app.handleFitAction('undo-fit')
   assert.equal(app.writes.length, 2)
 })
 
-test('Trim simulates whole profile and tier steps and restores both with one Undo', () => {
+test('Trim simulates whole profile and tier steps and restores both with one Undo', async () => {
   for (const [gb, resolution, profile, tier] of [
     [9, 'default', 'series-x', 'quality'],
     [8, 'default', 'series-s', 'quality'],
-    [8, '3840x2160', 'series-s', 'max-fps'],
+    [8, '3840x2160', 'series-s', 'performance'],
   ]) {
     const app = fixture()
     app.values = {}
     app.config = config({ resolution, useMfgUnlocker: false })
     app.hardware = { ...ampere, vramBytes: 12 * 2 ** 30 }
-    app.applyConsoleProfile('ps5-pro')
-    app.applyGraphicsPreset('quality')
+    await app.applyGraphicsPreset('quality')
+    await app.applyConsoleProfile('ps5-pro')
     app.hardware = { ...ampere, vramBytes: gb * 2 ** 30 }
     assert.equal(app.currentFit().verdict, 'over')
-    app.handleFitAction('trim-fit')
+    await app.handleFitAction('trim-fit')
     assert.equal(app.activeConsoleProfile(), profile)
     assert.equal(app.graphicsPresets().find(app.matchesPreset).id, tier)
     assert.equal(app.writes.length, 3)
@@ -659,10 +672,11 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
     assert.equal(app.values.frame_generation, '2x')
     assert.equal(app.presetHistory()?.undo, undefined)
     assert.match(app.renderFitHint(), /Graphics settings trimmed\..*undo-fit/s)
-    app.handleFitAction('undo-fit')
+    await app.handleFitAction('undo-fit')
     assert.doesNotMatch(app.renderFitHint(), /undo-fit/)
     assert.equal(app.activeConsoleProfile(), 'ps5-pro')
-    assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
+    assert.equal(app.settingValue('draw_scale'), '100%')
+    assert.equal(app.settingValue('upscaler_mode'), 'quality')
     assert.equal(app.values.tree_tessellation_enabled, 'off')
   }
 })

@@ -343,6 +343,16 @@ fn deferring() -> bool {
     DEFERRING.load(Relaxed)
 }
 
+pub(crate) fn mode_label() -> &'static str {
+    if AUTO.get().copied().unwrap_or(false) {
+        if deferring() { "auto:defer" } else { "auto:inline" }
+    } else if deferring() {
+        "defer"
+    } else {
+        "inline"
+    }
+}
+
 /// A frame the title presented (`crate::host`'s meter): with
 /// `LARP_DEFER_LISTS=auto`, tells [`adapt`], which may switch who translates.
 pub(crate) fn frame(now: std::time::Instant) {
@@ -1111,8 +1121,13 @@ enum Pressure {
     BoostOnly = 3,
 }
 
+fn can_shed_for(logical: usize, physical: usize, background: usize, fast_cores: bool) -> bool {
+    (background == 0 || fast_cores) && (logical <= 12 || (1..=6).contains(&physical))
+}
+
+#[cfg(test)]
 fn can_shed(logical: usize, physical: usize, background: usize) -> bool {
-    background == 0 && (logical <= 12 || (1..=6).contains(&physical))
+    can_shed_for(logical, physical, background, false)
 }
 
 fn translate_inline(defer: bool, rewriting: bool, pressure: impl FnOnce() -> Pressure) -> bool {
@@ -1344,7 +1359,7 @@ impl StreamPressure {
         }
         let (physical, background) = STREAM_TOPOLOGY.get().copied().unwrap_or_default();
         let logical = translator_logical();
-        if !can_shed(logical, physical, background) {
+        if !can_shed_for(logical, physical, background, fast_cores_enabled()) {
             return Pressure::Calm;
         }
         self.sample(stream_ms(std::time::Instant::now()), legacy_stream_shed(), logical <= 12 && streaming_boost_cap())
@@ -4021,7 +4036,7 @@ impl Batch {
         } else {
             (0, Placed::apart())
         };
-        let closed_us = if trace_us() != 0 { began.elapsed().as_micros() as u64 } else { 0 };
+        let closed_us = began.elapsed().as_micros() as u64;
         Batch { out, slots, pending, priority, placed, placer, lists: lists.len(), began, closed_us }
     }
 
@@ -4221,10 +4236,10 @@ impl Batch {
                 }
             }
             let mut run_inline = |rec: Arc<Recording>| {
-                let start = (threshold != 0).then(std::time::Instant::now);
+                let start = std::time::Instant::now();
                 rec.run_guarded();
-                if let Some(start) = start {
-                    inline_us += start.elapsed().as_micros() as u64;
+                inline_us += start.elapsed().as_micros() as u64;
+                if threshold != 0 {
                     inline_lists += 1;
                 }
             };
@@ -4334,10 +4349,10 @@ impl Batch {
                 let inner = held(&target.inner);
                 if !target.done() && !(gap.is_some() && target.cut.load(Acquire)) {
                     let candidate = tail_boost().map(|tail| (tail, target.owner.load(Acquire)));
-                    let start = (threshold != 0).then(std::time::Instant::now);
+                    let start = std::time::Instant::now();
                     let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
-                    if let Some(start) = start {
-                        sleep_us += start.elapsed().as_micros() as u64;
+                    sleep_us += start.elapsed().as_micros() as u64;
+                    if threshold != 0 {
                         waits += 1;
                     }
                     if !notified {
@@ -4376,6 +4391,9 @@ impl Batch {
         // submits does once the queue has taken these lists: [`Placing`].)
         let total_us = (thin_t0.elapsed().as_micros() as u64).saturating_sub(send_us);
         crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
+        crate::host::note_hitch_us(crate::host::HITCH_THIN_CLOSE, closed_us);
+        crate::host::note_hitch_us(crate::host::HITCH_THIN_INLINE, inline_us);
+        crate::host::note_hitch_us(crate::host::HITCH_THIN_SLEEP, sleep_us);
         if threshold != 0 && total_us >= threshold {
             tracing::info!(
                 total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
@@ -5975,6 +5993,12 @@ mod scheduler_tests {
         assert!(!can_shed(16, 8, 0));
         assert!(!can_shed(12, 6, 2));
         assert!(!can_shed(12, 6, 4));
+        assert!(can_shed_for(8, 4, 4, true));
+        assert!(!can_shed_for(8, 4, 4, false));
+        assert!(!can_shed_for(12, 4, 4, false));
+        assert!(can_shed_for(12, 4, 4, true));
+        assert!(!can_shed_for(16, 8, 4, true));
+        assert!(matches!(mode_label(), "defer" | "inline" | "auto:defer" | "auto:inline"));
     }
 
     #[test]

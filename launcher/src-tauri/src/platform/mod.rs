@@ -27,7 +27,7 @@ pub(crate) fn authorize_update() -> Reply<()> {
     if UPDATES {
         Ok(())
     } else {
-        Err("Use ExVodka GitHub Releases to update manually".into())
+        Err("Use EXJIN GitHub Releases to update manually".into())
     }
 }
 pub(crate) fn runtime_allowed(id: &str) -> bool {
@@ -62,12 +62,12 @@ pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
         update_mode: if UPDATES { "automatic" } else { "manual" },
-        archive: "exvodka-win64.zip",
+        archive: "exjin-win64.zip",
         profile: true,
         agility: true,
         shortcut: true,
         required_checks: vec!["cpu", "gamefiles", "shaders", "shader-folder"],
-        actions: vec!["play", "shaders", "profile", "benchmark"],
+        actions: vec!["play", "shaders", "profile"],
         runtime_dir: root.clone(),
         core: c.paths.larp_exe.clone(),
         shader_dir: root.and_then(|r| crate::pcsetup::resolve_shader_replace_dir(c, &r)),

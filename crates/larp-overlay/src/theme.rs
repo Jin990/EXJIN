@@ -90,21 +90,21 @@ impl Theme {
     }
 
     pub const EMBER: Self = Self {
-        bg: Rgb::hex(0x0c0b0a),
-        panel: Rgb::hex(0x141210),
-        surface: Rgb::hex(0x1c1917),
-        hover: Rgb::hex(0x26221f),
-        line: Rgb::hex(0x2a2522),
-        line_strong: Rgb::hex(0x433b35),
-        fg: Rgb::hex(0xf5f2ee),
-        muted: Rgb::hex(0xa89f96),
-        subtle: Rgb::hex(0x736a62),
-        accent: Rgb::hex(0xf97316),
-        on_accent: Rgb::hex(0x140900),
-        ok: Rgb::hex(0x4ade80),
-        warn: Rgb::hex(0xfbbf24),
+        bg: Rgb::hex(0x0d1118),
+        panel: Rgb::hex(0x151d28),
+        surface: Rgb::hex(0x202b39),
+        hover: Rgb::hex(0x293749),
+        line: Rgb::hex(0x2c3a4a),
+        line_strong: Rgb::hex(0x465a70),
+        fg: Rgb::hex(0xeef3fa),
+        muted: Rgb::hex(0xb0bed0),
+        subtle: Rgb::hex(0x8496ad),
+        accent: Rgb::hex(0x8dc5ff),
+        on_accent: Rgb::hex(0x101c2b),
+        ok: Rgb::hex(0x74d9b5),
+        warn: Rgb::hex(0xf6c77b),
         on_warn: Rgb::hex(0x1a1200),
-        danger: Rgb::hex(0xf87171),
+        danger: Rgb::hex(0xff909d),
     };
 
     const OBSIDIAN: Self = Self {
@@ -197,6 +197,150 @@ impl Theme {
         danger: Rgb::hex(0xff4f79),
     };
 
+    const CRIMSON: Self = Self {
+        bg: Rgb::hex(0x130a0e),
+        panel: Rgb::hex(0x201017),
+        surface: Rgb::hex(0x2b151e),
+        hover: Rgb::hex(0x3a1c28),
+        line: Rgb::hex(0x492232),
+        line_strong: Rgb::hex(0x7f3652),
+        fg: Rgb::hex(0xfff4f5),
+        muted: Rgb::hex(0xd9b6c1),
+        subtle: Rgb::hex(0xa37b88),
+        accent: Rgb::hex(0xff526d),
+        on_accent: Rgb::hex(0x1d060c),
+        ok: Rgb::hex(0x5be0b3),
+        warn: Rgb::hex(0xffca72),
+        danger: Rgb::hex(0xff7d91),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const PEARL_RUBY: Self = Self {
+        bg: Rgb::hex(0xf5f1f2),
+        panel: Rgb::hex(0xffffff),
+        surface: Rgb::hex(0xffffff),
+        hover: Rgb::hex(0xebe3e6),
+        line: Rgb::hex(0xe0d4d8),
+        line_strong: Rgb::hex(0xc492a5),
+        fg: Rgb::hex(0x25161d),
+        muted: Rgb::hex(0x5d3a46),
+        subtle: Rgb::hex(0x80626d),
+        accent: Rgb::hex(0xa41532),
+        on_accent: Rgb::hex(0xfff7f9),
+        ok: Rgb::hex(0x1f7a5a),
+        warn: Rgb::hex(0x87540d),
+        danger: Rgb::hex(0xb31d37),
+        on_warn: Rgb::hex(0xffffff),
+    };
+
+    const OBSIDIAN_SILVER: Self = Self {
+        bg: Rgb::hex(0x111318),
+        panel: Rgb::hex(0x1a1d24),
+        surface: Rgb::hex(0x22262d),
+        hover: Rgb::hex(0x2d333d),
+        line: Rgb::hex(0x353c47),
+        line_strong: Rgb::hex(0x586272),
+        fg: Rgb::hex(0xf5f7fa),
+        muted: Rgb::hex(0xb6c0cf),
+        subtle: Rgb::hex(0x838fa1),
+        accent: Rgb::hex(0xd9dfe8),
+        on_accent: Rgb::hex(0x10141a),
+        ok: Rgb::hex(0x6fd9b2),
+        warn: Rgb::hex(0xf0c97e),
+        danger: Rgb::hex(0xff8e9d),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const MIDNIGHT_GOLD: Self = Self {
+        bg: Rgb::hex(0x15120d),
+        panel: Rgb::hex(0x211c13),
+        surface: Rgb::hex(0x2e2618),
+        hover: Rgb::hex(0x3d321f),
+        line: Rgb::hex(0x493b22),
+        line_strong: Rgb::hex(0x7b6335),
+        fg: Rgb::hex(0xfff4dc),
+        muted: Rgb::hex(0xd4c4a2),
+        subtle: Rgb::hex(0x9c8c6c),
+        accent: Rgb::hex(0xe9bf6c),
+        on_accent: Rgb::hex(0x1a1306),
+        ok: Rgb::hex(0x67d8a8),
+        warn: Rgb::hex(0xf5c35e),
+        danger: Rgb::hex(0xff8f8f),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const ARCTIC_BLUE: Self = Self {
+        bg: Rgb::hex(0x0b1427),
+        panel: Rgb::hex(0x131f36),
+        surface: Rgb::hex(0x1c2944),
+        hover: Rgb::hex(0x253759),
+        line: Rgb::hex(0x2b4069),
+        line_strong: Rgb::hex(0x4e70a8),
+        fg: Rgb::hex(0xf0f6ff),
+        muted: Rgb::hex(0xadc2de),
+        subtle: Rgb::hex(0x7893b8),
+        accent: Rgb::hex(0x8ebeff),
+        on_accent: Rgb::hex(0x0a172b),
+        ok: Rgb::hex(0x63ddb7),
+        warn: Rgb::hex(0xf6ca7c),
+        danger: Rgb::hex(0xff96a4),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const AURORA_VIOLET: Self = Self {
+        bg: Rgb::hex(0x180f22),
+        panel: Rgb::hex(0x261731),
+        surface: Rgb::hex(0x382040),
+        hover: Rgb::hex(0x462850),
+        line: Rgb::hex(0x52305e),
+        line_strong: Rgb::hex(0x845099),
+        fg: Rgb::hex(0xfff2fd),
+        muted: Rgb::hex(0xd6b6d8),
+        subtle: Rgb::hex(0xa27ca6),
+        accent: Rgb::hex(0xf3a8e3),
+        on_accent: Rgb::hex(0x1d0c24),
+        ok: Rgb::hex(0x6de0c2),
+        warn: Rgb::hex(0xffd080),
+        danger: Rgb::hex(0xff8ea5),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const EMERALD_GLASS: Self = Self {
+        bg: Rgb::hex(0x071a17),
+        panel: Rgb::hex(0x0f2722),
+        surface: Rgb::hex(0x16332d),
+        hover: Rgb::hex(0x1f453d),
+        line: Rgb::hex(0x255248),
+        line_strong: Rgb::hex(0x3c8574),
+        fg: Rgb::hex(0xeffff8),
+        muted: Rgb::hex(0xa6d4c5),
+        subtle: Rgb::hex(0x6fa393),
+        accent: Rgb::hex(0x63e4b5),
+        on_accent: Rgb::hex(0x061c15),
+        ok: Rgb::hex(0x63e4b5),
+        warn: Rgb::hex(0xf7cf78),
+        danger: Rgb::hex(0xff99a4),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
+    const SUNSET_COPPER: Self = Self {
+        bg: Rgb::hex(0x1b1210),
+        panel: Rgb::hex(0x281b17),
+        surface: Rgb::hex(0x36231d),
+        hover: Rgb::hex(0x462e26),
+        line: Rgb::hex(0x54372d),
+        line_strong: Rgb::hex(0x8c5d4c),
+        fg: Rgb::hex(0xfff2e7),
+        muted: Rgb::hex(0xd9baa8),
+        subtle: Rgb::hex(0xa3826e),
+        accent: Rgb::hex(0xffb27e),
+        on_accent: Rgb::hex(0x211108),
+        ok: Rgb::hex(0x67d9b0),
+        warn: Rgb::hex(0xffd07a),
+        danger: Rgb::hex(0xff9090),
+        on_warn: Rgb::hex(0x1a1200),
+    };
+
     const ZINC: Self = Self {
         bg: Rgb::hex(0x18181b),
         panel: Rgb::hex(0x1f1f23),
@@ -251,7 +395,7 @@ impl Theme {
         danger: Rgb::hex(0xffffff),
     };
 
-    /// The launcher sends `ember;accent=#f97316;...`. A named preset resets
+    /// The launcher sends `ember;accent=#8dc5ff;...`. A named preset resets
     /// the palette. Apply overrides before choosing text for the coloured fills.
     pub fn parse(spec: &str) -> Self {
         Self::parse_from(spec, Self::EMBER)
@@ -287,6 +431,14 @@ impl Theme {
                     "vice" => Self::VICE,
                     "ocean" => Self::OCEAN,
                     "leonida" => Self::LEONIDA,
+                    "crimson" => Self::CRIMSON,
+                    "pearl" | "pearl-ruby" => Self::PEARL_RUBY,
+                    "obsidian-silver" => Self::OBSIDIAN_SILVER,
+                    "midnight-gold" => Self::MIDNIGHT_GOLD,
+                    "arctic-blue" => Self::ARCTIC_BLUE,
+                    "aurora-violet" => Self::AURORA_VIOLET,
+                    "emerald-glass" => Self::EMERALD_GLASS,
+                    "sunset-copper" => Self::SUNSET_COPPER,
                     "zinc" => Self::ZINC,
                     "chalk" => Self::CHALK,
                     "ink" => Self::INK,
@@ -322,8 +474,10 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 9] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 17] = [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "crimson", "pearl-ruby",
+        "obsidian-silver", "midnight-gold", "arctic-blue", "aurora-violet", "emerald-glass",
+        "sunset-copper", "zinc", "chalk", "ink",
     ];
 
     #[test]
@@ -385,13 +539,13 @@ mod tests {
     #[test]
     fn mouse_accents_follow_the_last_preset_and_valid_overrides() {
         for (spec, expected) in [
-            ("ember", 0xf97316),
+            ("ember", 0x8dc5ff),
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
-            ("vice;accent=#00aacc;ember", 0xf97316),
+            ("vice;accent=#00aacc;ember", 0x8dc5ff),
             ("ocean;accent=#bad;unknown", 0x18e0d0),
             ("vice;accent=#00aacc;accent=#aa4488;accent=oops", 0xaa4488),
         ] {

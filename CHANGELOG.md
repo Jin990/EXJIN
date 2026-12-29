@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.8 — EXJIN Beta: Premium UI & Performance Update
+
+- Integrate the premium launcher dashboard, eight approved glass themes, brand icons, responsive navigation, accessibility controls, and matching overlay polish.
+- Integrate enhanced scheduling and VRAM pressure diagnostics, opt-in hybrid CPU shedding support and the optional RTX 6GB preset adjustments. Preserve other graphics tiers and all original replacement shaders.
+- Harden settings persistence and restrict updates to the official Jin990/EXJIN repository.
+- Automated Windows, Linux portable, native launcher and offline validation passed on the integration source. Limited owner gameplay testing on RTX 3050 Laptop 6 GB revealed preset flickering, VRAM/RAM pressure, rendering delays and distant texture issues. Console-default manual settings reduced widespread flickering; frame generation off reduced observed VRAM and vegetation flicker. See [beta notes and recommended settings](docs/releases/v0.1.8-beta.md). This is not stable-release qualification.
+
+## 0.1.7 — EXJIN Premium Glass, RTX 6GB Preset & Full Isolation
+
+- Replace launcher, boot splash, and Windows executable/shortcut icons with the new EXJIN logo.
+- Isolate `EXJIN` side-by-side from `VODKA` and `ExVodka` (`app.jin990.exjin`, `exjin-config.json`, `exjin-portable.txt`, isolated `exjin/` data/cache/bindings, and separate `$LOCALAPPDATA\EXJIN` install directory).
+- Add 8 glossy themes (`crimson`, `pearl-ruby`, `obsidian-silver`, `midnight-gold`, `arctic-blue`, `aurora-violet`, `emerald-glass`, `sunset-copper`) and 6 graphics presets (`Max FPS`, `Performance`, `RTX 6GB`, `Balanced`, `Quality`, `Ultra Quality`) with in-place `RTX 6GB` profile reuse and distant/side object mip-bias blur fix.
+- Preserve all 184 original packaged replacement shaders unchanged and restrict updates to `Jin990/EXJIN`.
+
+## 0.1.5 — EXJIN identity
+
+- Rename new release executables to `exjin.exe` and `exjin-launcher.exe`, installer to `EXJIN-Setup.exe` and packages to `exjin-*`. Prior versions retain original names; verified sibling path migration keeps profiles intact.
+
+**Experimental UI-only release candidate.**
+
+- EXJIN display branding, a new XJ mark and a graphite/ice-blue default palette in the launcher and F9/F10 overlays. Saved alternative themes and custom colors remain supported.
+- Cleaner flat controls and a simplified System navigation without the Benchmark tab. Benchmark internals remain available for developer qualification.
+- Existing configuration paths, application identifier, gameplay settings and graphics defaults remain unchanged for in-place upgrade compatibility. Replacement shaders are verified by the existing release pipeline. A rebuilt runtime may require cache warm-up; gameplay and Windows visual qualification are pending.
+
 ## 0.1.4
 
 **Experimental testing release candidate.**

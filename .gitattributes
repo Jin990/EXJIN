@@ -1,0 +1,24 @@
+# Deterministic source and fixture bytes across Windows and Linux.
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.hlsl text eol=lf
+*.hlsli text eol=lf
+*.ts text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.ps1 text eol=crlf
+*.nsi text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.dxil binary
+*.ico binary
+*.png binary
+*.woff2 binary
+*.zip binary
+*.exe binary
+*.dll binary

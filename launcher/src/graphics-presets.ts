@@ -1,8 +1,9 @@
 import { t } from './i18n'
-import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
+import { flushPendingWrites } from './flush'
+import { flushSettingWrites, forkDefaultProfile, reportSaveFailure, saveConfig } from './persistence'
 import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
 import { state } from './state'
-import type { LaunchOptions, Values } from './types'
+import type { Config, LaunchOptions, Values } from './types'
 import { views } from './views'
 
 export type GraphicsPreset = {
@@ -10,15 +11,205 @@ export type GraphicsPreset = {
   settings: Values
 }
 
-const profiles = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
-  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    hint: 'Smooth FPS with clean visuals.' },
-  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    hint: 'Best mix of sharpness and FPS.' },
-  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
-    hint: 'Full draw distance, crowds, and sharp upscaling.' },
+const QUALITY_OVERRIDE_KEYS = [
+  'bvh_quality',
+  'rt_directional_shadows',
+  'global_illumination_quality',
+  'reflection_quality',
+  'mirror_quality',
+  'directional_shadow_quality',
+  'local_shadow_quality',
+  'shadow_soft_shadows',
+  'lighting_quality',
+  'particle_quality',
+  'subsurface_scatter_quality',
+  'tessellation',
+  'texture_quality',
+  'volumetrics_quality',
+  'water_quality',
+  'alpha_transmission',
+  'decal_quality',
+  'deepsurface_quality',
+  'fur_display_quality',
+  'hair_gpu_memory_budget',
+  'hair_simulation_quality',
+  'texture_streaming_quality',
+  'ped_max_texture_quality',
+  'ped_prop_max_texture_quality',
+  'pom_quality',
+  'shadow_alpha_shadow_quality',
+  'shadow_grass_shadows',
+  'tree_quality',
+  'imposter_quality',
+  'vehicle_max_texture_quality',
+  'volumetrics_lighting_quality',
+  'water_lighting_quality',
+  'water_simulation_quality',
+  'water_surface_wave_sim_quality',
+  'water_tessellation_quality',
+  'weapon_max_texture_quality',
+  'timecycle_quality',
+] as const
+
+type TierLevel = 'low' | 'medium' | 'high' | 'ultra'
+
+const RESET_TEX_LOD_SCALES: Values = {
+  tex_lod_scale_lod: 'default',
+  tex_lod_scale_slod1: 'default',
+  tex_lod_scale_slod2: 'default',
+  tex_lod_scale_buildings: 'default',
+  tex_lod_scale_objects: 'default',
+  tex_lod_scale_hd: 'default',
+  manual_mip_bias: '0',
+}
+
+function buildTierEngineOverrides(id: string, tier: TierLevel): Values {
+  const out: Values = { ...RESET_TEX_LOD_SCALES }
+  for (const key of QUALITY_OVERRIDE_KEYS) out[key] = tier
+  if (id === 'max-fps') {
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off',
+      shadow_long_shadows: 'off',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'off',
+      map_msaa: 'off',
+      vrs_enabled: 'on',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '2',
+      directional_screen_space_shadow_quality: '0',
+      vehicle_hd_count: '0',
+      grass_lod: '0.5',
+      tex_lod_scale_global: '0.5',
+    })
+  } else if (id === 'performance' || id === 'rtx-6gb') {
+    // Mostly low engine overrides with selective medium textures & streaming so objects stay crisp.
+    for (const key of [
+      'texture_quality',
+      'texture_streaming_quality',
+      'ped_max_texture_quality',
+      'vehicle_max_texture_quality',
+      'weapon_max_texture_quality',
+    ] as const) out[key] = 'medium'
+    if (id === 'rtx-6gb') {
+      out.lighting_quality = 'medium'
+      out.reflection_quality = 'medium'
+    }
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off',
+      shadow_long_shadows: 'off',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'off',
+      map_msaa: 'off',
+      vrs_enabled: 'on',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '1',
+      directional_screen_space_shadow_quality: '1',
+      vehicle_hd_count: id === 'rtx-6gb' ? '0' : '1',
+      grass_lod: '0.75',
+      tex_lod_scale_global: id === 'rtx-6gb' ? '1' : '0.75',
+    })
+  } else if (id === 'balanced') {
+    Object.assign(out, {
+      full_reflections: 'off',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '1',
+      vehicle_hd_count: '1',
+      grass_lod: '1',
+      tex_lod_scale_global: '1',
+    })
+  } else if (id === 'quality') {
+    Object.assign(out, {
+      full_reflections: 'on',
+      rt_lod_light_shadows: 'on',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'off',
+      volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '2',
+      vehicle_hd_count: '2',
+      grass_lod: '1',
+      tex_lod_scale_global: '1',
+    })
+  } else {
+    // Ultra Quality: max out every supported quality and detail setting.
+    Object.assign(out, {
+      full_reflections: 'on',
+      rt_lod_light_shadows: 'on',
+      rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on',
+      shadow_long_shadows: 'on',
+      shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'on',
+      volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on',
+      map_msaa: 'on',
+      vrs_enabled: 'off',
+      async_compute_enabled: 'on',
+      damage_models_enabled: 'on',
+      decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '3',
+      vehicle_hd_count: '2',
+      grass_lod: '1.5',
+      tex_lod_scale_global: '1.5',
+    })
+  }
+  return out
+}
+
+const profiles: {
+  id: string; label: string; mode: string; draw: string; lod: string; density: string
+  texture: string; sharpness: string; aniso: string; engineTier: TierLevel; hint: string
+}[] = [
+  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', lod: '0.5', density: '40%',
+    texture: '2 levels down', sharpness: 'sharp', aniso: 'off', engineTier: 'low',
+    hint: 'Low across main and advanced engine overrides for maximum FPS.' },
+  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', lod: '0.75', density: '50%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
+    hint: 'Mostly low engine overrides with medium textures and streaming.' },
+  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '60%', lod: '1', density: '25%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
+    hint: 'Tuned for 6 GB VRAM: updates the existing RTX 6GB profile in place without duplicating it.' },
+  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', lod: '1', density: '75%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'medium',
+    hint: 'Medium across engine overrides with full draw distance and sharp textures.' },
+  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', lod: '1', density: '100%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'high',
+    hint: 'High across main and advanced engine overrides.' },
+  { id: 'ultra-quality', label: 'Ultra Quality', mode: 'quality', draw: '100%', lod: '1.5', density: '100%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'ultra',
+    hint: 'Ultra/maxed across every supported engine override for high-end GPUs.' },
 ]
 
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0
@@ -102,11 +293,17 @@ function proDetailScore(detail: Values): number {
 
 function activeProDetail(): Values | undefined {
   if (state.config.launch.console !== 'series-x') return undefined
+  if (graphicsPresets().some(matchesPreset)) {
+    return undefined
+  }
   // Pro is stored as Series X plus overrides, with no separate profile ID.
   // A majority distinguishes a customized Pro from isolated Series X tweaks.
   const current = proDetailScore(proDetail)
   if (currentProTracked()) {
     return current > Object.keys(proDetail).length / 2 ? proDetail : undefined
+  }
+  if (settingValue('bvh_quality') !== 'ultra') {
+    return undefined
   }
   const legacy = proDetailScore(legacyProDetail)
   if (legacy > current && legacy > Object.keys(legacyProDetail).length / 2) {
@@ -168,9 +365,12 @@ export function graphicsPresets() {
   return profiles.map(profile => {
     const settings: Values = {
       ...fg.settings,
+      ...buildTierEngineOverrides(profile.id, profile.engineTier),
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
-      texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
-      draw_scale: profile.draw, lod_scale: 'default',
+      texture_detail: profile.texture,
+      texture_sharpness: profile.sharpness,
+      anisotropic_filtering: profile.aniso,
+      draw_scale: profile.draw, lod_scale: profile.lod,
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
@@ -190,12 +390,96 @@ export function needsMoreVram(id: string): boolean {
   return id === 'ps5-pro' && bytes != null && bytes > 0 && bytes < 11.5 * 2 ** 30
 }
 
-export function applyPreset({ launch, settings }: GraphicsPreset, label?: string): void {
-  if (Object.keys(launch).length) {
-    Object.assign(state.config.launch, launch)
-    void saveConfig(Object.keys(settings).length ? undefined : label).catch(() => undefined) // saveConfig reports the error.
+/** A preset spans launch JSON and settings.ini. Never submit the INI batch
+ * until the launch write succeeds, and never let close or Play overtake it. */
+export function applyPreset(
+  { launch, settings }: GraphicsPreset,
+  label?: string,
+  stage?: () => void,
+  committed?: () => void,
+): Promise<boolean> {
+  if (state.editingProfile) return Promise.resolve(false)
+  state.editingProfile = true
+  views.updateChrome?.()
+  const run = async (): Promise<boolean> => {
+    // Finish earlier debounced edits before taking the rollback snapshot.
+    try {
+      await flushPendingWrites(false)
+    } catch {
+      // The ordinary save queue already reports its failure. Do not begin the preset.
+      return false
+    }
+
+    const oldProfile = state.config.activeProfile
+    const oldProfiles = cloneProfiles(state.config.profiles)
+    const oldLaunch = { ...state.config.launch }
+    const oldValues = { ...state.values }
+    const oldHistory = historyEntry && { ...historyEntry }
+    let configSaved = false
+    try {
+      stage?.()
+      // A settings-only preset can also cause Default to fork. Include the
+      // fork in the config write above the INI write, so it is compensated
+      // if the INI batch fails.
+      if (state.config.activeProfile === 'Default' && Object.entries(settings)
+        .some(([key, value]) => value !== 'default' && state.definitions?.get(key)?.inProfiles !== false)) {
+        forkDefaultProfile()
+      }
+      Object.assign(state.config.launch, launch)
+      if (Object.keys(launch).length || oldProfile !== state.config.activeProfile) {
+        await saveConfig(Object.keys(settings).length ? undefined : label)
+        configSaved = true
+        await state.configQueue
+      }
+      const beforeFailure = state.lastSaveFailure
+      const beforeError = state.saveError
+      await applyPresetSettings(settings, label)
+      if (state.lastSaveFailure && state.lastSaveFailure !== beforeFailure) {
+        throw state.lastSaveFailure.error
+      }
+      if (state.saveError && state.saveError !== beforeError) throw state.saveError.message
+      committed?.()
+      return true
+    } catch (error) {
+      // saveConfig returns the raw write; its reporting queue settles afterward.
+      await state.configQueue
+      state.config.activeProfile = oldProfile
+      state.config.profiles = oldProfiles
+      state.config.launch = oldLaunch
+      state.values = oldValues
+      historyEntry = oldHistory
+      state.pendingSettingWrites = {}
+      state.settingsRequest++ // Ignore any reload started before compensation.
+      if (configSaved) {
+        try {
+          // Restoring Default must not auto-fork into a new profile.
+          await saveConfig(undefined, undefined, undefined, true)
+          await state.configQueue
+        } catch (rollbackError) {
+          await state.configQueue
+          error = `${String(error)}; ${String(rollbackError)}`
+          // Disk and UI may differ. Prevent Play/updates until the launcher
+          // has been restarted and its actual saved configuration reloaded.
+          state.presetRollbackFailure = { error }
+        }
+      }
+      // Never offer a retry of only one half of the failed transaction.
+      reportSaveFailure(error)
+      return false
+    }
   }
-  void applyPresetSettings(settings, label)
+  const work = run().finally(() => {
+    state.editingProfile = false
+    state.presetQueue = undefined
+    state.runtimeAuto?.settled()
+    views.refreshProfileControls?.()
+    views.refreshSettingsViewPreservingFocus()
+    views.updateChrome?.()
+  })
+  // The close/launch drain observes this promise without recursively calling
+  // itself during the earlier-write drain above.
+  state.presetQueue = work.then(() => undefined, error => { reportSaveFailure(error) })
+  return work
 }
 
 export function applyPresetSettings(settings: Values, label?: string): Promise<void> {
@@ -275,60 +559,104 @@ export function customPreset(): GraphicsPreset | undefined {
   }
 }
 
-export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): void {
-  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  const undo = presetUndo(edit)
-  const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
-  const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
-  if (state.config.activeProfile === 'Default') forkDefaultProfile()
-  if (leavingCustom) rememberCustom(undo)
-  historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
-  applyPreset(edit, label)
-  views.refreshSettingsViewPreservingFocus()
+function ensureNamedProfile(name: string): void {
+  const previous = state.config.activeProfile
+  if (previous?.toLowerCase() === name.toLowerCase()) return
+  const existing = Object.keys(state.config.profiles).find(
+    key => key.toLowerCase() === name.toLowerCase(),
+  )
+  // The active profile is represented by launch + settings.ini, not by a
+  // continuously updated entry in profiles. Preserve it before redirecting.
+  if (previous && previous !== 'Default') {
+    state.config.profiles[previous] = {
+      launch: { ...state.config.launch },
+      settings: Object.fromEntries(Object.entries(state.values)
+        .filter(([key]) => state.definitions?.get(key)?.inProfiles !== false)),
+    }
+  }
+  if (existing) {
+    state.config.activeProfile = existing
+  } else {
+    state.config.profiles[name] = {
+      launch: { ...state.config.launch },
+      settings: { ...state.values },
+    }
+    state.config.activeProfile = name
+  }
+}
+
+function cloneProfiles(profiles: Config['profiles'] | undefined): Config['profiles'] {
+  return Object.fromEntries(
+    Object.entries(profiles ?? {}).map(([name, profile]) => [name, {
+      launch: { ...profile.launch },
+      settings: { ...profile.settings },
+    }]),
+  )
+}
+
+export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): Promise<boolean> {
+  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return Promise.resolve(false)
+  let originalCustom: GraphicsPreset | undefined
+  return applyPreset(edit, label, () => {
+    const undo = presetUndo(edit)
+    const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
+    const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
+    if (tier === 'rtx-6gb') {
+      ensureNamedProfile('RTX 6GB')
+    } else if (state.config.activeProfile === 'Default') {
+      forkDefaultProfile()
+    }
+    if (leavingCustom) originalCustom = undo
+    historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
+  }, () => {
+    // Updating the recovery snapshot before both writes commit would replace
+    // a previously saved custom mix when the new preset actually failed.
+    if (originalCustom) rememberCustom(originalCustom)
+  })
 }
 
 // The saved values the console row's Pro replaced, given back once when the row leaves Pro.
 // Only keys still at their Pro value use them.
 let beforePro: { profile: string; dataDir: string; settings: Values } | undefined
 
-export function applyConsoleProfile(id: string): void {
+export async function applyConsoleProfile(id: string): Promise<void> {
   if (!['series-s', 'series-x', 'ps5-pro'].includes(id)) return
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
   const edit = consoleProfileEdit(id)
   const entering = id === 'ps5-pro' && activeConsoleProfile() !== 'ps5-pro'
   const replaced = entering ? presetUndo(edit).settings : undefined
   const { activeProfile, paths: { dataDir } } = state.config
-  if (id !== 'ps5-pro' && beforePro?.profile === activeProfile && beforePro.dataDir === dataDir) {
+  const leaving = id !== 'ps5-pro' && beforePro?.profile === activeProfile && beforePro.dataDir === dataDir
+  if (leaving && beforePro) {
     // Only keys still at their Pro value are in the edit; edits made under Pro stay.
     for (const key of Object.keys(edit.settings)) {
       const value = beforePro.settings[key]
       if (value && value !== 'default') edit.settings[key] = value
     }
-    // Once: no control returns to Pro after the row leaves it, so later values would be stale.
-    beforePro = undefined
   }
-  applyWithUndo(edit, t('Console profile'))
-  // After the edit, which may have forked the Default profile.
-  if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
+  if (await applyWithUndo(edit, t('Console profile'))) {
+    if (leaving) beforePro = undefined
+    // After the edit, which may have forked the Default profile.
+    if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
+  }
 }
 
-export function applyGraphicsPreset(id: string): void {
+export async function applyGraphicsPreset(id: string): Promise<void> {
   if (id === 'custom') {
     const saved = customPreset()
-    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(saved, t('Custom'))
+    if (saved && graphicsPresets().some(matchesPreset)) await applyWithUndo(saved, t('Custom'))
     return
   }
   const preset = graphicsPresets().find(item => item.id === id)
-  if (preset) applyWithUndo(preset, t(preset.label), id)
+  if (preset) await applyWithUndo(preset, t(preset.label), id)
 }
 
-export function undoGraphicsPreset(): void {
+export async function undoGraphicsPreset(): Promise<void> {
   const entry = presetHistory()
   if (!entry?.undo || state.editingProfile) return
-  for (const key of presetOverrides()) delete entry.undo.settings[key]
-  applyPreset(entry.undo, t('Undo'))
-  entry.undo = undefined
-  views.refreshSettingsViewPreservingFocus()
+  const settings = { ...entry.undo.settings }
+  for (const key of presetOverrides()) delete settings[key]
+  await applyPreset({ launch: entry.undo.launch, settings }, t('Undo'), undefined, () => { entry.undo = undefined })
 }
 
 export function experimentalOverrides(): string[] {
@@ -339,8 +667,7 @@ export function experimentalOverrides(): string[] {
     .map(def => def.key)
 }
 
-export function resetExperimental(): void {
+export async function resetExperimental(): Promise<void> {
   const settings = Object.fromEntries(experimentalOverrides().map(key => [key, 'default']))
-  applyPreset({ launch: {}, settings }, t('Reset'))
-  views.refreshSettingsViewPreservingFocus()
+  await applyPreset({ launch: {}, settings }, t('Reset'))
 }

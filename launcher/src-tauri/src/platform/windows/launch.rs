@@ -69,7 +69,7 @@ impl RunningChild {
     ) -> Result<Self> {
         use anyhow::Context;
         Ok(Self {
-            child: installation.spawn(cmd).context("Starting exvodka.exe")?,
+            child: installation.spawn(cmd).context("Starting exjin.exe")?,
             stop_deadline: None,
         })
     }

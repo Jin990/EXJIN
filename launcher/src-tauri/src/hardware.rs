@@ -3,6 +3,13 @@ use serde::{Deserialize, Serialize};
 pub(crate) use crate::platform::detect;
 pub(crate) use detect as for_diagnostics;
 
+#[cfg(windows)]
+pub(crate) use crate::platform::detect_for_runner;
+#[cfg(not(windows))]
+pub(crate) fn detect_for_runner(_: Option<&std::path::Path>) -> Hardware {
+    detect()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AdditionalAdapter {

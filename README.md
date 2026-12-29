@@ -1,53 +1,90 @@
 # EXJIN
 
-[Latest release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
+[Latest stable release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
 
-EXJIN is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
+EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
-## Current stable release — v0.1.4 (ExVodka)
+## v0.1.8 Beta — Premium UI & Performance Update
 
-The current stable release line is **v0.1.4**, published under the legacy ExVodka identity. It is the recommended existing release for users who want to try EXJIN without installing the experimental v0.1.5 candidate. [Download v0.1.4](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+The current development version is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download the beta manually from [Releases](https://github.com/Jin990/EXJIN/releases) once its checked binary assets are available. The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
 
-### Budget gaming laptop — owner-reported gameplay test
+**Experimental pre-release.** This beta has passed automated Windows, Linux portable, native launcher and offline validation. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
-| Test hardware / metric | Observed result |
+## What's new
+
+- Redesigned launcher dashboard and navigation, metallic EXJIN branding, eight glass themes, palette customization and accessibility controls.
+- Six graphics tiers and Custom controls, including an optional RTX 6 GB profile; no automatic startup tuning.
+- F9 and F10 overlay polish, improved percentage and pending-setting readback.
+- More reliable preset/configuration persistence and an updater restricted to the official Jin990/EXJIN repository.
+- Additional frame-time, CPU scheduling and VRAM-pressure diagnostics, plus opt-in hybrid CPU scheduling support. No claim of a measured universal FPS gain.
+- Original replacement shader tree preserved; compatible existing EXJIN shader and pipeline caches can be reused.
+
+## Owner-reported gameplay testing (29 December 2026)
+
+| Hardware | Configuration |
 | --- | --- |
-| GPU | NVIDIA GeForce RTX 3050 Laptop GPU (6 GB VRAM) |
+| GPU | NVIDIA GeForce RTX 3050 Laptop, 6 GB VRAM |
 | CPU | Intel Core i5-13420H |
-| System RAM | 16 GB |
-| Real rendering FPS (before frame generation) | Approximately 14–22 FPS |
-| Observed VRAM consumption | Below 4.5 GB during the reported test |
+| RAM | 16 GB DDR5-4800 |
+| OS / driver | Windows 11 / NVIDIA 621.47 |
+| Output resolution | 1680 × 1050 |
+| Console / upscaler | Series S / DLSS Performance, model K |
 
-The project owner tested gameplay on this budget gaming laptop and reported that the release was working. The results demonstrate that playable operation is possible on this configuration despite its VRAM being below the upstream recommendation. These are owner-reported observations, not independently reproduced benchmarks or a guarantee for all low-end systems. Exact test duration, scene selection, driver version, graphics settings and frame-generation output were not recorded for this report. The VRAM figure is an observation, not a guaranteed maximum in every scene.
+| Observation | XeSS 2× FG | FG off |
+| --- | --- | --- |
+| Native FPS while driving | ~14–21 | ~16–22 |
+| Displayed FPS, sampled XeSS logs | ~36–43 | Native FPS |
+| Observed dedicated VRAM | ~4.9–5.1 GB | ~3.9–4.2 GB |
+| Observed real frame time | ~47–68 ms | ~45–62 ms |
 
-The stable designation refers to the existing release channel and reported working configuration, not a guarantee of crash-free gameplay. The upcoming v0.1.5 rebrand remains under validation and is not covered by these results.
+These are short, owner-reported playtests and diagnostic excerpts, not matched-scene benchmarks. One FG-off stationary observation reached 26 native FPS. Frame generation does not increase native simulation/rendering FPS. The earlier aggressive RTX 6 GB preset reached about 5.6 GB VRAM. VRAM readings are not hard caps.
 
-## Development status — experimental testing launcher
+## Known issues and workarounds
 
-> **EXJIN is still in active development and is not fully optimized.** You may experience stuttering, FPS drops, shader compilation delays, graphical glitches, startup failures or crashes. Performance varies by hardware, drivers and settings. We are working to improve stability, compatibility and performance over time.
+- Widespread distant texture flickering was observed with Max FPS, Performance and RTX 6 GB presets. Resetting advanced Engine Overrides to **Console/default**, then using manual settings, substantially reduced it in the reported tests. The exact trigger is still under investigation.
+- Vegetation shimmer was observed with XeSS 2×; it was not observed in a subsequent FG-off run. Distant trees can still look like flat imposters, and textures and objects may stream slowly while driving.
+- Dull textures, excessive sunlight/headlight glare, high memory usage, low native FPS, occasional pipeline stalls and longer frame intervals are still possible. The logs showed deferred-rendering waits and RAM pressure; these are investigation leads, not proven fixes.
+- Linux has automated build validation but has not received equivalent physical gameplay testing. Other GPU models, AMD and Intel GPU performance and stability are not established by the laptop test.
 
-The current goal is to retain the original VODKA rendering behavior and settings while developing independent launcher branding and updates. This is not a claim of improved FPS or complete feature parity. GPUs with 6 GB VRAM are below the upstream recommendation and may experience additional memory pressure.
+## Recommended starting settings
 
-## Features
+Use manual settings, not the aggressive preset buttons, if flickering appears. Stop the game, open **Settings → Advanced → Engine Overrides**, reset that section, and set the options below. Restart the game after changing startup graphics options.
 
-- Independent launcher, configuration and release channel.
-- Graphics profiles, shader preparation, performance diagnostics and controller configuration inherited from upstream.
-- Support for compatible DLSS, XeSS and FSR options, subject to hardware and runtime availability.
-- In-launcher release checking and checksum-verified updates.
+| Setting | Tested: RTX 3050 6 GB | Suggested: 8 GB GPU | Suggested: high-end 12–16+ GB GPU |
+| --- | --- | --- | --- |
+| Console profile | Series S | Series S initially; try X with headroom | Series X |
+| Output resolution | 1680 × 1050 | 1920 × 1080 | 2560 × 1440 initially |
+| Upscaler | DLSS Performance, K | DLSS Balanced or supported equivalent | DLSS Quality or supported equivalent |
+| Texture detail | 1 level down | Full, reduce if memory pressure | Full |
+| Texture sharpness | Sharp | Sharp; try Soft if shimmering | Sharp; try Soft if shimmering |
+| 16× anisotropic filtering | On | On | On |
+| Draw distance | 60% | 80% | 100% |
+| Pedestrians / traffic | 25% / 25% | 50% / 50% | 75–100% / 75–100% |
+| Frame generation | Off initially; XeSS 2× optional | Off initially; optional supported 2× | Off initially; optional supported 2× |
+| Ray reconstruction | Off | Off initially | Off initially; optional if supported |
+| Engine Overrides / manual texture bias | Console/default / 0 | Console/default / 0 | Console/default / 0 |
+| Launcher texture LOD bias | Default | Default | Default |
+| Shader preparation / on-demand compilation | Full / Off | Full / Off | Full / Off |
+| VRAM / streaming budgets | Default | Default | Default |
 
-## Feedback and known limitations
+The 8 GB and high-end columns are untested suggestions, not guaranteed performance figures or automatic profiles. Use the hardware-supported upscaler and frame generator (DLSS on compatible NVIDIA RTX hardware, alternatives where supported). Increase settings gradually while monitoring native FPS, memory headroom and visual stability. For 4 GB GPUs this beta is not recommended without further testing. Leave other options at their defaults; the measured laptop profile also used Reflex Boost, a 30 FPS target, five subrender workers, 16 MiB texture cache and gamma 20. Gamma 20 is a test detail, not a fix for lighting.
 
-Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues). Include your EXJIN version, GPU, driver, RAM, settings, reproduction steps and sanitized diagnostics. Do not upload game files, private information or saves. Community testing and constructive feedback are welcome.
 
-## Platform support and release status
 
-**Windows 10/11 (64-bit) is the primary development and testing platform.** Linux is a secondary compatibility target; native launcher and gameplay qualification are still in progress. macOS is not currently supported.
+## Download and installation
 
-EXJIN is the new project identity. The v0.1.5 rebrand is being validated in [pull request #1](https://github.com/Jin990/EXJIN/pull/1). Until that candidate is qualified, existing releases retain their original legacy filenames and installation instructions. Do not rename legacy executables or install an unverified candidate.
+1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.8 Beta when its checked release assets are published; the stable/latest link intentionally remains separate.
+2. Download `EXJIN-Setup.exe` or `exjin-win64.zip` and `SHA256SUMS.txt` for the selected beta. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>`. Older legacy releases use their own original asset names.
+3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
+4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
 
-## Requirements
+The Windows updater checks only published stable releases in the official repository; GitHub pre-releases are manual opt-in and do not supersede the stable update channel. Linux uses the manual update path.
+
+## Platform support and requirements
+
+Windows 10/11 (64-bit) is primary. Linux is a secondary compatibility target; automated portable/native validation is not physical gameplay qualification. macOS is not currently supported.
 
 - Windows 10/11 (64-bit), x86-64-v3 CPU with AVX2.
 - NVIDIA RTX or AMD Radeon RX 6000+; upstream recommends at least 8 GB VRAM. AMD support is experimental.
@@ -55,14 +92,9 @@ EXJIN is the new project identity. The v0.1.5 rebrand is being validated in [pul
 - Microsoft Edge WebView2 and Direct3D 12 Agility SDK. Optional upscaling and controller runtimes are managed by the launcher.
 - Your own lawfully obtained compatible title files and sufficient free storage.
 
-## Download and install
+## Feedback
 
-1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Private drafts require authorized GitHub access. Public releases are listed under Latest. Download only the package for the intended version.
-2. Download the installer and SHA256SUMS.txt from the selected release. For v0.1.5 and later, the intended installer is `EXJIN-Setup.exe`; earlier releases use `ExVodka-Setup.exe`. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <installer-path>`.
-3. Use the installer’s dedicated application directory. Launch the installed launcher, select your game folder, and configure settings for your own hardware. Existing installations should retain their current directory and configuration.
-4. Keep EXJIN's data, cache, settings and bindings separate. Copy saves rather than sharing writable save directories. Do not install into the original VODKA or game folder.
-
-EXJIN checks its own GitHub releases in the launcher. Public stable releases need no GitHub account or CLI. Private test drafts use an authenticated GitHub CLI. Updates verify SHA-256 and paired executable versions; they preserve the data, cache, settings and runtime folders. Never update an original Vodka installation with EXJIN packages.
+Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues), including the EXJIN version, GPU, driver, RAM, graphics settings and sanitized diagnostics. Do not upload title files, personal information, caches or saves. See the [beta notes](docs/releases/v0.1.8-beta.md) for the full limitations and upcoming work.
 
 ## Credits and disclaimer
 
@@ -75,10 +107,9 @@ EXJIN is not affiliated with or endorsed by Rockstar Games, Take-Two, NVIDIA, AM
 Use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, Node.js 24, pnpm 11.21.0, DXC and NSIS. Run `scripts/build-release.ps1` from a clean checkout, or use the manual GitHub Actions build once free runner quota is confirmed.
 
 
-### Windows builds and release qualification
+### Source provenance and release qualification
 
-EXJIN is a GPL-3.0 fork with independent launcher branding and settings. Version 0.1.2 was a byte-identical upstream core reference; version 0.1.3 rebuilds the runtime from this source with independent branding, and packages the 184 original replacement shaders from the upstream ZIP with SHA-256 `8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c`. Original upstream attribution is retained. Both project executables are compiled from this checkout for 0.1.3. The runtime is not byte-identical to the old executable; driver cache warm-up and gameplay must be tested. The imported upstream source is retained in the repository history. A match of core and shader-pack hashes is not a gameplay qualification. Do not distribute the private test build until corresponding-source provenance and runtime tests are complete.
+The v0.1.8 beta source is a verified snapshot of integration commit `ea0737b2bbe62bc071a26c2dca23f248f589679b` (FK and MK integration contributions), with public documentation updated. All source/build inputs are preserved from that tested revision; private handover documentation is excluded. The original upstream source and credits remain in repository history. Windows, Linux portable, native launcher and offline checks completed successfully for that integration revision. Only limited Windows hardware gameplay testing has been performed. No universal hardware or stable-release qualification is claimed.
 
-To reproduce with the verified archive locally: ` .\\scripts\\build-release.ps1 -ReferenceZip <path-to-verified-zip> -RebuildReferenceCore `.
+The original replacement shader tree remains unchanged, including the 184 packaged original replacement shaders from the verified upstream reference ZIP. Build from a clean checkout using the documented scripts and verified reference input. The production workflow creates drafts only; do not bypass checksum, package or human review gates. Publish a reviewed beta as a pre-release, never as Latest; stable promotion requires separate qualification.
 
-Release workflow: a new version is a draft by default. Test it first, then publish that draft using GitHub Releases and select **Set as the latest release**. Future builds derive their release tag from the launcher version rather than a hardcoded version. Do not publish an unqualified build.

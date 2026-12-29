@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ExVodka",
-  "version": "0.1.4",
-  "identifier": "app.jin990.exvodka",
+  "productName": "EXJIN",
+  "version": "0.1.8",
+  "identifier": "app.jin990.exjin",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,13 +13,13 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "ExVodka",
+      "title": "EXJIN",
       "decorations": false,
       "width": 1040,
       "height": 700,
       "minWidth": 820,
       "minHeight": 560,
-      "backgroundColor": "#0c0b0a"
+      "backgroundColor": "#0d1118"
     }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src ipc: http://ipc.localhost"

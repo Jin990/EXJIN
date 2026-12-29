@@ -196,17 +196,17 @@ pub(super) fn build(
             warp,
             display,
             nvidia_arch: || {
-                let hw = crate::hardware::detect();
+                let hw = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe));
                 (hw.vendor_id == Some(0x10de)).then_some(hw.arch)
             },
         },
     )
 }
 
-struct LaunchAdapter<'a> {
+struct LaunchAdapter<'a, F> {
     warp: Option<&'a std::ffi::OsStr>,
     display: Option<(u32, u32)>,
-    nvidia_arch: fn() -> Option<String>,
+    nvidia_arch: F,
 }
 
 // Windows normally inherits unmanaged variables without copying them
@@ -245,7 +245,7 @@ fn build_for_adapter(
     root: &Path,
     kind: Kind,
     write: bool,
-    adapter: LaunchAdapter<'_>,
+    adapter: LaunchAdapter<'_, impl FnOnce() -> Option<String>>,
 ) -> Result<Command> {
     let LaunchAdapter {
         warp,
@@ -291,7 +291,7 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to exvodka.exe ({}). Extract the full exvodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to exjin.exe ({}). Extract the full exjin-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -618,7 +618,7 @@ mod sdl_switch_tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("exvodka.exe"),
+                larp_exe: root.join("exjin.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

@@ -36,7 +36,7 @@ fn playtest_migrates_legacy_launch_settings_like_gui_without_saving() {
         cfg.launch.subrender_workers = workers;
         cfg.launch.rain_fix = false;
         cfg.rain_fix_default_v090 = false;
-        let path = root.join("exvodka-config.json");
+        let path = root.join(crate::config::CONFIG_FILE);
         let original = serde_json::to_vec(&cfg).unwrap();
         fs::write(&path, &original).unwrap();
         let saved = Config::read_saved(root).unwrap().unwrap();
@@ -59,7 +59,7 @@ fn truekeys_requires_both_loaders_and_the_ini() {
     let original = game.join("amd_fidelityfx_loader_xbox_original.dll");
     let loader = game.join("amd_fidelityfx_loader_xbox.dll");
     let check = |dir: &Path, expected: bool| {
-        let mut child = command("exvodka.exe");
+        let mut child = command("exjin.exe");
         assert_eq!(
             apply_truekeys_compat(&mut child, Kind::Play, dir, None),
             expected
@@ -110,7 +110,7 @@ fn truekeys_preserves_user_overrides_and_skips_non_play_commands() {
         (Kind::Profile, None),
         (Kind::Shaders, None),
     ] {
-        let mut child = command("exvodka.exe");
+        let mut child = command("exjin.exe");
         assert!(!apply_truekeys_compat(
             &mut child,
             kind,
@@ -127,7 +127,7 @@ fn title_executable_is_never_the_runner_for_play_or_preparation() {
     let root = temp.path();
     let mut cfg = shader_config(root);
     let folder = cfg.paths.game_dir.clone();
-    for name in ["exvodka.exe", "larp.exe", "my-runtime.exe"] {
+    for name in ["exjin.exe", "larp.exe", "my-runtime.exe"] {
         let runner = folder.join(name);
         fs::write(&runner, b"runner").unwrap();
         assert_eq!(runtime_dir(&runner).unwrap(), folder);
@@ -159,7 +159,7 @@ fn play_and_prepare_check_the_same_shader_subdirectory_before_launch() {
     let cfg = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: root.join("data"),
             cache_dir: cache.clone(),
             ..Default::default()
@@ -194,7 +194,7 @@ fn shader_config(root: &Path) -> Config {
     Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: root.join("custom profile"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -441,7 +441,7 @@ fn play_falls_back_only_for_missing_saved_bindings() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             bindings: root.join("moved").join("bindings.ini"),
@@ -482,7 +482,7 @@ fn play_and_the_keybinds_tab_use_the_same_default_bindings_file() {
     let config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -538,7 +538,7 @@ fn play_sets_dlss_int8_environment_only_when_enabled() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -944,7 +944,7 @@ fn every_key_prepare_command_sets_is_managed() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1013,7 +1013,7 @@ fn optional_overrides_preserve_auto_and_route_playstation_independently_of_effec
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1103,7 +1103,7 @@ fn unreadable_mfg_settings_are_left_alone() {
     let config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("exvodka.exe"),
+            larp_exe: root.join("exjin.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()

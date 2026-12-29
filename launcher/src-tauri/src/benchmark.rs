@@ -393,7 +393,11 @@ fn download(
     // As in runtime installation, dropping the transfer interrupts both a
     // stalled send and a stalled body read, and discards the partial file.
     let transfer = async {
-        let mut response = request.send().await?.error_for_status()?;
+        let response = request.send().await?;
+        if matches!(response.status().as_u16(), 404 | 410 | 451) {
+            anyhow::bail!("The pinned VIrage benchmark package is unavailable (HTTP {}). No replacement was downloaded.", response.status().as_u16());
+        }
+        let mut response = response.error_for_status()?;
         let mut archive = tempfile::tempfile_in(tools)?;
         let mut hash = Sha256::new();
         let mut bytes = 0u64;
@@ -722,7 +726,7 @@ pub fn run(
         "VIrage track is missing: {}",
         track.display()
     );
-    let adapter = crate::hardware::detect().gpu;
+    let adapter = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe)).gpu;
     let history = base.join("benchmarks");
     fs::create_dir_all(&history)?;
     let scratch = tempfile::tempdir_in(base)?;
@@ -1138,7 +1142,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            Command::new("exvodka.exe").env("LARP_XESS_FG", "3"),
+            Command::new("exjin.exe").env("LARP_XESS_FG", "3"),
             &config,
             &values,
             &overrides,
@@ -1157,7 +1161,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            &Command::new("exvodka.exe"),
+            &Command::new("exjin.exe"),
             &config,
             &values,
             &overrides,
@@ -1170,7 +1174,7 @@ mod tests {
 
     #[test]
     fn the_core_arguments_reach_virage_without_the_title_arguments() {
-        let mut play = Command::new("exvodka.exe");
+        let mut play = Command::new("exjin.exe");
         play.args([
             "run",
             "game.exe",

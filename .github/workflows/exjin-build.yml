@@ -1,0 +1,412 @@
+name: EXJIN candidate validation
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: 'Create a draft GitHub release after successful packaging'
+        type: boolean
+        default: false
+      publish_latest:
+        description: 'Publish as Latest only after you have qualified this version; otherwise create a draft'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exjin-release-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded candidates, but allow a main-branch draft/publish to finish.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  policy:
+    name: Offline policy and launcher preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Check canonical source bytes and clean checkout
+        run: bash linux/check-clean-checkout.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Require tests in each offline suite
+        shell: bash
+        run: |
+          set -eo pipefail
+          for suite in scripts/tests/pr-*.test.mjs evals/*.test.mjs scripts/tests/issue-logs.test.mjs scripts/tests/anti-malware.test.mjs; do
+            node --test --test-reporter=tap "$suite" | tee "$RUNNER_TEMP/suite.tap"
+            grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/suite.tap"
+          done
+
+      - name: Install pinned launcher dependencies
+        run: |
+          npm install --global pnpm@11.21.0
+          pnpm --dir launcher install --frozen-lockfile
+      - name: Compile and test the complete launcher UI before starting Windows
+        run: |
+          pnpm --dir launcher test
+          pnpm --dir launcher build
+
+  windows-exjin:
+    needs: [policy, native-launcher, linux-portable]
+    runs-on: windows-2025
+    timeout-minutes: 180
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Check out selected EXJIN commit
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Verify branch identity and release version
+        id: identity
+        run: |
+          $config = Get-Content launcher/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.identifier -ne 'app.jin990.exjin') { throw 'Not EXJIN source' }
+          if ($config.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable release version' }
+          "version=$($config.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare build tools
+        run: |
+          npm install --global pnpm@11.21.0
+          if ($LASTEXITCODE -ne 0) { throw 'pnpm install failed' }
+          rustup show
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain unavailable' }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis) -and !(Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS install failed' }
+          }
+      - name: Test release packaging fixtures
+        run: .\scripts\tests\build-release.ps1
+      - name: Retrieve and verify upstream reference archive
+        run: |
+          $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
+          curl.exe --fail --location --retry 3 --max-time 300 --output $reference 'https://git.gtahub.st/AlphaJack/vodka_backup/releases/download/v0.9.2/vodka-win64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to retrieve the verified original ZIP' }
+          if ((Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash -ine '8661734d7297ecf32f295c882f81f193d0ed5b208aa2a840608133d46a92fb3c') {
+            throw 'Reference ZIP hash mismatch; refusing to build'
+          }
+      - name: Build EXJIN runtime and launcher with original shader pack
+        id: release_build
+        run: |
+          $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
+          .\scripts\build-release.ps1 -ReferenceZip $reference -RebuildReferenceCore
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install offline fixture dependencies
+        run: |
+          python -m pip install --require-hashes -r scripts/evidence/requirements.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install ffmpeg --version=7.1.1 -y --no-progress
+      - name: Exercise evidence and media fixtures
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        shell: bash
+        run: |
+          set -eo pipefail
+          check_suite() {
+            python -I -B "$@" 2>&1 | tee "$RUNNER_TEMP/suite.log"
+            grep -Eq '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/suite.log"
+            grep -Eq '^OK$' "$RUNNER_TEMP/suite.log"
+          }
+          check_suite scripts/tests/evidence/test_contract.py
+          check_suite scripts/virage/test-virage.py
+          check_suite -m unittest discover -s scripts/tests -p test_visual_compare.py
+          check_suite -m unittest discover -s scripts/tests -p test_replay_stats.py
+      - name: Verify release fixtures
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        run: .\scripts\tests\release-check.ps1
+      - name: Verify mock playtest and rollback
+        env:
+          VODKA_EVIDENCE_FIXTURE: '1'
+        run: .\scripts\tests\stage-playtest.ps1
+      - name: Select the Windows SDK compiler and DXIL validator
+        id: shader_tools
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $compiler = Get-ChildItem -LiteralPath $kits -Directory | Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'x64\dxc.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $compiler) { throw 'Release DXC unavailable' }
+          "DXC=$($compiler.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $validator = Join-Path $compiler.DirectoryName dxil.dll
+          if (-not (Test-Path -LiteralPath $validator)) { throw 'DXIL validator unavailable' }
+          "LARP_DXIL=$validator" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run hosted runtime and shader-cache regression suites (hardware unverified)
+        env:
+          VODKA_SHADER_REPLACE_DIR: ${{ github.workspace }}\dist\exjin-win64\shader-replace
+        run: .\scripts\check.ps1 -Scope Runtime -HostedRunner
+      - name: Capture 0xc0000005 stack (diagnostic only, not hardware validation)
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'crash-diagnostic.log'
+          'Diagnostic only. This is NOT hardware validation.' | Tee-Object -FilePath $log
+          'Diagnostic only, NOT hardware validation. Skipped GPU tests and access violations are not passes.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          $exe = cargo test --locked --lib -p larp-gpu --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'larp_gpu' -and $_.executable } |
+            Select-Object -ExpandProperty executable -First 1
+          if (-not $exe) { throw 'larp-gpu test executable not found' }
+          $diag = Join-Path $env:RUNNER_TEMP 'exjin-gpu-diagnostic'
+          New-Item -ItemType Directory -Path $diag -Force | Out-Null
+          if ((Get-Item -LiteralPath $exe).Length -le 200MB) {
+            Copy-Item -LiteralPath $exe -Destination (Join-Path $diag 'rrraw-tests.exe')
+            @'
+          $ErrorActionPreference = 'Continue'
+          $env:LARP_RRRAW_ADAPTER = 'nvidia'
+          & (Join-Path $PSScriptRoot 'rrraw-tests.exe') rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $PSScriptRoot 'nvidia-diagnostic.log')
+          $code = $LASTEXITCODE
+          Write-Host "Native test exit: $code"
+          exit $code
+          '@ | Set-Content -LiteralPath (Join-Path $diag 'run-gpu-diagnostic.ps1') -Encoding UTF8
+          }
+          if (-not (Test-Path -LiteralPath $cdb)) { '::warning::cdb unavailable; no crash stack collected' | Tee-Object -FilePath $log -Append; exit 0 }
+          $priorPreference = $ErrorActionPreference
+          $priorAdapter = $env:LARP_RRRAW_ADAPTER
+          try {
+            # Windows PowerShell wraps external stderr as NativeCommandError.
+            # Keep collecting the debugger output, including an actual crash.
+            $ErrorActionPreference = 'Continue'
+            $env:LARP_RRRAW_ADAPTER = 'warp'
+            & $cdb -c 'sxd av;g;.lastevent;kb 80;q' $exe rrraw::distance::tests::rrraw_distance_accepts_interleaved_notes_for_both_consuming_frames --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $log -Append
+            $debuggerExit = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $priorPreference
+            if ($null -eq $priorAdapter) { Remove-Item Env:LARP_RRRAW_ADAPTER -ErrorAction SilentlyContinue } else { $env:LARP_RRRAW_ADAPTER = $priorAdapter }
+          }
+          "Debugger exit: $debuggerExit (diagnostic only)" | Tee-Object -FilePath $log -Append
+          if ($debuggerExit -ne 0) { Write-Host "::warning::Debugger returned $debuggerExit; inspect the diagnostic artifact" }
+          if (Select-String -LiteralPath $log -Pattern 'code c0000005' -Quiet) { Write-Host '::warning::Access violation reproduced; see the crash diagnostic artifact (hardware unverified)' }
+      - name: Retain physical GPU diagnostic executable
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exjin-gpu-diagnostic-win64
+          path: ${{ runner.temp }}/exjin-gpu-diagnostic
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Retain crash diagnostic log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exjin-crash-diagnostic
+          path: ${{ runner.temp }}/crash-diagnostic.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Test all launcher settings, profiles and updater behavior
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\launcher'
+          cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher native tests failed' }
+          $env:VODKA_TEST_RELEASE_ZIP = Join-Path $PWD 'dist\exjin-win64.zip'
+          $env:VODKA_TEST_RELEASE_TAG = 'v${{ steps.identity.outputs.version }}'
+          cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- verify_downloaded_history_fixture --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Real package install/rollback validation failed' }
+      - name: Run complete launcher UI test suite
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        working-directory: launcher
+        run: |
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher UI tests failed' }
+      - name: Test overlay theme and drawing
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          cargo test --locked -p larp-overlay --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Overlay tests failed' }
+      - name: Require each exact test and DXIL validation, report hardware separately
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' && steps.shader_tools.outcome == 'success' }}
+        env:
+          VODKA_SHADER_REPLACE_DIR: ${{ github.workspace }}\dist\exjin-win64\shader-replace
+        run: |
+          $index = node scripts/regressions.mjs --list --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$index.Count) { throw 'Empty regression index' }
+          $report = node scripts/regressions.mjs --run --json | ConvertFrom-Json
+          $report | ConvertTo-Json -Depth 6
+          if ($LASTEXITCODE -ne 2 -or $report.status -ne 'unverified' -or $report.results.Count -ne $index.Count) {
+            throw 'Expected executable coverage with hardware still unverified'
+          }
+          foreach ($row in $report.results) {
+            if ($row.execution -ne 'passed' -or $row.validation -eq 'unverified') { throw $row.id }
+          }
+          Write-Host 'No live GPU or private-loader evidence collected.'
+          exit 0
+
+      - name: Verify every packaged runtime shader against the reference
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          $reference = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.9.2.zip'
+          python -c "import zipfile,hashlib,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); n=sorted(x for x in a.namelist() if x.startswith('shader-replace/')); assert len(n)==184; assert n==sorted(x for x in b.namelist() if x.startswith('shader-replace/')); assert a.read('vodka.exe')!=b.read('exjin.exe'); assert all(a.read(x)==b.read(x) for x in n); assert a.testzip() is None and b.testzip() is None; print('Rebuilt EXJIN core and all 184 byte-identical shader files verified')" $reference 'dist/exjin-win64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Reference parity verification failed' }
+      - name: Test isolated NSIS installation and all installed shader files
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          $setup = (Resolve-Path 'dist/EXJIN-Setup.exe').Path
+          $install = Join-Path $env:LOCALAPPDATA 'EXJIN'
+          $legacy = Join-Path $env:LOCALAPPDATA 'ExVodka'
+          $original = Join-Path $env:LOCALAPPDATA 'VODKA'
+          foreach ($folder in @($install, $legacy, $original)) {
+            if (Test-Path -LiteralPath $folder) { throw "Unsafe pre-existing test folder: $folder" }
+          }
+          $null = New-Item -ItemType Directory -Path @($legacy, $original)
+          $old = Join-Path $legacy 'exvodka.exe'
+          $vodka = Join-Path $original 'vodka.exe'
+          Set-Content -LiteralPath $old -Value 'legacy sentinel'
+          Set-Content -LiteralPath $vodka -Value 'upstream sentinel'
+          $oldHash = (Get-FileHash -LiteralPath $old).Hash
+          $vodkaHash = (Get-FileHash -LiteralPath $vodka).Hash
+          function Verify-Legacy {
+            if ((Get-FileHash -LiteralPath $old).Hash -ne $oldHash -or
+                (Get-FileHash -LiteralPath $vodka).Hash -ne $vodkaHash) { throw 'Another launcher changed' }
+            if (Test-Path -LiteralPath (Join-Path $legacy 'exjin.exe')) { throw 'EXJIN was installed into ExVodka' }
+            if (Test-Path -LiteralPath (Join-Path $original 'exjin.exe')) { throw 'EXJIN was installed into VODKA' }
+          }
+          try {
+            foreach ($other in @($legacy, $original)) {
+              $proc = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$other") -Wait -PassThru
+              if ($proc.ExitCode -eq 0) { throw 'Installer accepted another launcher directory' }
+              Verify-Legacy
+            }
+            $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "EXJIN silent install failed: $($proc.ExitCode)" }
+            Verify-Legacy
+            python -c "import sys,pathlib,zipfile; root=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(sys.argv[2]); names=sorted(n for n in z.namelist() if n.startswith('shader-replace/') and not n.endswith('/')); assert len(names)==184; files=sorted(p.relative_to(root).as_posix() for p in (root/'shader-replace').rglob('*') if p.is_file()); assert files==names; assert all((root/n).read_bytes()==z.read(n) for n in names); print('184 installed shaders verified')" $install 'dist/exjin-win64.zip'
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS shader parity failed' }
+            $uninstaller = Join-Path $install 'Uninstall.exe'
+            $proc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "EXJIN silent uninstall failed: $($proc.ExitCode)" }
+            Verify-Legacy
+            if (Test-Path -LiteralPath (Join-Path $install 'exjin.exe')) { throw 'EXJIN executable remains after uninstall' }
+          } finally {
+            # Only synthetic folders created by this hosted step are removed.
+            Remove-Item -LiteralPath @($legacy, $original) -Recurse -Force
+          }
+      - name: Check release outputs exist and print SHA256
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        run: |
+          $files = @('dist\exjin-win64.zip','dist\EXJIN-Setup.exe','dist\exjin-win64\exjin.exe','dist\exjin-win64\exjin-launcher.exe','dist\SHA256SUMS.txt')
+          foreach ($file in $files) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing output: $file" }
+            Get-FileHash -LiteralPath $file -Algorithm SHA256
+          }
+      - name: Retain validation artifacts
+        if: ${{ success() && steps.release_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exjin-release-candidate
+          path: |
+            dist/exjin-win64.zip
+            dist/EXJIN-Setup.exe
+            dist/exjin-win64/exjin.exe
+            dist/exjin-win64/exjin-launcher.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  linux-portable:
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: |
+          for script in linux/*.sh linux/tests/*.sh; do bash -n "$script"; done
+          shellcheck -x linux/*.sh linux/tests/*.sh
+      - name: Test launcher and compiler setup without a game or network
+        run: bash linux/tests/launcher.sh
+      - name: Test Linux portable archives
+        run: python3 -B -m unittest discover -v -s linux/tests
+      - name: Test paths, decoders and conversion cache on Linux
+        run: cargo test --locked --lib -p larp-core -p larp-formats -p larp-pipeline -p larp-deflate -p larp-opus
+
+  native-launcher:
+    needs: policy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install native desktop build and smoke prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xauth dbus-x11 x11-utils
+          npm install --global pnpm@11.21.0
+          rustc --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-target" >> "$GITHUB_ENV"
+          echo "VODKA_BUILD_ID=${GITHUB_SHA:0:12}-$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_ENV"
+      - name: Build and smoke-test the packaged Tauri launcher from this checkout
+        run: |
+          bash linux/build-native.sh
+          native="$CARGO_TARGET_DIR/release/larp-launcher"
+          hash=$(sha256sum < "$native")
+          dbus-run-session -- xvfb-run -a python3 -B linux/tests/native_smoke.py \
+            "$native" "$GITHUB_SHA" "$VODKA_BUILD_ID" "${hash%% *}"
+      - name: Test native launcher on Linux
+        working-directory: launcher/src-tauri
+        run: cargo test --locked
+
+  draft-release:
+    if: ${{ github.repository == 'Jin990/EXJIN' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.draft_release || inputs.publish_latest) }}
+    needs: [windows-exjin, linux-portable, native-launcher]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated build outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: exjin-release-candidate
+          path: release
+      - name: Verify package checksums
+        shell: pwsh
+        run: |
+          $sums = Get-Content -LiteralPath 'release/SHA256SUMS.txt'
+          foreach ($name in @('EXJIN-Setup.exe','exjin-win64.zip')) {
+            $pattern = '^([a-fA-F0-9]{64})\s+' + [regex]::Escape($name) + '$'
+            $entries = @($sums | Where-Object { $_ -match $pattern })
+            if ($entries.Count -ne 1) { throw "Missing or duplicate checksum for $name" }
+            $expected = [regex]::Match($entries[0], $pattern).Groups[1].Value
+            $actual = (Get-FileHash -LiteralPath (Join-Path 'release' $name) -Algorithm SHA256).Hash
+            if ($actual -ine $expected) { throw "Checksum mismatch for $name" }
+          }
+      - name: Upload draft release (not yet runtime-tested)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ needs.windows-exjin.outputs.version }}"
+          $publish = '${{ inputs.publish_latest }}' -eq 'true'
+          $arguments = @('release','create',$tag,'release/EXJIN-Setup.exe','release/exjin-win64.zip','release/SHA256SUMS.txt','--repo',$env:GITHUB_REPOSITORY,'--target',$env:GITHUB_SHA,'--title',"EXJIN $tag",'--notes','EXJIN (formerly ExVodka), based on upstream 0.9.2. UI-only branding, matching overlays, original replacement shaders and preserved settings. Windows gameplay and visual qualification required before publishing.')
+          if ($publish) { throw 'Hosted CI does not qualify hardware. Publish the draft manually only after local full Runtime checks and gameplay validation.' }
+          $arguments += '--draft'
+          gh @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed. Do not overwrite an existing release; review its assets before publishing.' }

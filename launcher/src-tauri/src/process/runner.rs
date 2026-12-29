@@ -17,12 +17,12 @@ fn clarify_umu_probe(line: &mut Line, core: &Path) {
     if line.source == "stderr"
         && let Some(path) = line.text.strip_prefix("WARNING: Executable not found: Z:")
         && core.is_absolute()
-        && core.file_name().is_some_and(|name| name == "exvodka.exe")
+        && core.file_name().is_some_and(|name| name == "exjin.exe")
         && core.to_str().is_some_and(|native| native.replace('/', "\\") == path)
         && core.symlink_metadata().is_ok_and(|m| m.is_file())
         && File::open(core).is_ok()
     {
-        line.text = "umu could not check the Wine path. The launcher verified exvodka.exe on Linux.".into();
+        line.text = "umu could not check the Wine path. The launcher verified exjin.exe on Linux.".into();
     }
 }
 
@@ -228,7 +228,7 @@ impl Runner {
         let root = runtime_dir(&config.paths.larp_exe)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let installation = crate::instance::lock_runner(&app, &root, &launcher)?;
-        let hardware = crate::hardware::detect();
+        let hardware = crate::hardware::detect_for_runner(Some(&config.paths.larp_exe));
         let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
@@ -492,7 +492,7 @@ impl Runner {
         }
         if report.diagnostics.preparation.console_rejected {
             anyhow::bail!(
-                "The selected exvodka.exe is from an older release that does not support --console. Choose the bundled exvodka.exe in Settings → Launcher → Folders → VODKA core."
+                "The selected exjin.exe is from an older release that does not support --console. Choose the bundled exjin.exe in Settings → Launcher → Folders → VODKA core."
             );
         }
         if report.unknown_prepare {
@@ -685,7 +685,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Games & Tools");
     fs::create_dir(&root).unwrap();
-    let core = root.join("exvodka.exe");
+    let core = root.join("exjin.exe");
     let mut command = Command::new("bash");
     command.env("VODKA_EXPECTED_CORE", &core).env("VODKA_RUNNER", "wine");
     assert!(proton_core(&command).is_none());
@@ -702,7 +702,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     };
     assert_eq!(check("stderr", &warning), warning);
     fs::write(&core, b"fixture").unwrap();
-    assert!(check("stderr", &warning).contains("verified exvodka.exe"));
+    assert!(check("stderr", &warning).contains("verified exjin.exe"));
     assert_eq!(check("stdout", &warning), warning);
     for other in [
         warning.replace("Games", "Other"),

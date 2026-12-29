@@ -323,7 +323,7 @@ test('both DLSS 5 spellings find every neural rendering control in every languag
 })
 
 test('binding row defaults match Rust and resetting individual keys preserves the input switch', () => {
-  const defaults = bindings.split('impl Default for Bindings')[1].split('fn default_path')[0]
+  const defaults = bindings.split('impl Default for Bindings')[1].split('const FILE:')[0]
   const expected = Object.fromEntries([...defaults.matchAll(/\("(\w+)", &(\[[^\]]*\])\[\.\.\]\)/g)].map(m => [m[1], JSON.parse(m[2])]))
   assert.deepEqual(defaultKeys, expected)
   const props = Object.fromEntries([...defaults.matchAll(/^\s+(\w+): ("[^"]+"|true|false|[\d.]+)(?:\.to_owned\(\))?,/gm)]

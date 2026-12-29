@@ -43,7 +43,7 @@ function fixture() {
   const page = label => ({ render: () => label })
   const state = {
     closeDropdown() {}, syncDropdowns() {}, dropdownTarget: field => field,
-    esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
+    esc: String, tx: String, document: { querySelector: selector => ({ focus: () => calls.push(selector === '.exjin-side-item.is-active' ? 'focus sidebar' : 'focus row') }) },
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
     playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
@@ -68,20 +68,20 @@ function fixture() {
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'Saves', 'Mods', 'System', 'Logs'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
 
-test('Benchmark is a Windows-only section of System and falls back to Health', () => {
+test('Benchmark is absent for all platforms and legacy links go to Health', () => {
   const s = fixture()
   s.selectTab('System')
   const sections = () => [...s.sectionTabs().matchAll(/data-sub="([^"]+)"/g)].map(match => match[1])
-  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Benchmark', 'Logs'])
+  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Logs'])
   s.selectSub('Benchmark')
-  assert.equal(s.tab, 'Benchmark')
-  assert.equal(s.subTab, 'Benchmark')
-  assert.equal(s.pane.innerHTML, 'benchmark')
+  assert.equal(s.tab, 'System')
+  assert.equal(s.subTab, 'Health')
+  assert.equal(s.pane.innerHTML, 'system')
   assert.equal(s.pane['aria-labelledby'], 'tab-System')
   s.selectSub('Logs')
   assert.equal(s.tab, 'Logs')
@@ -99,16 +99,16 @@ test('legacy links focus the new tab and reveal the right System section', () =>
   s.selectTab('Runtimes', true)
   assert.equal(s.pane.innerHTML, 'system')
   assert.equal(s.pane['aria-labelledby'], 'tab-System')
-  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus tab-System', 'scroll runtime-section'])
+  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus sidebar', 'scroll runtime-section'])
   s.canvas.scrollTop = 600
   s.selectTab('Setup', true)
   assert.equal(s.canvas.scrollTop, 0)
   assert.equal(s.canvas.dataset.sub, 'Health')
-  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus tab-System'])
+  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus sidebar'])
   s.selectTab('Console', true)
   assert.equal(s.pane.innerHTML, 'logs')
   assert.equal(s.canvas.logs, true)
-  assert.deepEqual(s.calls, ['focus tab-System'])
+  assert.deepEqual(s.calls, ['focus sidebar'])
 })
 
 test('same-page and cross-page section selection show the panel named by Reset', async () => {

@@ -41,7 +41,7 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
 const RELEASE_HOST: &str = "git.gtahub.st";
 const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases";
 const RELEASE_PAGE: &str = "https://git.gtahub.st/skuza/vodka/releases";
-pub const ASSET_NAME: &str = "exvodka-win64.zip";
+pub const ASSET_NAME: &str = "exjin-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -374,7 +374,7 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing exvodka-win64.zip")?;
+        .context("Release is missing exjin-win64.zip")?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -415,7 +415,7 @@ fn download_verified_zip(
         info.asset_size,
     );
     let mut response = retry_interrupted_get(|| client.get(asset_url).send())
-        .context("Downloading exvodka-win64.zip")?;
+        .context("Downloading exjin-win64.zip")?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -521,7 +521,7 @@ fn update_shader_name(name: &str) -> bool {
 }
 
 /// Relative path allowed to be extracted from a VODKA release archive.
-/// Never touches `data/`, `cache/`, runtime DLL folders, `exvodka-config.json`, or game files.
+/// Never touches `data/`, `cache/`, runtime DLL folders, `exjin-config.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./");
@@ -541,7 +541,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "exvodka.exe" | "larp.exe" | "exvodka-launcher.exe" | "LICENSE" | "README.md"
+            "exjin.exe" | "larp.exe" | "exjin-launcher.exe" | "LICENSE" | "README.md"
             | "CHANGELOG.md",
             None,
         ) => Some(clean),
@@ -755,9 +755,9 @@ impl UpdateTarget<'_> {
             } else {
                 ensure!(
                     self.selected.file_name().is_some_and(|name| {
-                        name.eq_ignore_ascii_case("exvodka.exe") || name.eq_ignore_ascii_case("larp.exe")
+                        name.eq_ignore_ascii_case("exjin.exe") || name.eq_ignore_ascii_case("larp.exe")
                     }),
-                    "Select the VODKA executable (exvodka.exe)"
+                    "Select the VODKA executable (exjin.exe)"
                 );
                 crate::config::validate_path("larpExe", self.selected)?;
                 self.selected
@@ -795,15 +795,25 @@ impl UpdateTarget<'_> {
     }
 }
 
-/// Resolve the selected tag again from GTA Hub before installing.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
+fn approved_update(info: UpdateInfo, expected_version: Option<&str>) -> Result<UpdateInfo> {
+    ensure!(info.update_available, "EXJIN v{} is already up to date", info.current_version);
+    ensure!(expected_version == Some(info.latest_version.as_str()),
+        "Latest release changed or was not approved; check for updates again.");
+    Ok(info)
+}
+
+/// Resolve the approved tag again from the selected GitHub channel before installing.
+pub fn install_and_restart(
+    app: &AppHandle, base: &Path, core_exe: &Path,
+    version: Option<&str>, expected_version: Option<&str>,
+) -> Result<UpdateInfo> {
     let info = match version {
-        Some(tag) => github::rollback(tag)?,
-        None => check()?,
+        Some(tag) => {
+            ensure!(expected_version.is_none(), "Conflicting update approvals");
+            github::rollback(tag)?
+        }
+        None => approved_update(check()?, expected_version)?,
     };
-    if version.is_none() && !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
-    }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
     let target = UpdateTarget {
@@ -825,7 +835,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing EXJIN v{}…", info.latest_version),
         0,
         None,
     );
@@ -835,7 +845,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         emit_progress(
             app,
             "restarting",
-            format!("Installed v{} - restarting VODKA...", info.latest_version),
+            format!("Installed v{} - restarting EXJIN...", info.latest_version),
             0,
             None,
         );
@@ -848,6 +858,20 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn forward_install_requires_the_exact_reviewed_version() {
+        let info = || UpdateInfo {
+            current_version: "0.1.6".into(), latest_version: "0.1.7".into(),
+            update_available: true, release_name: "EXJIN".into(),
+            release_url: String::new(), notes: String::new(),
+            asset_url: None, asset_size: None, checksums_url: None, source: String::new(),
+        };
+        assert!(approved_update(info(), Some("0.1.7")).is_ok());
+        assert!(approved_update(info(), Some("0.1.8")).is_err());
+        assert!(approved_update(info(), None).is_err());
+        assert!(approved_update(UpdateInfo { update_available: false, ..info() }, Some("0.1.7")).is_err());
+    }
+
     #[test]
     fn only_gtahub_can_supply_release_metadata_and_assets() {
         assert!(allowed_update_url(RELEASE_API));
@@ -944,14 +968,14 @@ mod tests {
     #[test]
     fn cleanup_leaves_unrelated_backups_and_runners_untouched() {
         let folder = tempfile::tempdir().unwrap();
-        let old = folder.path().join("exvodka-launcher.exe.old");
+        let old = folder.path().join("exjin-launcher.exe.old");
         let runner = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;";
         for data in [b"manual backup".as_slice(), runner.as_slice()] {
             fs::write(&old, data).unwrap();
             cleanup_backup(&old);
             assert_eq!(fs::read(&old).unwrap(), data);
         }
-        fs::write(&old, [runner.as_slice(), b"exvodka-config.json"].concat()).unwrap();
+        fs::write(&old, [runner.as_slice(), b"exjin-config.json"].concat()).unwrap();
         cleanup_backup(&old);
         assert!(!old.exists());
     }
@@ -1014,15 +1038,15 @@ mod tests {
     #[test]
     fn release_allowlist_excludes_win32_aliases() {
         for path in [
-            "exvodka.exe.",
-            "exvodka-launcher.exe ",
+            "exjin.exe.",
+            "exjin-launcher.exe ",
             "scripts/get-runtimes.ps1:stream",
             "scripts./get-runtimes.ps1",
             "scripts/get-runtimes.ps1.",
             "scripts/NUL",
             "licenses/CONOUT$",
             "scripts/COM1.txt",
-            "scripts/.. /exvodka.exe",
+            "scripts/.. /exjin.exe",
             "shader-replace/0123456789abcdef.pixel.dxil ",
             "shader-replace/LPT9.dxil",
             "shader-replace/0123456789abcdef.pixel.dxil::$DATA",
@@ -1038,7 +1062,7 @@ mod tests {
 
     fn update_package() -> install::Package {
         let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-        for name in ["exvodka.exe", "exvodka-launcher.exe"] {
+        for name in ["exjin.exe", "exjin-launcher.exe"] {
             zip.start_file(name, SimpleFileOptions::default()).unwrap();
             zip.write_all(b"replacement").unwrap();
         }
@@ -1050,7 +1074,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let current = base.join("launcher.exe");
-        let runner = base.join("exvodka.exe");
+        let runner = base.join("exjin.exe");
         let other = base.join("other");
         fs::create_dir(&other).unwrap();
         fs::write(&current, b"launcher").unwrap();
@@ -1061,20 +1085,20 @@ mod tests {
             other.clone(),
             other.join("game.exe"),
             other.join("larp.exe"),
-            "exvodka.exe".into(),
+            "exjin.exe".into(),
         ] {
             assert!(UpdateTarget { selected: &path, ..target }.root().is_err());
         }
         let root = target.root().unwrap();
         assert_eq!(root, base.canonicalize().unwrap());
         // A valid runner in a different directory cannot authorize the original destination.
-        let changed = other.join("exvodka.exe");
+        let changed = other.join("exjin.exe");
         fs::write(&changed, b"other").unwrap();
         let redirected = UpdateTarget { selected: &changed, ..target };
         assert!(redirected.apply(&root, update_package(), |_| panic!()).is_err());
         // Even an unchanged directory loses rollback authorization if the
         // saved external selection disappears while downloading.
-        let config = base.join("exvodka-config.json");
+        let config = base.join("exjin-config.json");
         let saved = serde_json::json!({"paths": {"larpExe": changed}});
         fs::write(&config, saved.to_string()).unwrap();
         let rollback = UpdateTarget { rollback: true, ..redirected };
@@ -1089,7 +1113,7 @@ mod tests {
         fs::create_dir(&runner).unwrap();
         assert!(target.root().is_err());
         assert_eq!(fs::read(&current).unwrap(), b"launcher");
-        assert!(!base.join("exvodka-launcher.exe").exists());
+        assert!(!base.join("exjin-launcher.exe").exists());
     }
 
     #[test]
@@ -1099,7 +1123,7 @@ mod tests {
         let current = base.join("launcher.exe");
         let runtime = base.join("runtime");
         fs::create_dir(&runtime).unwrap();
-        let core = runtime.join("exvodka.exe");
+        let core = runtime.join("exjin.exe");
         fs::write(&current, b"launcher").unwrap();
         fs::write(&core, b"core").unwrap();
         let target = UpdateTarget { base, current: &current, selected: &core, rollback: false };
@@ -1127,7 +1151,7 @@ mod tests {
             let current = base.join("renamed.exe");
             fs::write(&current, b"launcher").unwrap();
             if rollback {
-                fs::write(base.join("exvodka.exe"), b"original").unwrap();
+                fs::write(base.join("exjin.exe"), b"original").unwrap();
             }
             let target = UpdateTarget { base, current: &current, selected: Path::new(""), rollback };
             let root = target.root().unwrap();
@@ -1137,9 +1161,9 @@ mod tests {
                 assert_eq!(fs::read(exe).unwrap(), b"replacement");
                 Ok(())
             }).unwrap();
-            assert_eq!(fs::read(base.join("exvodka.exe")).unwrap(), b"replacement");
-            assert_eq!(fs::read(base.join("exvodka-launcher.exe")).unwrap(), b"replacement");
-            assert!(!base.join("exvodka-config.json").exists());
+            assert_eq!(fs::read(base.join("exjin.exe")).unwrap(), b"replacement");
+            assert_eq!(fs::read(base.join("exjin-launcher.exe")).unwrap(), b"replacement");
+            assert!(!base.join("exjin-config.json").exists());
         }
     }
 
@@ -1149,10 +1173,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path();
             let current = base.join("portable.exe");
-            let config = base.join("exvodka-config.json");
+            let config = base.join("exjin-config.json");
             let runner = base.join("separate/larp.exe");
-            let core = runner.with_file_name("exvodka.exe");
-            let launcher = runner.with_file_name("exvodka-launcher.exe");
+            let core = runner.with_file_name("exjin.exe");
+            let launcher = runner.with_file_name("exjin-launcher.exe");
             fs::create_dir(base.join("separate")).unwrap();
             fs::write(&runner, b"legacy").unwrap();
             fs::write(&current, b"portable").unwrap();
@@ -1261,11 +1285,11 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  exvodka-win64.zip\n");
+        let text = format!("# release sums\n{hash}  exjin-win64.zip\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/exvodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *dist/exjin-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  exvodka-win64.zip", ASSET_NAME), None);
+        assert_eq!(parse_checksum("badhash  exjin-win64.zip", ASSET_NAME), None);
     }
 
     #[test]
@@ -1277,7 +1301,7 @@ mod tests {
             (Some("new"), None),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let exe = dir.path().join("exvodka.exe");
+            let exe = dir.path().join("exjin.exe");
             let readme = dir.path().join("README.md");
             fs::write(&exe, b"installed").unwrap();
             fs::write(&readme, b"original").unwrap();
@@ -1287,11 +1311,11 @@ mod tests {
             writer.start_file("README.md", options).unwrap();
             writer.write_all(b"update").unwrap();
             if let Some(bytes) = launcher {
-                writer.start_file("exvodka-launcher.exe", options).unwrap();
+                writer.start_file("exjin-launcher.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             if let Some(bytes) = core {
-                writer.start_file("exvodka.exe", options).unwrap();
+                writer.start_file("exjin.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             assert!(apply_archive(writer.finish().unwrap(), dir.path()).is_err());
@@ -1303,14 +1327,14 @@ mod tests {
     #[test]
     fn corrupt_late_zip_member_leaves_the_installed_release_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let core = dir.path().join("exvodka.exe");
+        let core = dir.path().join("exjin.exe");
         fs::write(&core, b"installed").unwrap();
         let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for name in [
-            "exvodka.exe",
-            "exvodka-launcher.exe",
+            "exjin.exe",
+            "exjin-launcher.exe",
             "scripts/get-runtimes.ps1",
         ] {
             writer.start_file(name, options).unwrap();
@@ -1387,13 +1411,13 @@ mod tests {
     fn future_sidecars_install_roll_back_and_retire_with_the_incoming_pack() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let current = root.join("exvodka-launcher.exe");
+        let current = root.join("exjin-launcher.exe");
         fs::write(&current, b"launcher").unwrap();
         let shader = "shader-replace/0123456789abcdef.compute.dxil";
         let sidecar = "shader-replace/0123456789abcdef.compute.meta";
         let apply = |include: bool, fail: bool| {
             let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-            for name in ["exvodka-launcher.exe", "exvodka.exe", shader]
+            for name in ["exjin-launcher.exe", "exjin.exe", shader]
                 .into_iter()
                 .chain(include.then_some(sidecar))
             {
@@ -1436,16 +1460,16 @@ mod tests {
             crate::pcsetup::SHADOW_OD,
             ".shader-pack-version",
         ];
-        let current = root.join("exvodka-launcher.exe");
+        let current = root.join("exjin-launcher.exe");
         let new = "2dc364df5d3278b8.compute.dxil";
         for name in stale.into_iter().chain([new, "custom.dxil", "notes.txt"]) {
             fs::write(dir.join(name), name).unwrap();
         }
         fs::write(&current, b"original launcher").unwrap();
-        fs::write(root.join("exvodka.exe"), b"original core").unwrap();
+        fs::write(root.join("exjin.exe"), b"original core").unwrap();
         let attempt = |fail: bool| {
             let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-            for name in ["exvodka-launcher.exe", "exvodka.exe", &format!("shader-replace/{new}")] {
+            for name in ["exjin-launcher.exe", "exjin.exe", &format!("shader-replace/{new}")] {
                 zip.start_file(name, SimpleFileOptions::default()).unwrap();
                 zip.write_all(b"new").unwrap();
             }
@@ -1465,7 +1489,7 @@ mod tests {
         for name in stale.into_iter().chain([new]) {
             assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
         }
-        assert_eq!(fs::read(root.join("exvodka.exe")).unwrap(), b"original core");
+        assert_eq!(fs::read(root.join("exjin.exe")).unwrap(), b"original core");
         attempt(false).unwrap();
         assert!(stale.iter().all(|name| !dir.join(name).exists()));
         for name in ["custom.dxil", "notes.txt"] {
@@ -1489,8 +1513,8 @@ mod tests {
                 zip.start_file(name, SimpleFileOptions::default()).unwrap();
                 zip.write_all(name.as_bytes()).unwrap();
             };
-            add("exvodka.exe");
-            add("exvodka-launcher.exe");
+            add("exjin.exe");
+            add("exjin-launcher.exe");
             add(&format!("{stem}.dxil"));
             if promoted {
                 for name in &sidecars {
@@ -1505,7 +1529,7 @@ mod tests {
         for name in &sidecars {
             assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
         }
-        let current = root.join("exvodka-launcher.exe");
+        let current = root.join("exjin-launcher.exe");
         fs::write(&current, b"running launcher").unwrap();
         let failed = install::apply(package(false), root, Some(&current), |_| {
             assert!(sidecars.iter().all(|name| !root.join(name).exists()));
@@ -1540,9 +1564,9 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("exvodka.exe", opts).unwrap();
+            zw.start_file("exjin.exe", opts).unwrap();
             zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("exvodka-launcher.exe", opts).unwrap();
+            zw.start_file("exjin-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
@@ -1559,7 +1583,7 @@ mod tests {
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert!(installed_vodka);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("exvodka.exe")).unwrap(), b"NEW-VODKA-CORE");
+        assert_eq!(fs::read(dir.path().join("exjin.exe")).unwrap(), b"NEW-VODKA-CORE");
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
@@ -1638,7 +1662,7 @@ mod tests {
         }
         for target in [
             "https://lucia.st/git/skuza/vodka/v0.7.6/14986/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16105/exvodka-win64.zip",
+            "https://lucia.st/git/skuza/vodka/v0.7.7/16105/exjin-win64.zip",
             "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&previous, &url(target)), "{target}");
