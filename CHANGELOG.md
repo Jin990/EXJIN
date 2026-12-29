@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.10 — EXJIN Runtime & Launcher Reliability Beta
+
+Published as a GitHub pre-release. The uploaded Windows assets' SHA-256 digests match the candidate build `90ac5e8cf0ab-20261229171925`. The public tag still contains v0.1.9 code plus documentation/funding changes; it is not the corresponding v0.1.10 source. See [release provenance](README.md#v0110-beta--runtime--launcher-reliability).
+
+- Integrate FK's Control Center with hardware advice (explicit apply), settings validation, measured/unknown telemetry, diagnostic export, cache controls and consent-based local mod import.
+- Integrate MK's opt-in Pulse telemetry, frame-time analysis and adaptive VRAM admission; add memory, streaming, shader and cadence policy modules. Off remains the default; Observe does not change placement, Experimental cannot relax the existing cap. Not all policy modules are wired into active gameplay.
+- Align native telemetry schema and parser; report measured metrics separately from estimates and unknowns. Harden topology parsing and filesystem root checks.
+- Restrict automatic persistent NVIDIA profile writes to explicit opt-in. Tighten updater checksum and redirect handling; retain stable-channel filtering, manual pre-release downloads and read-only PortWatch status.
+- Preserve graphics defaults, cache identities and all 184 original packaged replacement shaders; no blanket cache deletion.
+- Four automated validation jobs passed; package checks verified original shaders. The WARP diagnostic still reproduced a software-renderer access violation. Physical GPU performance, visual quality and broad hardware compatibility remain unqualified for this version.
+
 ## 0.1.9 — EXJIN Stability & Streaming Candidate
 
 - Restrict ordinary graphics presets to verified picture settings; keep console, frame generation, display resolution, theme, and manual engine overrides independent.

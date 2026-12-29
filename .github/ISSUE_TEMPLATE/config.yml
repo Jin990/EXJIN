@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Questions and help
-    url: https://fluxer.gg/KWtkSeP9
-    about: Setup questions and quick help on the VODKA Fluxer server.
+  - name: EXJIN setup and beta information
+    url: https://github.com/Jin990/EXJIN#download-and-installation
+    about: Official downloads, requirements and known limitations.
+  - name: Security reporting
+    url: https://github.com/Jin990/EXJIN/blob/main/SECURITY.md
+    about: Report potential vulnerabilities privately; do not post exploit details in issues.
   - name: Experimental Linux setup
-    url: https://github.com/skuza-oss/vodka/blob/main/linux/README.md
-    about: Run the portable build with Proton or Wine and check the required files.
+    url: https://github.com/Jin990/EXJIN/blob/main/linux/README.md
+    about: Historical setup guidance; v0.1.10 has no published Linux package.

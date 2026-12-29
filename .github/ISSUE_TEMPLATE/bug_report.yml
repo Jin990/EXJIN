@@ -5,16 +5,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please include logs and specs from the same run. Check for updates before reporting.
+        Please include sanitized logs and specs from the same run. Check the releases page and tell us whether the problem affects the beta or an older build. For security reports, use SECURITY.md instead.
 
         On Windows, check **PC Setup** for recommendations. For experimental Radeon or Linux builds, include the build ID. On Linux, include your distribution, Wine or Proton version, and vkd3d-proton version.
 
   - type: input
     id: version
     attributes:
-      label: VODKA version
-      description: Include the release tag or build ID. On Windows, check the bottom of the launcher sidebar.
-      placeholder: v0.6.3
+      label: EXJIN version
+      description: Include the release tag or build ID. Include both launcher and runtime versions if they differ.
+      placeholder: v0.1.10 Beta (include build ID)
     validations:
       required: true
 
@@ -58,6 +58,7 @@ body:
       options:
         - Series S
         - Series X
+        - Not applicable / unknown
     validations:
       required: true
 
@@ -84,6 +85,14 @@ body:
       required: true
 
   - type: textarea
+    id: performance
+    attributes:
+      label: Performance and cache state (if applicable)
+      description: Native FPS, displayed FPS, approximate VRAM/RAM, frame-time spikes, scene/route, warm or cold cache, preset and engine overrides, telemetry mode, and whether disabling frame generation changes the issue.
+    validations:
+      required: false
+
+  - type: textarea
     id: what
     attributes:
       label: What happened?
@@ -96,9 +105,9 @@ body:
     attributes:
       label: How to make it happen again
       placeholder: |
-        1. Load a save in chapter 2
-        2. Drive to the bar
-        3. Crash after ~10 minutes
+        1. Launch using the stated profile
+        2. Reproduce the same scene or action
+        3. Note the exact symptom and approximate duration
     validations:
       required: true
 
@@ -111,9 +120,9 @@ body:
         Keep the error messages and timestamps. Do not attach saves, game files, caches or unredacted crash dumps.
 
         **Drag and drop the files into this box** (zip them if GitHub refuses a file):
-        - Windows: `launcher.log` from **Console → Open Logs Folder**
-        - Linux: choose **Log → Save log** in the Linux launcher. For the full terminal output, append `> vodka.log 2>&1` to the `linux/run.sh` command.
-        - For crashes, attach `7952987A/crashes.log` from your data folder. See Game & Paths on Windows. On Linux the default is `~/.local/share/vodka/data`.
+        - Windows: `launcher.log` from the launcher’s **Open Logs** or **Open Logs Folder** action
+        - Linux: choose **Log → Save log** in the Linux launcher. For the full terminal output, append `> exjin.log 2>&1` to the `linux/run.sh` command.
+        - For crashes, attach `7952987A/crashes.log` from your data folder. Check the actual data folder displayed in your launcher; do not guess the path.
       placeholder: Drop launcher.log and crashes.log here
     validations:
       required: true
@@ -123,7 +132,7 @@ body:
     attributes:
       label: Checks
       options:
-        - label: I'm on the latest VODKA version.
+        - label: I checked the official EXJIN releases and identified my exact version.
           required: true
         - label: On Windows, I reviewed PC Setup.
           required: false

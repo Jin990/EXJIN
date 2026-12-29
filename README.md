@@ -1,14 +1,39 @@
 # EXJIN
 
-[Download v0.1.9 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.9) · [Latest GitHub release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
+[![v0.1.10 Beta](https://img.shields.io/badge/release-v0.1.10%20Beta-orange)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.10) [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.10) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE) [![Candidate CI passed](https://img.shields.io/badge/candidate%20CI-passed-green)](#qualification-and-known-limitations)
+
+[Download v0.1.10 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.10) · [Latest regular release](https://github.com/Jin990/EXJIN/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
 
 EXJIN is an experimental open-source PC compatibility layer and launcher that began with VODKA v0.9.2 by **skuza and the original contributors**. Since then, EXJIN has gradually evolved through its own launcher interface, graphics controls, streaming and rendering improvements, FPS and frame-pacing investigations, memory management and VRAM optimization. The goal is consistent visual quality and playable performance across budget and high-end hardware, including 6 GB VRAM GPUs. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
-## v0.1.9 Beta — Stability & Streaming
+## v0.1.10 Beta — Runtime & Launcher Reliability
 
-EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **This public source snapshot matches the tested v0.1.9 candidate's runtime, launcher and build files. The v0.1.9 beta is now published with an installer, a portable ZIP and SHA256SUMS.txt. GitHub currently marks it as a regular release (Latest), despite the Beta title; this is not stable gameplay qualification.**
+**Published Windows pre-release · experimental, not stable.**
+
+The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by the successful candidate workflow for build `90ac5e8cf0ab-20261229171925`. The candidate passed offline policy/launcher preflight, native launcher, Linux portable and Windows validation jobs, including the original 184 packaged replacement shader checks. This is automated validation, not a physical GPU benchmark.
+
+**Source provenance limitation:** the current public `v0.1.10` tag is still based on v0.1.9 source plus documentation and funding changes. The binary candidate was built from revision `90ac5e8cf0abfb4ff52bc8fbce5ea317fad0dc37`; the exact corresponding source still needs to be made available in this public repository. GitHub-generated source archives for the existing tag are not the matching v0.1.10 build source.
+
+### What changed in the verified binary candidate
+
+- **Control Center:** hardware advisor with explicit Apply, settings validation, session telemetry, diagnostic export, cache scanning and confirmed cleanup, local mod import with consent, and update-policy information.
+- **Runtime diagnostics:** optional Pulse telemetry and frame-time statistics, including native versus generated/displayed cadence where measured; unavailable metrics remain unknown.
+- **Experimental runtime policy:** Off is the default. Observe is diagnostic-only; Experimental can tighten adaptive VRAM reserve admission but cannot relax the existing placement cap. New pacing, memory, streaming and shader scheduling policy modules are present; not all are integrated as active runtime behavior. No automatic global performance optimization is promised.
+- **Safer updates and local files:** stable-channel filtering, stricter checksum and redirect policy, cache safeguards and explicit opt-in before automatic persistent NVIDIA profile writes. PortWatch remains read-only pending a verified API; the beta-channel toggle is informational, so pre-releases still require manual download.
+- **Compatibility:** original replacement shaders preserved, existing cache identities retained, graphics defaults not deliberately reduced. Keep compatible caches and do not clear them simply because the version changes.
+
+### Qualification and known limitations
+
+- A separate Windows WARP software-rendering diagnostic again reproduced `c0000005` in the Microsoft D3D shader compiler. This is unresolved and does not prove the same failure on physical GPUs.
+- No matched-route physical GPU results for v0.1.10 are established here. No guaranteed FPS gain, VRAM reduction, flicker fix or universal compatibility is claimed.
+- Windows is the primary target. Linux build validation does not establish gameplay support, and the published v0.1.10 assets are Windows-only.
+- For conservative testing, retain console/default advanced settings, start with runtime experiments Off, and compare the same route and graphics settings against v0.1.9. [See the testing guide](docs/development/testing.md).
+
+## Historical v0.1.9 — Stability & Streaming
+
+EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **The current public runtime, launcher and build files match the tested v0.1.9 candidate; this is not the v0.1.10 binary source. The v0.1.9 beta is now published with an installer, a portable ZIP and SHA256SUMS.txt. GitHub currently marks it as a regular release (Latest), despite the Beta title; this is not stable gameplay qualification.**
 
 ### What's improved in v0.1.9
 
@@ -74,7 +99,9 @@ The diagnostic export retains detailed runtime lines for the latest attempt only
 
 Higher-end settings are suggested starting points, not tested benchmarks. Frame generation improves displayed smoothness but does not raise simulation/rendering FPS; it may add latency. Keep VRAM headroom, use default texture bias, and avoid forcing untested overrides. Keep compatible caches. No game files are distributed.
 
-### Next focused maintenance update — planned, not yet implemented
+### Historical v0.1.9 maintenance plan
+
+Some of these items were addressed by the v0.1.10 candidate; see the [current roadmap](ROADMAP.md) for remaining work.
 
 - Frame pacing first: identify long stalls, improve deferred command-list scheduling and memory/streaming pressure only when measured evidence supports the change; use matched routes and compare native-frame-time percentiles, stall counts and visual quality. Preserve the tested console-default settings and cache compatibility.
 - Fix clipped update/rollback progress overlays and shader preparation layout. Make the Play Control Center graphics-profile summary read-only; keep Customize Graphics, Memory Settings, Updates & Build, Manage Runtimes, Open Logs and Quick Access interactive.
@@ -84,7 +111,7 @@ Higher-end settings are suggested starting points, not tested benchmarks. Frame 
 
 ## Previously published v0.1.8 Beta — Premium UI & Performance Update
 
-The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). v0.1.8 is retained as a historical release. The current GitHub Latest endpoint returns v0.1.9, which is still experimental.
+An earlier publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). v0.1.8 is retained as a historical release. GitHub Latest still returns v0.1.9, which is experimental; v0.1.10 is a separate manual pre-release.
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
@@ -153,8 +180,8 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose the published v0.1.9 Beta or an older release if needed. v0.1.9 is currently treated as Latest by GitHub; check the release label and qualifications before installing.
-2. Download `EXJIN-Setup.exe` or `exjin-win64.zip` and `SHA256SUMS.txt` for the selected beta. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>`. Older legacy releases use their own original asset names.
+1. Open [v0.1.10 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.10) for manual testing, or browse [all releases](https://github.com/Jin990/EXJIN/releases). v0.1.9 remains GitHub Latest; neither release has full stable gameplay qualification.
+2. For v0.1.10, download the [Windows installer](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/EXJIN-Setup.exe) or [portable ZIP](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/exjin-win64.zip), plus [SHA256SUMS.txt](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/SHA256SUMS.txt). Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>` and compare the result against the corresponding checksum. Older releases use their own asset names and checksums.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
 
@@ -178,22 +205,22 @@ Optional contributions help support development, hardware testing and performanc
 
 ## Feedback
 
-Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues), including the EXJIN version, GPU, driver, RAM, graphics settings and sanitized diagnostics. Do not upload title files, personal information, caches or saves. See the [beta notes](docs/releases/v0.1.8-beta.md) for the full limitations and upcoming work.
+Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues), including the EXJIN version, GPU, driver, RAM, graphics settings and sanitized diagnostics. Do not upload title files, personal information, caches or saves. Use the [issue forms](https://github.com/Jin990/EXJIN/issues/new/choose), [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md). The [v0.1.8 notes](docs/releases/v0.1.8-beta.md) are historical.
 
 ## Credits and disclaimer
 
-EXJIN is an independent community fork. Full credit goes to skuza and the original VODKA contributors for the upstream engine and launcher. Existing copyright, attribution and third-party license notices remain applicable. Third-party components are subject to their respective licenses.
+EXJIN is an independent community fork. Full credit goes to skuza and the original VODKA contributors for the upstream engine and launcher. Existing copyright, attribution and third-party license notices remain applicable. Third-party components are subject to their respective licenses. The [original upstream README and full credits](https://github.com/Jin990/EXJIN/blob/vodka-v0.9.2-original/README.md) identify VIctory, XCL, Darner, larp (CNF build), and numerous other community contributors. EXJIN integration contributions include FK and MK; the upstream historical changelog and original funding link are retained.
 
 EXJIN is not affiliated with or endorsed by Rockstar Games, Take-Two, NVIDIA, AMD, Intel, Microsoft or the original VODKA project. The software is provided without warranty under its applicable licenses.
 
 ## Build from source
 
-Use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, Node.js 24, pnpm 11.21.0, DXC and NSIS. Run `scripts/build-release.ps1` from a clean checkout, or use the manual GitHub Actions build once free runner quota is confirmed.
+The current public checkout is version 0.1.9, not the exact source for the v0.1.10 binaries. For this checkout, use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, Node.js 24, pnpm 11.21.0, DXC and NSIS. Run `scripts/build-release.ps1` from a clean checkout, or use the manual GitHub Actions build once free runner quota is confirmed.
 
 
 ### Source provenance and release qualification
 
 The v0.1.8 beta source is a verified snapshot of integration commit `ea0737b2bbe62bc071a26c2dca23f248f589679b` (FK and MK integration contributions), with public documentation updated. All source/build inputs are preserved from that tested revision; private handover documentation is excluded. The original upstream source and credits remain in repository history. The integration workflow completed successfully for that revision, including Linux portable, native launcher and offline jobs; Windows GPU tests passed but a separate WARP diagnostic reproduced an access violation. Only limited Windows hardware gameplay testing has been performed. No universal hardware or stable-release qualification is claimed.
 
-The original replacement shader tree remains unchanged, including the 184 packaged original replacement shaders from the verified upstream reference ZIP. Build from a clean checkout using the documented scripts and verified reference input. The production workflow creates drafts only; do not bypass checksum, package or human review gates. Publish a reviewed beta as a pre-release, never as Latest; stable promotion requires separate qualification.
+The original replacement shader tree remains unchanged, including the 184 packaged original replacement shaders from the verified upstream reference ZIP. Build from a clean checkout using the documented scripts and verified reference input. The production workflow supports manual validation and optional release actions; do not bypass checksum, package or human review gates. Publish a reviewed beta as a pre-release, never as Latest; stable promotion requires separate qualification.
 

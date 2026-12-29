@@ -1,18 +1,18 @@
 name: Feature request
-description: An idea or improvement for VODKA.
+description: An idea or improvement for EXJIN.
 labels: ["enhancement"]
 body:
   - type: textarea
     id: idea
     attributes:
       label: What would you like?
-      description: What it should do, and why it would help you.
+      description: What it should do, why it would help, and how you would verify it without reducing visual quality or safety.
     validations:
       required: true
   - type: textarea
     id: links
     attributes:
       label: Links
-      description: Another build, mod or LarpCity PR that already does it, if any.
+      description: Relevant upstream work or an existing EXJIN issue, if any. Credit the original contributor.
     validations:
       required: false

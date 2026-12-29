@@ -6,7 +6,7 @@ The most useful contribution is a problem you can reproduce and a change someone
 
 ## Before you write code
 
-Search open issues and PRs. If someone has a fix, test it and share the result on that thread. Report bugs with the version, setup and minimum reproduction. Remove personal paths and identifying data from evidence. Never upload saves, proprietary game content, caches or unredacted dumps.
+Check the [roadmap](ROADMAP.md), [open issues](https://github.com/Jin990/EXJIN/issues) and [PRs](https://github.com/Jin990/EXJIN/pulls). Report security issues privately following [SECURITY.md](SECURITY.md). If someone has a fix, test it and share the result on that thread. Report bugs with the version, setup and minimum reproduction. Remove personal paths and identifying data from evidence. Never upload saves, proprietary game content, caches or unredacted dumps.
 
 Small, obvious bug fixes can go straight to a PR. For larger changes, link the report or discussion. For new features, substantial design changes and platform support, agree on scope with a maintainer first and link that decision. A measured regression counts as a bug.
 
@@ -44,4 +44,8 @@ Repeat the implementation and review bullets for each model involved. For AI rev
 
 Disclosure is self-reported. The [offline checks](evals/README.md) exercise formatting with examples. The [verification digest](docs/development/agents.md) is read-only. Maintainers review scope and evidence individually. No PR limits, size labels or automatic disclosure checks are active.
 
-Hardware coverage is NVIDIA RTX and AMD RX 6000+ with at least 8 GB VRAM. Describe the supported portion of a mixed change and identify any hardware you could not verify.
+Primary hardware coverage targets NVIDIA RTX and AMD RX 6000+ (upstream recommends 8 GB VRAM; limited earlier owner testing used a 6 GB GPU). Windows is primary; Linux and AMD support remain experimental. Describe the supported portion of a mixed change and identify any hardware you could not verify.
+
+## Release and documentation changes
+
+Do not silently claim that a public tag matches a binary. v0.1.10 is a published pre-release, but its public source tag still contains v0.1.9 code. Verify source identity, package checksums, shader parity and available qualification evidence before promoting a release. Keep historical records and upstream notices, and make corresponding source available for each distributed build. Do not start unrelated CI or publish releases for documentation-only changes. See [the README](README.md) and [changelog](CHANGELOG.md).
