@@ -55,7 +55,7 @@ The diagnostic export retains detailed runtime lines for the latest attempt only
 | Output | 1680 × 1050 | 1920 × 1080 | 2560 × 1440 initially |
 | Upscaling | DLSS Performance; Balanced if headroom | Supported Balanced mode | Supported Quality mode |
 | Texture detail | Half / 1 level down | Full if headroom | Full |
-| Draw distance | 70% | 80% | 100% |
+| Draw distance | 70% | 90% | 100% |
 | Pedestrian / traffic | 10% / 10% | 50% / 50% | 75–100% / 75–100% |
 | Engine overrides / manual mip bias | Console/default / 0 | Console/default / 0 | Console/default / 0 |
 | Frame generation | XeSS 2× optional; turn off if VRAM pressure | Supported 2× optional | Supported FG optional |
