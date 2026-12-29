@@ -1,14 +1,14 @@
 # EXJIN
 
-[Latest GitHub release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
+[Download v0.1.9 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.9) · [Latest GitHub release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
 
-EXJIN is an independently developed, experimental open-source PC compatibility layer and launcher, originally built on VODKA v0.9.2 by **skuza and the original contributors**, with subsequent EXJIN-specific optimization, stability, rendering, memory and user-interface development. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
+EXJIN is an experimental open-source PC compatibility layer and launcher that began with VODKA v0.9.2 by **skuza and the original contributors**. Since then, EXJIN has gradually evolved through its own launcher interface, graphics controls, streaming and rendering improvements, FPS and frame-pacing investigations, memory management and VRAM optimization. The goal is consistent visual quality and playable performance across budget and high-end hardware, including 6 GB VRAM GPUs. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
-## v0.1.9 — Stability & Streaming (validated beta candidate)
+## v0.1.9 Beta — Stability & Streaming
 
-EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **This public source snapshot matches the tested v0.1.9 candidate's runtime, launcher and build files. The v0.1.9 binary beta must be published separately with verified assets; v0.1.8 remains available in Releases.**
+EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **This public source snapshot matches the tested v0.1.9 candidate's runtime, launcher and build files. The v0.1.9 beta is now published with an installer, a portable ZIP and SHA256SUMS.txt. GitHub currently marks it as a regular release (Latest), despite the Beta title; this is not stable gameplay qualification.**
 
 ### What's improved in v0.1.9
 
@@ -29,9 +29,20 @@ EXJIN now focuses on stable visual quality, efficient memory use, and responsive
 | CPU / RAM | Intel Core i5-13420H, 16 GB DDR5-4800, 12 logical processors |
 | OS / output | Windows 11, 1680 × 1050 |
 | Recommended tested starting point | Series S, DLSS Performance, XeSS 2×, Reflex On + Boost |
-| Visual settings | Half texture detail, draw 70%, pedestrians 40%, traffic 40%, advanced settings at Console/default |
+| Visual settings | Half texture detail, draw 70%, pedestrians 10%, traffic 10% in the earlier stated test configuration; advanced settings at Console/default. Density varied in later configurations. |
 
-The owner reported no major gameplay issue in the initial runs. The heavier manually customized quality profile was noticeably worse indoors: **approximately 11–13 real FPS and 5.8–6.2 GB observed VRAM**, with perceived input delay. It used full texture detail, 100% draw distance, 40% pedestrian and traffic densities, multiple non-default medium/high engine overrides, manual mip bias −1, and DLSS 2× FG in the final exported configuration. This is not evidence that the unmodified Quality preset alone causes the slowdown.
+The owner described v0.1.9 as the best EXJIN version tested so far, with smooth perceived gameplay during high-speed driving at Performance and Balanced upscaling. Widespread flicker was not reported in the console-default runs. Frame-time spikes remain the main concern.
+
+| Owner-reported v0.1.9 gameplay | Native (real) FPS | Observation |
+| --- | --- | --- |
+| DLSS Performance + XeSS 2× FG | ~17–22 during high-speed driving | Smooth perceived gameplay |
+| DLSS Balanced + XeSS 2× FG | ~14–19 | Smooth perceived gameplay, higher image quality setting |
+| FG disabled | Not quantified for this v0.1.9 comparison | Less smooth, mild perceived lag |
+| Momentary real frame-time spikes | Not an FPS average | ~70–80 ms, occasional reported peaks near 2,000 ms (2 seconds), requiring timestamped confirmation |
+
+These numbers are the owner's reported observations rather than video-verified or matched-route averages. Base frame times implied by 17–22 FPS are roughly 45–59 ms, and 14–19 FPS roughly 53–71 ms. Frame generation can improve displayed motion but cannot remove an underlying long render stall. The recorded diagnostic excerpt below is from the separate heavier profile; do not attribute its hitch breakdown to the console-default runs without per-session logs.
+
+ The heavier manually customized quality profile was noticeably worse indoors: **approximately 11–13 real FPS and 5.8–6.2 GB observed VRAM**, with perceived input delay. It used full texture detail, 100% draw distance, 40% pedestrian and traffic densities, multiple non-default medium/high engine overrides, manual mip bias −1, and DLSS 2× FG in the final exported configuration. This is not evidence that the unmodified Quality preset alone causes the slowdown. Quality is intended for hardware with more headroom; the 6 GB tested recommendation remains Performance or Balanced with default advanced settings.
 
 | Final heavy-profile diagnostic | Observed result |
 | --- | --- |
@@ -45,7 +56,7 @@ The owner reported no major gameplay issue in the initial runs. The heavier manu
 | RAM pressure | Graphics preload paused at 3,881 MiB headroom (4,096 MiB floor); 15,169 preloads skipped |
 | DXIL memory shed | 770.7 MB across three logged batches |
 
-The diagnostic export retains detailed runtime lines for the latest attempt only, not complete frame-by-frame statistics for all earlier runs. The FG-on/off and Performance/Balanced observations are owner-reported, and the late heavy-profile hitch sample is not a whole-session average. Exact earlier FPS and VRAM ranges are not established by this export. The software-rendering WARP issue remains separately unresolved; other physical GPUs and Linux gameplay are not yet qualified.
+The diagnostic export retains detailed runtime lines for the latest attempt only, not complete frame-by-frame statistics for all earlier runs. The FG-on/off and Performance/Balanced observations are owner-reported, and the late heavy-profile hitch sample is not a whole-session average. The additional native FPS ranges above are owner-reported; actual per-run VRAM ranges and the cause of the reported 2-second peak are not established by this export. The software-rendering WARP issue remains separately unresolved; other physical GPUs and Linux gameplay are not yet qualified.
 
 ### Recommended v0.1.9 starting settings
 
@@ -63,20 +74,21 @@ The diagnostic export retains detailed runtime lines for the latest attempt only
 
 Higher-end settings are suggested starting points, not tested benchmarks. Frame generation improves displayed smoothness but does not raise simulation/rendering FPS; it may add latency. Keep VRAM headroom, use default texture bias, and avoid forcing untested overrides. Keep compatible caches. No game files are distributed.
 
-### Next development priorities
+### Next focused maintenance update — planned, not yet implemented
 
-- Investigate deferred-list scheduling, adaptive streaming and safe heap reuse on 6 GB GPUs; benchmark with matched routes and FG on/off.
-- Fix the updater progress overlay and make the Play Control Center graphics profile display read-only.
-- Improve separate opt-in beta updates, per-attempt diagnostics, cache preparation and selective cache cleanup.
-- Research a curated mod catalogue with compatibility, origin and integrity checks; no automatic execution of untrusted downloads.
+- Frame pacing first: identify long stalls, improve deferred command-list scheduling and memory/streaming pressure only when measured evidence supports the change; use matched routes and compare native-frame-time percentiles, stall counts and visual quality. Preserve the tested console-default settings and cache compatibility.
+- Fix clipped update/rollback progress overlays and shader preparation layout. Make the Play Control Center graphics-profile summary read-only; keep Customize Graphics, Memory Settings, Updates & Build, Manage Runtimes, Open Logs and Quick Access interactive.
+- Verify the official-repository updater end to end (check, verified download, install, restart, explicit rollback). Offer opt-in beta updates without automatic downgrades; preserve settings, saves and compatible caches.
+- Verify existing Mods menu controls and safe local mod import, enable/disable and removal. Investigate a curated PortWatch integration only after compatibility and a supported interface are verified; do not automatically execute untrusted downloads.
+- Add per-attempt diagnostic attribution where needed to distinguish steady-state frame pacing from startup, suspend, shutdown and background compilation. Avoid broad engine rewrites or lowering visual quality merely to improve FPS.
 
 ## Previously published v0.1.8 Beta — Premium UI & Performance Update
 
-The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). Although labeled Beta, v0.1.8 is currently marked as a regular GitHub release and is returned by GitHub's Latest endpoint. This does not establish stable gameplay qualification.
+The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). v0.1.8 is retained as a historical release. The current GitHub Latest endpoint returns v0.1.9, which is still experimental.
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
-## What's new
+## Historical v0.1.8 changes
 
 - Redesigned launcher dashboard and navigation, metallic EXJIN branding, eight glass themes, palette customization and accessibility controls.
 - Six graphics tiers and Custom controls, including an optional RTX 6 GB profile; no automatic startup tuning.
@@ -85,7 +97,7 @@ The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta 
 - Additional frame-time, CPU scheduling and VRAM-pressure diagnostics, plus opt-in hybrid CPU scheduling support. No claim of a measured universal FPS gain.
 - Original replacement shader tree preserved; compatible existing EXJIN shader and pipeline caches can be reused.
 
-## Owner-reported gameplay testing (29 December 2026)
+## Historical v0.1.8 owner-reported gameplay testing (29 December 2026)
 
 | Hardware | Configuration |
 | --- | --- |
@@ -105,7 +117,7 @@ The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta 
 
 These are short, owner-reported playtests and diagnostic excerpts, not matched-scene benchmarks. One FG-off stationary observation reached 26 native FPS. Frame generation does not increase native simulation/rendering FPS. The earlier aggressive RTX 6 GB preset reached about 5.6 GB VRAM. VRAM readings are not hard caps.
 
-## Known issues and workarounds
+## Historical v0.1.8 known issues and workarounds
 
 - The Windows CI software-rendering diagnostic reproduced a shader-compiler access violation (`c0000005`, `d3d10warp`). This does not establish a physical GPU crash, but the issue is unresolved; the successful overall workflow is not stable-release qualification.
 
@@ -114,7 +126,7 @@ These are short, owner-reported playtests and diagnostic excerpts, not matched-s
 - Dull textures, excessive sunlight/headlight glare, high memory usage, low native FPS, occasional pipeline stalls and longer frame intervals are still possible. The logs showed deferred-rendering waits and RAM pressure; these are investigation leads, not proven fixes.
 - Linux has automated build validation but has not received equivalent physical gameplay testing. Other GPU models, AMD and Intel GPU performance and stability are not established by the laptop test.
 
-## Recommended starting settings
+## Historical v0.1.8 recommended starting settings
 
 Use manual settings, not the aggressive preset buttons, if flickering appears. Stop the game, open **Settings → Advanced → Engine Overrides**, reset that section, and set the options below. Restart the game after changing startup graphics options.
 
@@ -141,7 +153,7 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.9 Beta once its checked release assets are published, or the existing v0.1.8 Beta; the Latest link remains separate from GitHub pre-releases.
+1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose the published v0.1.9 Beta or an older release if needed. v0.1.9 is currently treated as Latest by GitHub; check the release label and qualifications before installing.
 2. Download `EXJIN-Setup.exe` or `exjin-win64.zip` and `SHA256SUMS.txt` for the selected beta. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>`. Older legacy releases use their own original asset names.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
