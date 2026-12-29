@@ -37,15 +37,15 @@ The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by
 | Latency setting | NVIDIA Reflex On + Boost |
 | Texture detail / sharpness | Full / Sharp |
 | Draw distance | 80% |
-| Pedestrian / traffic density | 10% / 10% |
+| Pedestrian / traffic density | 40% / 40% |
 | Motion blur / depth of field | Off / Off |
 
 | Owner-reported performance sample | Observation |
 | --- | --- |
-| Native FPS (idle) | 17–19 FPS |
+| Native FPS (idle) | 18–22 FPS |
 | Native FPS (driving) | 15–17 FPS |
-| Frame time | 64–70 ms; occasional recorded spikes of 114–205 ms |
-| 1% low / 0.1% low | 10–11 FPS / 6–10 FPS |
+| Frame time | 64–70 ms; occasional recorded spikes of 114–160ms |
+| 1% low / 0.1% low | 11–13 FPS / 9–14 FPS |
 | Observed VRAM | 4.8–5.1 GB |
 | Reported RAM reading | 4.8–4.9 GB (not total system usage verified) |
 | Visual quality | Great graphics, full texture detail, no widespread flicker |
