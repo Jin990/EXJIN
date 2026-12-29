@@ -1,6 +1,6 @@
 # EXJIN
 
-[Latest stable release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
+[Latest GitHub release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
 
 EXJIN is an independently developed, experimental open-source PC compatibility layer and launcher, originally built on VODKA v0.9.2 by **skuza and the original contributors**, with subsequent EXJIN-specific optimization, stability, rendering, memory and user-interface development. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
@@ -72,7 +72,7 @@ Higher-end settings are suggested starting points, not tested benchmarks. Frame 
 
 ## Previously published v0.1.8 Beta — Premium UI & Performance Update
 
-The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). Although labeled Beta, v0.1.8 is currently marked as a regular GitHub release and is returned by GitHub's Latest endpoint. This does not establish stable gameplay qualification.
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
@@ -141,12 +141,12 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.9 Beta once its checked release assets are published, or the existing v0.1.8 Beta; the stable/latest link intentionally remains separate.
+1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.9 Beta once its checked release assets are published, or the existing v0.1.8 Beta; the Latest link remains separate from GitHub pre-releases.
 2. Download `EXJIN-Setup.exe` or `exjin-win64.zip` and `SHA256SUMS.txt` for the selected beta. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>`. Older legacy releases use their own original asset names.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
 
-The Windows updater checks only published stable releases in the official repository; GitHub pre-releases are manual opt-in and do not supersede the stable update channel. Linux uses the manual update path.
+The Windows updater checks only published non-prerelease releases in the official repository; GitHub pre-releases require manual installation and do not supersede that update channel. A Beta in the release title alone does not set GitHub's pre-release flag. Linux uses the manual update path.
 
 ## Platform support and requirements
 
