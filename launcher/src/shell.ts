@@ -3,7 +3,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
-import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './graphics-presets'
+import { applyGraphicsPreset, resetExperimental, resetLegacyPresetOverrides, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
@@ -911,6 +911,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'reset-experimental':
       await resetExperimental()
+      break
+    case 'reset-legacy-overrides':
+      await resetLegacyPresetOverrides()
       break
     case 'reset-remap':
       await resetRemap()

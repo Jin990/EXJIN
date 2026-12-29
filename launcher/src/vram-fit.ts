@@ -103,6 +103,7 @@ export function renderFitBar(fit: ConfigFit, open = false): string {
       ${reasons.map(text => `<p class="fit-reason">${text}</p>`).join('')}
       ${parts.map(part => `<button type="button" id="uses-${part.id}" data-use="${part.id}">
         <span>${tx(part.labelKey)}</span> <bdi>${tx('{0} GB', number(part.gb))}</bdi></button>`).join('')}
+      <p class="fit-history">${tx('Estimate only ({0} GB dedicated). Not a guaranteed limit.', number(fit.total_vram_gb))}</p>
       ${history ? `<p class="fit-history">${history}</p>` : ''}
     </div>
   </section>`

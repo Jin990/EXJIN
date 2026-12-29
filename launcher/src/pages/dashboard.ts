@@ -28,7 +28,7 @@ function renderBrandWordmark(extraClass = ''): string {
 
 function vramStatusLabel(verdict: string | undefined): [string, 'ok' | 'warn' | 'bad' | 'idle'] {
   switch (verdict) {
-    case 'ok': return [t('Fits'), 'ok']
+    case 'fits': return [t('Fits'), 'ok']
     case 'tight': return [t('Tight'), 'warn']
     case 'over': return [t('Over budget'), 'bad']
     default: return [t('Pending'), 'idle']
