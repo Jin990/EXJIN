@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Candidate
+
+- Test direct command-list translation as the default, with deferred/auto explicitly opt-in; performance and visual qualification pending.
+- Add optional storage, texture, geometry and demand-pipeline stall diagnostics; show session metrics in Control Center without substituting estimates for missing data.
+- Improve experimental memory and streaming policy models; not all policies are connected to live runtime consumers.
+- Repair Control Center, update modal stacking and automatic mip-bias reset; retain official updater origin and unchanged shader/cache identity.
+- Windows build and matched hardware A/B testing required before publication.
+
 ## 0.1.10 — EXJIN Runtime & Launcher Reliability Candidate
 
 - Integrates MK's opt-in runtime telemetry and adaptive memory, pacing and streaming policy modules with FK's hardware advisor, cache controls, diagnostics, local mod safety and update safeguards.

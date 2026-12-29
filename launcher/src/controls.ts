@@ -326,9 +326,9 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mipBias',
     label: 'Texture Mip Bias',
-    description: "Negative values (-0.5 to -1.0) sharpen textures. Too low causes shimmer.",
+    description: 'Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.',
     control: 'decimal',
-    placeholder: 'Default (off)',
+    placeholder: 'Default (auto)',
   },
   {
     key: 'streamBudget',

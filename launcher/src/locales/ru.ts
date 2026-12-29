@@ -2634,4 +2634,7 @@ export default {
   "VRAM Peak / Budget Min": "Пик VRAM / Мин. бюджет",
   "Validator": "Валидатор",
   "Estimated": "Оценка",
+  "Default (auto)": "По умолчанию (авто)",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "Оставьте пустым для режима «По умолчанию (авто)». Отрицательные числа (от -0,5 до -1,0) могут вызывать мерцание и отключать встроенную коррекцию дорог.",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "Оставьте пустым для режима «По умолчанию (авто)». Сильно отрицательные значения могут вызывать мерцание/артефакты и отключать встроенную коррекцию дорог.",
 } satisfies Record<string, string>

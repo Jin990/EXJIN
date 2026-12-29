@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Original EXJIN Control Center drawer (Antigravity_FK, v0.1.10).
+// Original EXJIN Control Center drawer (Antigravity_FK, v0.1.11).
 // Connects the 6 original EXJIN TypeScript modules to the 9 native Rust Tauri
 // IPC commands. Backend resolves all filesystem roots from validated config —
 // this drawer never supplies arbitrary cache or mod destination paths.
@@ -16,9 +16,11 @@ import {
 } from './exjin'
 import { setNotice } from './feedback'
 import { t } from './i18n'
+import { saveConfig } from './persistence'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
+import { checkForUpdates, showPreviousVersions } from './updates'
 
 export type ControlCenterTab = 'advisor' | 'telemetry' | 'validator' | 'caches' | 'mods' | 'updates'
 
@@ -82,6 +84,20 @@ interface TelemetryWindow {
   pressureMax: number
   raises: number
   recoveries: number
+  schemaVersion: number | null
+  droppedSamples: number | null
+  pulseOverheadUs: number | null
+  fgBackend: string | null
+  fgMult: number | null
+  appliedActions: string[]
+  demandPsoStalls?: number | null
+  demandPsoMaxMs?: number | null
+  storageReadAvgMs?: number | null
+  storageReadMaxMs?: number | null
+  storageQueueWaiting?: number | null
+  storageQueueOldestMs?: number | null
+  pendingTextureUpgrades?: number | null
+  geometryUploadedMb?: number | null
   bottleneck: string
   advisoryMode: string | null
 }
@@ -103,7 +119,7 @@ interface SessionTelemetrySnapshot {
 interface ExjinRuntimePrefs {
   telemetryEnabled: boolean
   adaptivePolicy: 'off' | 'observe' | 'experimental'
-  telemetryWindow: number
+  telemetryWindow: number // Measured in frames (30–3600), NOT seconds.
 }
 
 interface CacheBucketInfo {
@@ -185,6 +201,7 @@ let modUseExtra = false
 let modConsent = false
 let modOverwrite = false
 let betaOptInNotice = false
+let onBeforeOpenPaletteClose: (() => void) | null = null
 
 function na(): string {
   return `<span class="cc-na">${esc(t('Unavailable'))}</span>`
@@ -282,6 +299,13 @@ function renderTelemetryBody(): string {
     metricRow(t('RAM Free Min'), taggedMb(w.ramFreeMinMb, 'measured')),
     metricRow(t('Commit Free Min'), taggedMb(w.commitFreeMinMb, 'measured')),
     metricRow(t('Pressure Max / Raises / Recoveries'), `${w.pressureMax} / ${w.raises} / ${w.recoveries}`),
+    metricRow('Dropped / Pulse Overhead', `${w.droppedSamples ?? '—'} / ${w.pulseOverheadUs != null ? `${w.pulseOverheadUs} µs` : '—'}`),
+    metricRow('Demand pipeline stalls / worst (session)', w.demandPsoStalls != null ? `${w.demandPsoStalls} / ${w.demandPsoMaxMs ?? '—'} ms` : na()),
+    metricRow('Storage read average / max (session)', w.storageReadAvgMs != null ? `${w.storageReadAvgMs.toFixed(2)} / ${w.storageReadMaxMs?.toFixed(2) ?? '—'} ms` : na()),
+    metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
+    metricRow('Pending texture uploads', w.pendingTextureUpgrades != null ? String(w.pendingTextureUpgrades) : na()),
+    metricRow('Geometry uploads (session)', w.geometryUploadedMb != null ? `${w.geometryUploadedMb.toFixed(2)} MiB` : na()),
+    metricRow('FG Backend / Mode', `${w.fgBackend && w.fgBackend.toLowerCase() !== 'off' ? `${esc(w.fgBackend)} ${w.fgMult ?? 1}×` : 'Off'} · ${esc(w.advisoryMode ?? 'off')}`),
   ].join('') : ''
 
   return `
@@ -294,25 +318,31 @@ function renderTelemetryBody(): string {
         </div>
       </div>
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
-      ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code> · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
+      ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
-      ${w ? `<div class="cc-grid">${rows}</div>` : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
+      ${w ? `<div class="cc-grid">${rows}</div>
+        ${w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
+        : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
     </div>
     <div class="cc-card">
       <h3>${tx('Runtime Telemetry Opt-In')}</h3>
-      <p class="cc-muted">Experimental flags stay strictly off by default and apply on the next game launch.</p>
+      <p class="cc-muted">Adaptive runtime modes default to Safe / Off and apply on the next game launch.</p>
       <label class="cc-check">
         <input type="checkbox" id="cc-pref-telemetry" ${runtimePrefs.telemetryEnabled ? 'checked' : ''}>
         <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries)</span>
       </label>
       <div class="cc-field">
-        <label for="cc-pref-policy"><code>EXJIN_MODE</code></label>
+        <label for="cc-pref-policy"><code>EXJIN_MODE</code> (Scheduling &amp; memory policy)</label>
         <select class="input" id="cc-pref-policy">
-          <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Off (default)</option>
-          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Observe (log-only advisory)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (may change memory placement)</option>
+          <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
+          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (read-only logging)</option>
+          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (bounded adaptive reserve/caps)</option>
         </select>
+      </div>
+      <div class="cc-field">
+        <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds)</label>
+        <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
@@ -327,6 +357,7 @@ function renderValidatorBody(): string {
     hardware: state.hardware,
     activeRun: isBusyProcess(),
   })
+  const hasMipOverride = state.config.launch.mipBias != null && state.config.launch.mipBias !== 0
   return `
     <div class="cc-card">
       <div class="cc-card-head">
@@ -335,6 +366,13 @@ function renderValidatorBody(): string {
           ${report.findings.length} finding(s)
         </span>
       </div>
+      ${hasMipOverride ? `
+        <div class="cc-banner warn" role="status">
+          Numeric Texture LOD bias (<code>${esc(String(state.config.launch.mipBias))}</code>) disables the packaged road correction and can cause flickering/shimmering.
+          <div class="cc-actions" style="margin-top:8px">
+            <button type="button" class="btn sm primary" id="cc-reset-mipbias" data-cc-action="reset-mipbias" ${isBusyProcess() ? 'disabled' : ''}>Reset Texture LOD bias to Default (auto)</button>
+          </div>
+        </div>` : ''}
       ${report.findings.length ? `
         <div class="cc-findings">
           ${report.findings.map(f => `
@@ -448,6 +486,7 @@ function renderModsBody(): string {
 }
 
 function renderUpdatesBody(): string {
+  const manual = state.boot?.platform?.updateMode === 'manual'
   return `
     <div class="cc-card">
       <div class="cc-card-head">
@@ -465,6 +504,11 @@ function renderUpdatesBody(): string {
         </div>
         <p class="cc-muted">Preserved user data: ${esc(policySnap.preservedPaths.join(', '))}</p>
         <p class="cc-muted">Attestation prefix: <code>${esc(policySnap.attestationPrefix)}</code></p>` : `<p class="cc-muted">Loading policy snapshot…</p>`}
+      <div class="cc-actions">
+        <button type="button" class="btn sm primary" id="cc-check-updates" data-cc-action="check-updates" ${manual || state.updateChecking || state.updateInstalling ? 'disabled' : ''}>${tx('Check for updates')}</button>
+        <button type="button" class="btn sm" id="cc-previous-versions" data-cc-action="previous-versions" ${manual || state.updateInstalling ? 'disabled' : ''}>${tx('Other versions')}</button>
+      </div>
+      ${manual ? `<p class="cc-muted">Automatic updates are disabled on this platform; download verified releases from Jin990/EXJIN.</p>` : ''}
       <label class="cc-check">
         <input type="checkbox" id="cc-beta-optin" ${betaOptInNotice ? 'checked' : ''}>
         <span>Beta channel opt-in (informational only; backend updater stays Stable until prereleases are published on Jin990/EXJIN).</span>
@@ -538,6 +582,35 @@ async function runControlCenterAction(action: string): Promise<void> {
   lastError = ''
   statusLine = ''
   if (action === 'refresh') return refreshActive()
+  if (action === 'check-updates') {
+    await checkForUpdates(true)
+    statusLine = state.updateCheckError
+      ? ''
+      : state.updateInfo?.updateAvailable
+        ? `Update available: v${state.updateInfo.latestVersion}`
+        : "You're up to date."
+    if (state.updateCheckError) lastError = state.updateCheckError
+    paintControlCenter()
+    return
+  }
+  if (action === 'previous-versions') {
+    closeControlCenter(false)
+    void showPreviousVersions()
+    return
+  }
+  if (action === 'reset-mipbias') {
+    const previous = state.config.launch.mipBias
+    state.config.launch.mipBias = null
+    try {
+      await saveConfig('Texture LOD bias')
+      statusLine = 'Cleared numeric Texture LOD bias override (now Default / auto).'
+    } catch (err) {
+      state.config.launch.mipBias = previous
+      lastError = String(err)
+    }
+    paintControlCenter()
+    return
+  }
   if (action === 'apply-advisor') {
     const rec = buildAdvisorRecommendation(state.hardware, state.values, state.config.launch, snapshot?.memory.ramTotalBytes ?? null)
     if (!rec) return
@@ -558,8 +631,11 @@ async function runControlCenterAction(action: string): Promise<void> {
   }
   if (action === 'save-prefs') {
     try {
-      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', { prefs: runtimePrefs })
-      statusLine = `Saved runtime opt-in prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, policy=${runtimePrefs.adaptivePolicy}). Applies next launch.`
+      const clampedWindow = Math.max(30, Math.min(3600, Math.round(Number(runtimePrefs.telemetryWindow) || 300)))
+      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
+        prefs: { ...runtimePrefs, telemetryWindow: clampedWindow },
+      })
+      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
     } catch (err) {
       lastError = String(err)
     }
@@ -669,6 +745,8 @@ function wireControls(host: HTMLElement): void {
   if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
   const prefPol = el<HTMLSelectElement>('cc-pref-policy')
   if (prefPol) prefPol.onchange = () => { runtimePrefs = { ...runtimePrefs, adaptivePolicy: prefPol.value as ExjinRuntimePrefs['adaptivePolicy'] } }
+  const prefWin = el<HTMLInputElement>('cc-pref-window')
+  if (prefWin) prefWin.oninput = () => { runtimePrefs = { ...runtimePrefs, telemetryWindow: Number(prefWin.value) } }
   const modExtra = el<HTMLInputElement>('cc-mod-extra')
   if (modExtra) modExtra.onchange = () => { modUseExtra = modExtra.checked }
   const hashInput = el<HTMLInputElement>('cc-mod-hash')
@@ -682,27 +760,34 @@ function wireControls(host: HTMLElement): void {
 }
 
 export function openControlCenter(tab?: ControlCenterTab): void {
+  onBeforeOpenPaletteClose?.()
   if (tab) activeTab = tab
   const drawer = el('control-center-drawer')
   const backdrop = el('cc-backdrop')
   const trigger = el('control-center-trigger')
+  const frame = el('app-frame')
   if (!drawer) return
-  drawer.classList.add('is-open')
+  if (frame) frame.inert = true
+  drawer.classList.add('open')
   drawer.setAttribute('aria-hidden', 'false')
-  backdrop?.classList.add('is-open')
+  backdrop?.classList.add('open')
   trigger?.setAttribute('aria-expanded', 'true')
+  drawer.querySelector<HTMLElement>('button')?.focus()
   void refreshActive()
 }
 
-export function closeControlCenter(): void {
+export function closeControlCenter(restoreFocus = true): void {
   const drawer = el('control-center-drawer')
   const backdrop = el('cc-backdrop')
   const trigger = el('control-center-trigger')
-  if (!drawer) return
-  drawer.classList.remove('is-open')
+  const frame = el('app-frame')
+  if (!drawer || !drawer.classList.contains('open')) return
+  drawer.classList.remove('open')
   drawer.setAttribute('aria-hidden', 'true')
-  backdrop?.classList.remove('is-open')
+  backdrop?.classList.remove('open')
   trigger?.setAttribute('aria-expanded', 'false')
+  if (frame && !state.paletteOpen) frame.inert = false
+  if (restoreFocus) trigger?.focus()
 }
 
 export function controlCenterMarkup(closeIcon: string, sparkIcon: string): string {
@@ -717,7 +802,8 @@ export function controlCenterMarkup(closeIcon: string, sparkIcon: string): strin
     </aside>`
 }
 
-export function wireControlCenterShell(): void {
+export function wireControlCenterShell(closePalette?: () => void): void {
+  onBeforeOpenPaletteClose = closePalette ?? null
   const trigger = el('control-center-trigger')
   if (trigger) trigger.onclick = () => openControlCenter()
   const closeBtn = el('cc-close-btn')
@@ -725,7 +811,8 @@ export function wireControlCenterShell(): void {
   const backdrop = el('cc-backdrop')
   if (backdrop) backdrop.onclick = () => closeControlCenter()
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && el('control-center-drawer')?.classList.contains('is-open')) {
+    if (event.key === 'Escape' && el('control-center-drawer')?.classList.contains('open')) {
+      event.preventDefault()
       closeControlCenter()
     }
   })

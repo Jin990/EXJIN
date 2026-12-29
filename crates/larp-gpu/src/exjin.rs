@@ -298,11 +298,15 @@ pub fn note_head_bypass(cumulative: u64) {
 }
 
 pub fn note_pending_texture_loaded(count: u64) {
-    STREAM_DIAG.note_pending_texture_loaded(count);
+    if telemetry_enabled() {
+        STREAM_DIAG.note_pending_texture_loaded(count);
+    }
 }
 
 pub fn note_geometry_uploads(copies: u64, bytes: u64) {
-    STREAM_DIAG.note_geometry_uploads(copies, bytes);
+    if telemetry_enabled() {
+        STREAM_DIAG.note_geometry_uploads(copies, bytes);
+    }
 }
 
 pub fn streaming_snapshot() -> StreamingSnapshot {

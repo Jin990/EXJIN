@@ -89,6 +89,13 @@ function drawUpdateUi(): void {
   if (check) check.setAttribute('aria-disabled', String(state.updateChecking || state.updateInstalling))
   const versions = el<HTMLButtonElement>('menu-versions')
   if (versions) versions.disabled = updateBusy()
+  const ccCheck = el<HTMLButtonElement>('cc-check-updates')
+  if (ccCheck) {
+    ccCheck.disabled = state.boot.platform?.updateMode === 'manual' || state.updateChecking || state.updateInstalling
+    ccCheck.textContent = state.updateChecking ? t('Checking…') : t('Check for updates')
+  }
+  const ccPrev = el<HTMLButtonElement>('cc-previous-versions')
+  if (ccPrev) ccPrev.disabled = state.boot.platform?.updateMode === 'manual' || updateBusy()
   const progress = el('update-progress')
   if (progress) {
     progress.hidden = !state.updateInstalling

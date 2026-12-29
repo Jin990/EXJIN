@@ -3,7 +3,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
-import { controlCenterMarkup, wireControlCenterShell } from './control-center'
+import { closeControlCenter, controlCenterMarkup, wireControlCenterShell } from './control-center'
 import { applyGraphicsPreset, resetExperimental, resetLegacyPresetOverrides, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
@@ -310,6 +310,7 @@ function updateChrome(): void {
 }
 
 function setPaletteOpen(next: boolean): void {
+  if (next) closeControlCenter(false)
   state.paletteOpen = next
   const frame = el('app-frame')
   if (frame) frame.inert = next
@@ -1217,7 +1218,7 @@ function mountShell(): void {
     </aside>
     ${controlCenterMarkup(icons.close, icons.spark)}`
 
-  wireControlCenterShell()
+  wireControlCenterShell(() => { if (state.paletteOpen) setPaletteOpen(false) })
   if (state.coreMismatch) drawCoreMismatch()
   el<HTMLInputElement>('play-after')!.onchange = event => {
     setPlayWhenDone((event.target as HTMLInputElement).checked)

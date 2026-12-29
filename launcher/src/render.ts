@@ -788,6 +788,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta, customControl?: string): s
           step="${field.control === 'integer' ? '1' : 'any'}"
           placeholder="${esc(t(field.placeholder ?? ''))}"${dim.disabled ? ' disabled' : ''}>
         ${field.unit ? `<span class="num-unit">${esc(field.unit)}</span>` : ''}
+        ${field.key === 'mipBias' && val != null ? `<button type="button" class="btn sm ghost mip-auto-btn" data-revert-kind="option" data-revert-key="mipBias"${dim.disabled ? ' disabled' : ''}>${esc(t('Default (auto)'))}</button>` : ''}
       </div>`
   }
 

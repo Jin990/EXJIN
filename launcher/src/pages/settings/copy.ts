@@ -371,7 +371,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   keptMipsMb: { label: 'Texture cache', description: 'Extra VRAM reserved for textures.' },
   mipBias: {
     label: 'Texture LOD bias',
-    description: 'Negative values sharpen distant textures. Too low causes shimmering.',
+    description: 'Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.',
   },
   dstorageCacheGb: {
     label: 'DirectStorage cache size',

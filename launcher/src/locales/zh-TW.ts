@@ -2621,4 +2621,7 @@ export default {
   "VRAM Peak / Budget Min": "VRAM 峰值 / 最小預算",
   "Validator": "驗證器",
   "Estimated": "估算",
+  "Default (auto)": "預設（自動）",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "留空以使用預設（自動）。負數值（-0.5 至 -1.0）可能導致閃爍，並停用內建的道路修正。",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "留空以使用預設（自動）。過大的負值可能導致閃爍/破圖，並停用內建的道路修正。",
 } satisfies Record<string, string>

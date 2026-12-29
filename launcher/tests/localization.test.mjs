@@ -445,7 +445,7 @@ test('texture controls explain defaults and retain numeric values in every langu
   const enter = (field, value) => state.handleLaunchInput(Object.assign(new state.HTMLInputElement(), {
     type: 'number', value, valueAsNumber: value === '' ? NaN : Number(value), reportValidity: () => true,
   }), field.key)
-  assert.equal(bias.placeholder, 'Default (off)')
+  assert.equal(bias.placeholder, 'Default (auto)')
   assert.match(bias.description, /-0\.5 to -1\.0.*shimmer/)
   assert.match(stream.description, /streaming memory in MB.*Leave blank/)
   assert.deepEqual(Object.values(decorationResolution.choices), [

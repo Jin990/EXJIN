@@ -58,6 +58,18 @@ function renderLegacyOverrideBanner(): string {
       </div>
     </div>`)
   }
+  const launchMip = state.config?.launch?.mipBias
+  if (launchMip != null && Number.isFinite(launchMip) && launchMip !== 0) {
+    parts.push(`<div class="legacy-override-banner" id="mip-bias-override-banner" role="note">
+      <div>
+        <strong>${tx('Texture LOD bias')} (${esc(String(launchMip))})</strong>
+        <p>${tx('Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.')}</p>
+      </div>
+      <div class="legacy-actions">
+        <button type="button" class="btn sm primary" id="reset-mip-bias" data-revert-kind="option" data-revert-key="mipBias">${tx('Default (auto)')}</button>
+      </div>
+    </div>`)
+  }
   return parts.join('')
 }
 

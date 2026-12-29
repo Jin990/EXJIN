@@ -318,7 +318,7 @@ test('Control Center drawer and all 7 native Rust EXJIN IPC commands are wired e
   const shell = read('../src/shell.ts')
   assert.match(shell, /id="control-center-trigger"/)
   assert.match(shell, /controlCenterMarkup\(icons\.close, icons\.spark\)/)
-  assert.match(shell, /wireControlCenterShell\(\)/)
+  assert.match(shell, /wireControlCenterShell\(/)
 
   const cc = read('../src/control-center.ts')
   for (const cmd of [

@@ -2570,4 +2570,7 @@ export default {
   "VRAM Peak / Budget Min": "Đỉnh VRAM / Ngân sách tối thiểu",
   "Validator": "Trình kiểm tra",
   "Estimated": "Ước tính",
+  "Default (auto)": "Mặc định (tự động)",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "Để trống để dùng Mặc định (tự động). Giá trị số âm (-0.5 đến -1.0) có thể gây nhấp nháy và tắt bản sửa lỗi mặt đường đi kèm.",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "Để trống để dùng Mặc định (tự động). Giá trị âm quá mạnh có thể gây nhấp nháy/lỗi hiển thị và tắt bản sửa lỗi mặt đường đi kèm.",
 } satisfies Record<string, string>

@@ -2596,4 +2596,7 @@ export default {
   "VRAM Peak / Budget Min": "VRAM 피크 / 최소 예산",
   "Validator": "검증기",
   "Estimated": "추정",
+  "Default (auto)": "기본값(자동)",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "비워 두면 기본값(자동)이 적용됩니다. 음수 값(-0.5 ~ -1.0)은 깜박임을 유발하고 내장 도로 보정을 비활성화할 수 있습니다.",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "비워 두면 기본값(자동)이 적용됩니다. 과도한 음수 값은 깜박임/아티팩트를 유발하고 내장 도로 보정을 비활성화할 수 있습니다.",
 } satisfies Record<string, string>
