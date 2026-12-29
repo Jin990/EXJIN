@@ -87,6 +87,7 @@ mod draw;
 mod drivercache;
 pub mod dxgi;
 pub mod fence;
+pub mod exjin;
 pub mod frame;
 pub mod hdr;
 mod finals;
