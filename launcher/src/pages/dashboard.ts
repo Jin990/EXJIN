@@ -28,7 +28,7 @@ function renderBrandWordmark(extraClass = ''): string {
 
 function vramStatusLabel(verdict: string | undefined): [string, 'ok' | 'warn' | 'bad' | 'idle'] {
   switch (verdict) {
-    case 'ok': return [t('Fits'), 'ok']
+    case 'fits': return [t('Fits'), 'ok']
     case 'tight': return [t('Tight'), 'warn']
     case 'over': return [t('Over budget'), 'bad']
     default: return [t('Pending'), 'idle']
@@ -42,7 +42,7 @@ function ramSummary(): string {
 }
 
 function updateStatusCopy(): { label: string; detail: string; tone: 'ok' | 'warn' | 'idle'; actionLabel: string } {
-  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
+  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.9'
   if (state.updateChecking) {
     return { label: t('Checking…'), detail: `EXJIN ${version}`, tone: 'idle', actionLabel: t('Checking…') }
   }
@@ -180,7 +180,7 @@ function renderDashboard(): string {
           <div class="dash-hero-copy">
             <div class="dash-hero-kicker">
               <span class="dash-status-pill ${heroTone}"><span class="dot" aria-hidden="true"></span>${esc(heroStatus)}</span>
-              <span class="dash-version-pill">v${esc(state.boot?.appVersion ?? '0.1.8')}</span>
+              <span class="dash-version-pill">v${esc(state.boot?.appVersion ?? '0.1.9')}</span>
             </div>
             <h1>${renderBrandWordmark()} <span class="dash-title-sub">${tx('Control Center')}</span></h1>
             <p class="dash-hero-meta">

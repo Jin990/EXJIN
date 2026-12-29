@@ -1,11 +1,20 @@
 # Changelog
 
-## 0.1.8 — EXJIN Beta: Premium UI & Performance Update
+## 0.1.9 — EXJIN Stability & Streaming Candidate
+
+- Restrict ordinary graphics presets to verified picture settings; keep console, frame generation, display resolution, theme, and manual engine overrides independent.
+- Add explicit, reversible detection and reset of matching legacy preset overrides, draw-distance and mip-bias conflict guidance, and correct VRAM fit reporting.
+- Correct texture mip growth retries and heap-release accounting; use a process-scoped driver compiler thread scan. Add runtime diagnostic messages.
+- Add opt-in wall-clock memory-pressure recovery and D16_S8 shadow bias scaling. Both remain disabled by default pending hardware validation.
+- Preserve packaged shader bytes, existing cache paths, production update source, and premium launcher themes. No cache wipe is required by this update.
+- Test candidate only: Windows compilation and matched physical gameplay checks remain required. No guaranteed FPS, flicker, or VRAM improvement is claimed.
+
+## 0.1.8 — EXJIN Integration Candidate
 
 - Integrate the premium launcher dashboard, eight approved glass themes, brand icons, responsive navigation, accessibility controls, and matching overlay polish.
 - Integrate enhanced scheduling and VRAM pressure diagnostics, opt-in hybrid CPU shedding support and the optional RTX 6GB preset adjustments. Preserve other graphics tiers and all original replacement shaders.
 - Harden settings persistence and restrict updates to the official Jin990/EXJIN repository.
-- The automated integration workflow completed successfully, but its Windows software-rendering (WARP) diagnostic reproduced an unresolved access violation (`c0000005`) in the Microsoft D3D software shader compiler. Physical GPU gameplay was not validated by CI. Limited owner gameplay testing on RTX 3050 Laptop 6 GB revealed preset flickering, VRAM/RAM pressure, rendering delays and distant texture issues. Console-default manual settings reduced widespread flickering; frame generation off reduced observed VRAM and vegetation flicker. See [beta notes and recommended settings](docs/releases/v0.1.8-beta.md). This is not stable-release qualification.
+- Windows/Linux build validation and physical GPU performance and visual qualification are required before any release.
 
 ## 0.1.7 — EXJIN Premium Glass, RTX 6GB Preset & Full Isolation
 

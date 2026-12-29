@@ -469,7 +469,28 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = (ReplacementHash::parse(hash)?, stage);
-    files().active(key, crate::host::shadow_od())
+    let all = files();
+    let found = all.active(key, crate::host::shadow_od());
+    if found.is_none()
+        && let Some(base) = all.files.get(&key)
+        && packaged_road(key, &base.bytes)
+        && !road_supported(
+            larp_shader::emit::view_heap_limit(),
+            larp_shader::emit::heap_view_slot(),
+            crate::sampler::upscaler_bias_is_whole(),
+        )
+    {
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let reason = crate::sampler::upscaler_bias_skip_reason().unwrap_or("descriptor heap layout");
+            tracing::info!(
+                hash = %format_args!("{:016x}", key.0.0),
+                reason,
+                "shader_replace: skipping packaged road replacement because the whole sharp upscaler bias or heap layout is not active"
+            );
+        }
+    }
+    found
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and

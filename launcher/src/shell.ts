@@ -3,7 +3,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
-import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './graphics-presets'
+import { applyGraphicsPreset, resetExperimental, resetLegacyPresetOverrides, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
@@ -912,6 +912,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'reset-experimental':
       await resetExperimental()
       break
+    case 'reset-legacy-overrides':
+      await resetLegacyPresetOverrides()
+      break
     case 'reset-remap':
       await resetRemap()
       break
@@ -1078,7 +1081,7 @@ function mountShell(): void {
   void document.fonts.ready.then(fitShell)
   const websiteTitle = 'EXJIN · GitHub'
   const brandMark = `<img class="brand-mark" width="36" height="36" src="/brand/exjin-logo.png" data-tauri-drag-region alt="EXJIN" draggable="false">`
-  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
+  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.9'
   const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '') =>
     `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${tx(label)}">
       <span class="side-icon" aria-hidden="true">${icon}</span>

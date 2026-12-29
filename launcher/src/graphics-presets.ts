@@ -11,7 +11,10 @@ export type GraphicsPreset = {
   settings: Values
 }
 
-const QUALITY_OVERRIDE_KEYS = [
+// Keys written by EXJIN v0.1.8 ordinary graphics presets (all Page::Untested in
+// crates/larp-game/src/settings.rs except none). Kept strictly for detecting
+// and explicitly resetting legacy v0.1.8 overrides — v0.1.9 presets NEVER write these.
+const LEGACY_QUALITY_OVERRIDE_KEYS = [
   'bvh_quality',
   'rt_directional_shadows',
   'global_illumination_quality',
@@ -51,166 +54,168 @@ const QUALITY_OVERRIDE_KEYS = [
   'timecycle_quality',
 ] as const
 
+const LEGACY_EXTRA_OVERRIDE_KEYS = [
+  'full_reflections',
+  'rt_lod_light_shadows',
+  'rt_dynamic_shadows',
+  'shadow_alpha_tinted_shadows',
+  'shadow_long_shadows',
+  'shadow_particle_shadows',
+  'tree_tessellation_enabled',
+  'volumetrics_raymarch_resolution_unclamped',
+  'water_reflection_ssr',
+  'map_msaa',
+  'vrs_enabled',
+  'async_compute_enabled',
+  'damage_models_enabled',
+  'decoration_resolution_shift',
+  'directional_screen_space_shadow_quality',
+  'vehicle_hd_count',
+  'grass_lod',
+  'lod_scale',
+  'tex_lod_scale_global',
+  'manual_mip_bias',
+] as const
+
+export const LEGACY_V018_PRESET_KEYS: readonly string[] = [
+  ...LEGACY_QUALITY_OVERRIDE_KEYS,
+  ...LEGACY_EXTRA_OVERRIDE_KEYS,
+]
+
+export const DRAW_SCALE_CONFLICT_KEYS = ['lod_scale', 'grass_lod', 'small_cull_threshold'] as const
+export const NO_READER_KEYS = ['texture_quality', 'desired_fps', 'graphics_quality_preset', 'sharpen_intensity'] as const
+
+type LegacyTierId = 'max-fps' | 'performance' | 'rtx-6gb' | 'balanced' | 'quality' | 'ultra-quality'
 type TierLevel = 'low' | 'medium' | 'high' | 'ultra'
 
-const RESET_TEX_LOD_SCALES: Values = {
-  tex_lod_scale_lod: 'default',
-  tex_lod_scale_slod1: 'default',
-  tex_lod_scale_slod2: 'default',
-  tex_lod_scale_buildings: 'default',
-  tex_lod_scale_objects: 'default',
-  tex_lod_scale_hd: 'default',
-  manual_mip_bias: '0',
-}
-
-function buildTierEngineOverrides(id: string, tier: TierLevel): Values {
-  const out: Values = { ...RESET_TEX_LOD_SCALES }
-  for (const key of QUALITY_OVERRIDE_KEYS) out[key] = tier
+function legacyV018Signature(id: LegacyTierId): Values {
+  const tier: TierLevel = id === 'balanced' ? 'medium'
+    : id === 'quality' ? 'high'
+    : id === 'ultra-quality' ? 'ultra'
+    : 'low'
+  const out: Values = { manual_mip_bias: '0' }
+  for (const key of LEGACY_QUALITY_OVERRIDE_KEYS) out[key] = tier
   if (id === 'max-fps') {
     Object.assign(out, {
-      full_reflections: 'off',
-      rt_lod_light_shadows: 'off',
-      rt_dynamic_shadows: 'off',
-      shadow_alpha_tinted_shadows: 'off',
-      shadow_long_shadows: 'off',
-      shadow_particle_shadows: 'off',
-      tree_tessellation_enabled: 'off',
-      volumetrics_raymarch_resolution_unclamped: 'off',
-      water_reflection_ssr: 'off',
-      map_msaa: 'off',
-      vrs_enabled: 'on',
-      async_compute_enabled: 'on',
-      damage_models_enabled: 'on',
-      decoration_resolution_shift: '2',
-      directional_screen_space_shadow_quality: '0',
-      vehicle_hd_count: '0',
-      grass_lod: '0.5',
-      tex_lod_scale_global: '0.5',
+      full_reflections: 'off', rt_lod_light_shadows: 'off', rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off', shadow_long_shadows: 'off', shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off', volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'off', map_msaa: 'off', vrs_enabled: 'on', async_compute_enabled: 'on',
+      damage_models_enabled: 'on', decoration_resolution_shift: '2',
+      directional_screen_space_shadow_quality: '0', vehicle_hd_count: '0',
+      grass_lod: '0.5', lod_scale: '0.5', tex_lod_scale_global: '0.5',
     })
   } else if (id === 'performance' || id === 'rtx-6gb') {
-    // Mostly low engine overrides with selective medium textures & streaming so objects stay crisp.
     for (const key of [
-      'texture_quality',
-      'texture_streaming_quality',
-      'ped_max_texture_quality',
-      'vehicle_max_texture_quality',
-      'weapon_max_texture_quality',
+      'texture_quality', 'texture_streaming_quality', 'ped_max_texture_quality',
+      'vehicle_max_texture_quality', 'weapon_max_texture_quality',
     ] as const) out[key] = 'medium'
     if (id === 'rtx-6gb') {
       out.lighting_quality = 'medium'
       out.reflection_quality = 'medium'
     }
     Object.assign(out, {
-      full_reflections: 'off',
-      rt_lod_light_shadows: 'off',
-      rt_dynamic_shadows: 'off',
-      shadow_alpha_tinted_shadows: 'off',
-      shadow_long_shadows: 'off',
-      shadow_particle_shadows: 'off',
-      tree_tessellation_enabled: 'off',
-      volumetrics_raymarch_resolution_unclamped: 'off',
-      water_reflection_ssr: 'off',
-      map_msaa: 'off',
-      vrs_enabled: 'on',
-      async_compute_enabled: 'on',
-      damage_models_enabled: 'on',
-      decoration_resolution_shift: '1',
-      directional_screen_space_shadow_quality: '1',
-      vehicle_hd_count: id === 'rtx-6gb' ? '0' : '1',
-      grass_lod: '0.75',
+      full_reflections: 'off', rt_lod_light_shadows: 'off', rt_dynamic_shadows: 'off',
+      shadow_alpha_tinted_shadows: 'off', shadow_long_shadows: 'off', shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off', volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'off', map_msaa: 'off', vrs_enabled: 'on', async_compute_enabled: 'on',
+      damage_models_enabled: 'on', decoration_resolution_shift: '1',
+      directional_screen_space_shadow_quality: '1', vehicle_hd_count: id === 'rtx-6gb' ? '0' : '1',
+      grass_lod: '0.75', lod_scale: id === 'rtx-6gb' ? '1' : '0.75',
       tex_lod_scale_global: id === 'rtx-6gb' ? '1' : '0.75',
     })
   } else if (id === 'balanced') {
     Object.assign(out, {
-      full_reflections: 'off',
-      rt_lod_light_shadows: 'off',
-      rt_dynamic_shadows: 'on',
-      shadow_alpha_tinted_shadows: 'on',
-      shadow_long_shadows: 'on',
-      shadow_particle_shadows: 'off',
-      tree_tessellation_enabled: 'off',
-      volumetrics_raymarch_resolution_unclamped: 'off',
-      water_reflection_ssr: 'on',
-      map_msaa: 'on',
-      vrs_enabled: 'off',
-      async_compute_enabled: 'on',
-      damage_models_enabled: 'on',
-      decoration_resolution_shift: '0',
-      directional_screen_space_shadow_quality: '1',
-      vehicle_hd_count: '1',
-      grass_lod: '1',
-      tex_lod_scale_global: '1',
+      full_reflections: 'off', rt_lod_light_shadows: 'off', rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on', shadow_long_shadows: 'on', shadow_particle_shadows: 'off',
+      tree_tessellation_enabled: 'off', volumetrics_raymarch_resolution_unclamped: 'off',
+      water_reflection_ssr: 'on', map_msaa: 'on', vrs_enabled: 'off', async_compute_enabled: 'on',
+      damage_models_enabled: 'on', decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '1', vehicle_hd_count: '1',
+      grass_lod: '1', lod_scale: '1', tex_lod_scale_global: '1',
     })
   } else if (id === 'quality') {
     Object.assign(out, {
-      full_reflections: 'on',
-      rt_lod_light_shadows: 'on',
-      rt_dynamic_shadows: 'on',
-      shadow_alpha_tinted_shadows: 'on',
-      shadow_long_shadows: 'on',
-      shadow_particle_shadows: 'on',
-      tree_tessellation_enabled: 'off',
-      volumetrics_raymarch_resolution_unclamped: 'on',
-      water_reflection_ssr: 'on',
-      map_msaa: 'on',
-      vrs_enabled: 'off',
-      async_compute_enabled: 'on',
-      damage_models_enabled: 'on',
-      decoration_resolution_shift: '0',
-      directional_screen_space_shadow_quality: '2',
-      vehicle_hd_count: '2',
-      grass_lod: '1',
-      tex_lod_scale_global: '1',
+      full_reflections: 'on', rt_lod_light_shadows: 'on', rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on', shadow_long_shadows: 'on', shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'off', volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on', map_msaa: 'on', vrs_enabled: 'off', async_compute_enabled: 'on',
+      damage_models_enabled: 'on', decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '2', vehicle_hd_count: '2',
+      grass_lod: '1', lod_scale: '1', tex_lod_scale_global: '1',
     })
   } else {
-    // Ultra Quality: max out every supported quality and detail setting.
     Object.assign(out, {
-      full_reflections: 'on',
-      rt_lod_light_shadows: 'on',
-      rt_dynamic_shadows: 'on',
-      shadow_alpha_tinted_shadows: 'on',
-      shadow_long_shadows: 'on',
-      shadow_particle_shadows: 'on',
-      tree_tessellation_enabled: 'on',
-      volumetrics_raymarch_resolution_unclamped: 'on',
-      water_reflection_ssr: 'on',
-      map_msaa: 'on',
-      vrs_enabled: 'off',
-      async_compute_enabled: 'on',
-      damage_models_enabled: 'on',
-      decoration_resolution_shift: '0',
-      directional_screen_space_shadow_quality: '3',
-      vehicle_hd_count: '2',
-      grass_lod: '1.5',
-      tex_lod_scale_global: '1.5',
+      full_reflections: 'on', rt_lod_light_shadows: 'on', rt_dynamic_shadows: 'on',
+      shadow_alpha_tinted_shadows: 'on', shadow_long_shadows: 'on', shadow_particle_shadows: 'on',
+      tree_tessellation_enabled: 'on', volumetrics_raymarch_resolution_unclamped: 'on',
+      water_reflection_ssr: 'on', map_msaa: 'on', vrs_enabled: 'off', async_compute_enabled: 'on',
+      damage_models_enabled: 'on', decoration_resolution_shift: '0',
+      directional_screen_space_shadow_quality: '3', vehicle_hd_count: '2',
+      grass_lod: '1.5', lod_scale: '1.5', tex_lod_scale_global: '1.5',
     })
   }
   return out
 }
 
+// Verified Page::Picture controls only. Frame generation, console profile,
+// display resolution, theme, and advanced/untested engine overrides remain
+// independent of ordinary graphics presets.
 const profiles: {
-  id: string; label: string; mode: string; draw: string; lod: string; density: string
-  texture: string; sharpness: string; aniso: string; engineTier: TierLevel; hint: string
+  id: LegacyTierId; label: string; mode: string; draw: string; density: string
+  texture: string; sharpness: string; aniso: string; hint: string
 }[] = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', lod: '0.5', density: '40%',
-    texture: '2 levels down', sharpness: 'sharp', aniso: 'off', engineTier: 'low',
-    hint: 'Low across main and advanced engine overrides for maximum FPS.' },
-  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', lod: '0.75', density: '50%',
-    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
-    hint: 'Mostly low engine overrides with medium textures and streaming.' },
-  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'balanced', draw: '60%', lod: '1', density: '25%',
-    texture: '1 level down', sharpness: 'sharp', aniso: 'on', engineTier: 'low',
-    hint: 'Tuned for 6 GB VRAM: updates the existing RTX 6GB profile in place without duplicating it.' },
-  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', lod: '1', density: '75%',
-    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'medium',
-    hint: 'Medium across engine overrides with full draw distance and sharp textures.' },
-  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', lod: '1', density: '100%',
-    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'high',
-    hint: 'High across main and advanced engine overrides.' },
-  { id: 'ultra-quality', label: 'Ultra Quality', mode: 'quality', draw: '100%', lod: '1.5', density: '100%',
-    texture: 'full', sharpness: 'sharp', aniso: 'on', engineTier: 'ultra',
-    hint: 'Ultra/maxed across every supported engine override for high-end GPUs.' },
+  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
+    texture: '2 levels down', sharpness: 'sharp', aniso: 'off',
+    hint: 'Verified low-cost settings for maximum FPS. Leaves console, FG, and advanced overrides untouched.' },
+  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on',
+    hint: 'Higher FPS with balanced upscaling and 16x anisotropic filtering. Leaves console, FG, and advanced overrides untouched.' },
+  { id: 'rtx-6gb', label: 'RTX 6GB', mode: 'performance', draw: '60%', density: '25%',
+    texture: '1 level down', sharpness: 'sharp', aniso: 'on',
+    hint: 'Optional 6 GB VRAM starting point (pair with Series S). Reuses the RTX 6GB profile in place and leaves console, FG, and advanced overrides untouched.' },
+  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '100%', density: '75%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on',
+    hint: 'Full draw distance and texture detail with Quality upscaling. Leaves console, FG, and advanced overrides untouched.' },
+  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on',
+    hint: 'Full density, draw distance, and textures with Quality upscaling. Leaves console, FG, and advanced overrides untouched.' },
+  { id: 'ultra-quality', label: 'Ultra Quality', mode: 'ultra quality', draw: '100%', density: '125%',
+    texture: 'full', sharpness: 'sharp', aniso: 'on',
+    hint: 'Ultra Quality upscaling and higher crowd/traffic density for high-VRAM GPUs. Leaves console, FG, and advanced overrides untouched.' },
 ]
+
+export type VramRecommendation = {
+  tierGb: '4 GB' | '6 GB' | '8 GB' | '12 GB' | '16 GB+'
+  presetId: LegacyTierId
+  consoleHint: 'series-s' | 'series-x'
+  textureDetail: string
+  note: string
+}
+
+// Honest starting points only — never auto-applied and not hardware-validated
+// guarantees for untested GPUs.
+export function recommendedVramTier(vramBytes?: number): VramRecommendation {
+  const gib = (vramBytes ?? 0) / 2 ** 30
+  if (gib > 0 && gib < 5) {
+    return { tierGb: '4 GB', presetId: 'max-fps', consoleHint: 'series-s', textureDetail: '2 levels down',
+      note: 'Unverified starting point for 4 GB VRAM. Consider Series S, Performance upscaling, and FG Off.' }
+  }
+  if (gib < 7.5) {
+    return { tierGb: '6 GB', presetId: 'rtx-6gb', consoleHint: 'series-s', textureDetail: '1 level down',
+      note: 'Starting point for 6 GB VRAM (RTX 3050 control baseline). Consider Series S; monitor VRAM before enabling FG.' }
+  }
+  if (gib < 11.5) {
+    return { tierGb: '8 GB', presetId: 'balanced', consoleHint: 'series-s', textureDetail: 'full',
+      note: 'Starting point for 8 GB VRAM. Series S fits comfortably; Series X may be tight at higher resolutions or with FG.' }
+  }
+  if (gib < 15.5) {
+    return { tierGb: '12 GB', presetId: 'quality', consoleHint: 'series-x', textureDetail: 'full',
+      note: 'Starting point for 12 GB VRAM. Series X is typically suitable; keep an eye on headroom with Ray Reconstruction or FG.' }
+  }
+  return { tierGb: '16 GB+', presetId: 'ultra-quality', consoleHint: 'series-x', textureDetail: 'full',
+    note: 'Starting point for 16 GB+ VRAM. Higher presets and Series X/PS5 Pro remain optional and unverified on untested cards.' }
+}
 
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0
 // (49973e7, GPL-3.0) and larp-more-better v0.6.3 (GPL-3.0-or-later).
@@ -293,11 +298,10 @@ function proDetailScore(detail: Values): number {
 
 function activeProDetail(): Values | undefined {
   if (state.config.launch.console !== 'series-x') return undefined
-  if (graphicsPresets().some(matchesPreset)) {
-    return undefined
-  }
   // Pro is stored as Series X plus overrides, with no separate profile ID.
   // A majority distinguishes a customized Pro from isolated Series X tweaks.
+  // Ordinary v0.1.9 presets no longer touch Pro detail keys, so a user can
+  // run PS5 Pro together with any graphics preset.
   const current = proDetailScore(proDetail)
   if (currentProTracked()) {
     return current > Object.keys(proDetail).length / 2 ? proDetail : undefined
@@ -360,21 +364,20 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
 
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
-  const fg = smartFrameGeneration()
   const pins = presetOverrides()
   return profiles.map(profile => {
     const settings: Values = {
-      ...fg.settings,
-      ...buildTierEngineOverrides(profile.id, profile.engineTier),
-      upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
+      upscaler: nvidia ? 'dlss' : 'fsr',
+      upscaler_mode: profile.mode,
       texture_detail: profile.texture,
       texture_sharpness: profile.sharpness,
       anisotropic_filtering: profile.aniso,
-      draw_scale: profile.draw, lod_scale: profile.lod,
-      crowd_density: profile.density, traffic_density: profile.density,
+      draw_scale: profile.draw,
+      crowd_density: profile.density,
+      traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
-    return { ...profile, launch: fg.launch, settings }
+    return { ...profile, launch: {}, settings }
   })
 }
 
@@ -544,16 +547,19 @@ export function customPreset(): GraphicsPreset | undefined {
   const key = mixKey()
   try {
     const saved = JSON.parse(sessionMixes.get(key) ?? localStorage.getItem(key) ?? 'null')
-    if (typeof saved?.launch?.useMfgUnlocker !== 'boolean' || !saved.settings) return
-    // Only restore keys still owned by a tier, excluding current Linux pins.
+    if (!saved || typeof saved.launch !== 'object' || saved.launch === null || !saved.settings) return
+    const launch: Partial<LaunchOptions> = {}
+    if (typeof saved.launch.useMfgUnlocker === 'boolean') launch.useMfgUnlocker = saved.launch.useMfgUnlocker
+    // Only restore keys still owned by a tier, excluding current Linux pins and legacy untested overrides.
     const settings: Values = {}
     for (const name of Object.keys(graphicsPresets()[0].settings)) {
-      if (!Object.hasOwn(saved.settings, name) && ['upscaler', 'upscaler_mode', 'frame_generation'].includes(name)) continue
+      if (!Object.hasOwn(saved.settings, name)) continue
       const value = saved.settings[name]
       if (typeof value !== 'string' || !value || /[\r\n\0]/.test(value)) return
       settings[name] = value
     }
-    return { launch: { useMfgUnlocker: saved.launch.useMfgUnlocker }, settings }
+    if (!Object.keys(settings).length) return
+    return { launch, settings }
   } catch {
     return undefined
   }
@@ -670,4 +676,124 @@ export function experimentalOverrides(): string[] {
 export async function resetExperimental(): Promise<void> {
   const settings = Object.fromEntries(experimentalOverrides().map(key => [key, 'default']))
   await applyPreset({ launch: {}, settings }, t('Reset'))
+}
+
+export type LegacyOverrideReport = {
+  matchedTier?: LegacyTierId
+  matchCount: number
+  tierSize: number
+  exactKeys: string[]
+  manualKeys: string[]
+  conflictingLodKeys: string[]
+  experimentalFlagKeys: string[]
+  noReaderKeys: string[]
+}
+
+// Detect overrides left behind by EXJIN v0.1.8 ordinary graphics presets.
+// Never mutates settings automatically and never flags curated PS5 Pro console overrides.
+export function detectLegacyPresetOverrides(values?: Values): LegacyOverrideReport {
+  const read = (key: string) => values ? (values[key] ?? 'default') : settingValue(key)
+  const owned = activeProDetail()
+  const activeKeys = LEGACY_V018_PRESET_KEYS.filter(key => {
+    const val = read(key)
+    return val !== 'default' && val !== '' && val !== owned?.[key]
+  })
+  const conflictingLodKeys = DRAW_SCALE_CONFLICT_KEYS.filter(key => {
+    const val = read(key)
+    return val !== 'default' && val !== '' && val !== owned?.[key]
+  })
+  const experimentalFlagKeys = (['vrs_enabled', 'async_compute_enabled'] as const).filter(key => {
+    const val = read(key)
+    return val !== 'default' && val !== '' && val !== owned?.[key]
+  })
+  const noReaderKeys = NO_READER_KEYS.filter(key => {
+    const val = read(key)
+    return val !== 'default' && val !== '' && val !== owned?.[key]
+  })
+
+  if (!activeKeys.length) {
+    return {
+      matchCount: 0, tierSize: 0, exactKeys: [], manualKeys: [],
+      conflictingLodKeys, experimentalFlagKeys, noReaderKeys,
+    }
+  }
+
+  let bestTier: LegacyTierId | undefined
+  let bestMatches: string[] = []
+  let bestSize = 0
+  for (const profile of profiles) {
+    const sig = legacyV018Signature(profile.id)
+    const entries = Object.entries(sig).filter(([key, val]) => val !== owned?.[key])
+    const matches = entries.filter(([key, val]) => read(key) === val).map(([key]) => key)
+    if (matches.length > bestMatches.length) {
+      bestTier = profile.id
+      bestMatches = matches
+      bestSize = entries.length
+    }
+  }
+
+  // Only treat overrides as legacy-preset-owned when >= 70% of a v0.1.8 tier matches.
+  // Diverged keys are preserved as manual overrides.
+  const matched = bestTier && bestSize > 0 && bestMatches.length / bestSize >= 0.7
+  if (!matched) {
+    return {
+      matchCount: bestMatches.length, tierSize: bestSize,
+      exactKeys: [], manualKeys: activeKeys,
+      conflictingLodKeys, experimentalFlagKeys, noReaderKeys,
+    }
+  }
+  const exactSet = new Set(bestMatches)
+  return {
+    matchedTier: bestTier,
+    matchCount: bestMatches.length,
+    tierSize: bestSize,
+    exactKeys: activeKeys.filter(key => exactSet.has(key)),
+    manualKeys: activeKeys.filter(key => !exactSet.has(key)),
+    conflictingLodKeys,
+    experimentalFlagKeys,
+    noReaderKeys,
+  }
+}
+
+// Explicit, transactional, Undo-reversible reset of ONLY exact legacy v0.1.8 preset keys.
+// Preserves manual customizations, console profile, FG, resolution, themes, and personal settings.
+export async function resetLegacyPresetOverrides(): Promise<boolean> {
+  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return false
+  const { exactKeys } = detectLegacyPresetOverrides()
+  if (!exactKeys.length) return false
+  const settings = Object.fromEntries(exactKeys.map(key => [key, 'default']))
+  return applyWithUndo({ launch: {}, settings }, t('Reset legacy overrides'))
+}
+
+export type SettingConflict = {
+  id: 'draw-scale-pinned' | 'mip-bias-override'
+  keys: string[]
+  message: string
+}
+
+export function detectSettingConflicts(): SettingConflict[] {
+  const conflicts: SettingConflict[] = []
+  const drawScale = settingValue('draw_scale')
+  if (drawScale !== 'default') {
+    const pinned = DRAW_SCALE_CONFLICT_KEYS.filter(key => {
+      const val = settingValue(key)
+      return val !== 'default' && val !== ''
+    })
+    if (pinned.length) {
+      conflicts.push({
+        id: 'draw-scale-pinned',
+        keys: pinned,
+        message: 'Draw distance scale is overridden by {0}. Reset those keys to Default so Draw distance controls them.',
+      })
+    }
+  }
+  const mip = settingValue('manual_mip_bias')
+  if (mip !== 'default' && mip !== '' && Number(mip) !== 0) {
+    conflicts.push({
+      id: 'mip-bias-override',
+      keys: ['manual_mip_bias'],
+      message: 'Manual mip bias ({0}) overrides Texture sharpness at startup.',
+    })
+  }
+  return conflicts
 }

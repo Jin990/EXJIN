@@ -912,9 +912,12 @@ fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
 
 fn release(kind: Kind, released: Option<Heap>) {
     if let Some(h) = released {
-        crate::hostmem::heap_of_pieces_gone(kind.place(), h.size);
-        COUNT[2].fetch_add(1, Ordering::Relaxed);
+        // Upstream #687 (adapted from Vodka Legacy 1e9cf2d, GPL-3.0-or-later):
+        // keep the heap charged while driver release blocks.
+        let size = h.size;
         drop(h);
+        crate::hostmem::heap_of_pieces_gone(kind.place(), size);
+        COUNT[2].fetch_add(1, Ordering::Relaxed);
     }
 }
 

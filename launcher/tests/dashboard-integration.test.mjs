@@ -22,7 +22,7 @@ function fixture() {
     consoleField: { choices: [['series-s', 'Series S']] }, formatChoiceLabel: String, outputSize: () => '1920x1080',
     isNvidiaGpu: () => true, settingValue: key => s.values[key] ?? 'default', defaultUpscalerMode: () => 'balanced',
     displayChoice: () => 'balanced', graphicsPresets: () => [], matchesPreset: () => false,
-    formatSliderReadout: (_, value) => ({ text: value }), currentFit: () => ({ budget_gb: 5, estimated_gb: 4.5, total_vram_gb: 6, verdict: 'ok' }),
+    formatSliderReadout: (_, value) => ({ text: value }), currentFit: () => ({ budget_gb: 5, estimated_gb: 4.5, total_vram_gb: 6, verdict: 'fits' }),
     getLanguage: () => 'en', shadersReady: () => false, selectedRuntimes: () => ({ recommended: [], pending: [] }),
     firstRunReady: () => true, detectActivePreset: theme => theme.preset, getPreset: name => ({ name }),
     hasCustomTokenOverrides: () => false, resolveEffectiveTokens: () => ({ bg: '#000000', surface: '#222222', accent: '#ffffff', fg: '#ffffff' }),
@@ -37,6 +37,7 @@ test('dashboard shows percentages, no guessed OS, one dock Play action, and curr
   const html = s.renderDashboard()
   assert.match(html, /60%/)
   assert.equal((html.match(/25%/g) ?? []).length, 2)
+  assert.match(html, />Fits</)
   assert.match(html, /v0\.1\.8/)
   assert.match(html, /Not reported/)
   assert.doesNotMatch(html, /data-action="topbar-launch"|Windows/)

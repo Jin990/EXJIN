@@ -8,7 +8,7 @@ EXJIN is an independently developed, experimental open-source PC compatibility l
 
 ## v0.1.9 — Stability & Streaming (validated beta candidate)
 
-EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **The source and binary publication for v0.1.9 is pending; the public v0.1.8 beta remains available until the matching v0.1.9 source and verified assets are published.**
+EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **This public source snapshot matches the tested v0.1.9 candidate's runtime, launcher and build files. The v0.1.9 binary beta must be published separately with verified assets; v0.1.8 remains available in Releases.**
 
 ### What's improved in v0.1.9
 
@@ -72,7 +72,7 @@ Higher-end settings are suggested starting points, not tested benchmarks. Frame 
 
 ## Previously published v0.1.8 Beta — Premium UI & Performance Update
 
-The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download the beta manually from [Releases](https://github.com/Jin990/EXJIN/releases) once its checked binary assets are available. The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
@@ -141,7 +141,7 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.8 Beta when its checked release assets are published; the stable/latest link intentionally remains separate.
+1. Open [EXJIN Releases](https://github.com/Jin990/EXJIN/releases). Choose v0.1.9 Beta once its checked release assets are published, or the existing v0.1.8 Beta; the stable/latest link intentionally remains separate.
 2. Download `EXJIN-Setup.exe` or `exjin-win64.zip` and `SHA256SUMS.txt` for the selected beta. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>`. Older legacy releases use their own original asset names.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.

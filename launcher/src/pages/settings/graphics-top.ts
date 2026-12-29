@@ -1,5 +1,5 @@
 import type { ConfigFit } from '../../budget'
-import { customPreset, graphicsPresets, matchesPreset } from '../../graphics-presets'
+import { customPreset, detectLegacyPresetOverrides, detectSettingConflicts, graphicsPresets, matchesPreset } from '../../graphics-presets'
 import { t } from '../../i18n'
 import { compactGpuName, displayChoice, el, formatChoiceLabel, formatSliderReadout, replaceContent, settingValue, tx } from '../../render'
 import { state } from '../../state'
@@ -23,11 +23,49 @@ function verdict(fit: ConfigFit, preset?: string): string {
   return preset ? t('{0} fits your {1}', preset, gpu) : t('Your mix fits your {0}', gpu)
 }
 
+function renderLegacyOverrideBanner(): string {
+  if (!state.settingsLoaded || state.hardwarePending) return ''
+  const report = detectLegacyPresetOverrides()
+  const conflicts = detectSettingConflicts()
+  const parts: string[] = []
+  if (report.exactKeys.length) {
+    const manualNote = report.manualKeys.length
+      ? ` ${t('{0} customized override(s) will be kept.', report.manualKeys.length)}`
+      : ''
+    parts.push(`<div class="legacy-override-banner" id="legacy-override-banner" role="note">
+      <div>
+        <strong>${tx('Legacy v0.1.8 preset overrides detected ({0})', report.exactKeys.length)}</strong>
+        <p>${tx('Clearing restores only legacy preset defaults and supports Undo.')}${esc(manualNote)}</p>
+      </div>
+      <div class="legacy-actions">
+        <button type="button" class="btn sm primary" id="reset-legacy-overrides" data-action="reset-legacy-overrides">${tx('Reset legacy overrides')}</button>
+      </div>
+    </div>`)
+  }
+  const exactSet = new Set(report.exactKeys)
+  const manualConflicts = conflicts
+    .map(item => ({ ...item, keys: item.keys.filter(key => !exactSet.has(key)) }))
+    .filter(item => item.keys.length > 0)
+  if (manualConflicts.length) {
+    const messages = manualConflicts.map(item =>
+      item.id === 'draw-scale-pinned'
+        ? t(item.message, item.keys.join(', '))
+        : t(item.message, settingValue('manual_mip_bias')))
+    parts.push(`<div class="legacy-override-banner" id="setting-conflict-banner" role="note">
+      <div>
+        <strong>${tx('Settings conflict')}</strong>
+        ${messages.map(msg => `<p>${esc(msg)}</p>`).join('')}
+      </div>
+    </div>`)
+  }
+  return parts.join('')
+}
+
 export function renderGraphicsTop(fit: ConfigFit): string {
   const { current, group, undo } = presetControls(false)
   const label = fit.budget_gb ? `<div class="preset-label">${tx('Quality preset')}</div>` : ''
   return `<div class="verdict"><h1>${esc(verdict(fit, current && t(current.label)))}</h1>${renderFitHint(fit)}${undo}</div>
-    ${label}${group}`
+    ${label}${group}${renderLegacyOverrideBanner()}`
 }
 
 /** Describe a preset, or the player's own mix, in the side panel. */
@@ -45,8 +83,6 @@ export function showPreset(id?: string): void {
     ...['draw_scale', 'crowd_density', 'traffic_density'].map(key => [key, formatSliderReadout(key, value(key)).text] as [string, string]),
   ]
   const extraRows = [
-    ['Texture quality', value('texture_quality')],
-    ['Object detail distance', value('lod_scale')],
     ['Texture sharpness', value('texture_sharpness')],
     ['16x anisotropic', value('anisotropic_filtering')],
   ].filter(([, v]) => v && v !== 'default')

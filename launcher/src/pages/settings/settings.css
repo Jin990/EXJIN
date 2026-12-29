@@ -25,6 +25,24 @@
   line-height: 1.45;
 }
 .experimental-warning strong { color: var(--warn); display: block; }
+.legacy-override-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--r);
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.legacy-override-banner strong { color: var(--warn); display: block; margin-bottom: 2px; }
+.legacy-override-banner p { margin: 0; color: var(--fg-muted); }
+.legacy-override-banner .legacy-actions { display: flex; gap: 8px; flex: none; }
 .kb-conflict, .kb-conflict .link-btn { color: var(--warn); font-size: 13px; font-weight: 650; }
 .kb-conflict .link-btn { text-decoration: underline; }
 .settings-group .kb-pills { max-inline-size: 280px; }

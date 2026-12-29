@@ -276,7 +276,7 @@ test('a trim turns Ray Reconstruction off before it lowers the preset', async ()
 test('an untouched partial tier trim keeps Undo even with more granular trims available', async () => {
   const app = fixture()
   app.config = config({ resolution: '3840x2160', cardBudget: 5000 })
-  app.values = {}
+  app.values = { frame_generation: '2x' }
   await app.applyGraphicsPreset('quality')
   await app.handleFitAction('trim-fit')
   const fit = app.currentFit()
@@ -308,7 +308,7 @@ test('a new over-budget edit offers a second trim and Undo restores only that tr
 test('changing console after a Pro trim discards all Pro detail Undo fields', async () => {
   for (const recommended of [true, false]) {
     const app = fixture()
-    app.values = {}
+    app.values = { frame_generation: '2x' }
     app.config = config({ resolution: '2560x1440' })
     await app.applyGraphicsPreset('quality')
     await app.applyConsoleProfile('ps5-pro')
@@ -594,7 +594,7 @@ test('Series S at Max FPS still offers granular Trim and Undo when over budget',
   const app = fixture()
   app.config = config()
   app.config.launch.cardBudget = 6100
-  app.values = { neural_rendering: 'on', ray_reconstruction: 'on' }
+  app.values = { neural_rendering: 'on', ray_reconstruction: 'on', frame_generation: '2x' }
   await app.applyGraphicsPreset('max-fps')
   const original = { ...app.values }
   assert.equal(app.currentFit().verdict, 'over')
@@ -612,7 +612,7 @@ test('Series S at Max FPS still offers granular Trim and Undo when over budget',
 
 test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pending writes', async () => {
   const app = fixture()
-  app.values = {}
+  app.values = { frame_generation: '2x' }
   app.config = config({ resolution: '3840x2160' })
   await app.applyConsoleProfile('ps5-pro')
   await app.applyGraphicsPreset('quality')
@@ -637,7 +637,7 @@ test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pendi
 
 test('Undo disappears after all actual trim changes are replaced, even if the tier wrote unchanged defaults', async () => {
   const app = fixture()
-  app.values = {}
+  app.values = { frame_generation: '2x' }
   app.config = config({ resolution: '3840x2160', cardBudget: 6900 })
   await app.applyGraphicsPreset('quality')
   const original = { ...app.values }
@@ -656,7 +656,7 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
     [8, '3840x2160', 'series-s', 'performance'],
   ]) {
     const app = fixture()
-    app.values = {}
+    app.values = { frame_generation: '2x' }
     app.config = config({ resolution, useMfgUnlocker: false })
     app.hardware = { ...ampere, vramBytes: 12 * 2 ** 30 }
     await app.applyGraphicsPreset('quality')

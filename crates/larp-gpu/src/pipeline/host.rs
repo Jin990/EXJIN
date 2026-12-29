@@ -32,6 +32,8 @@ pub(crate) struct GraphicsState {
     blend: D3D12_BLEND_DESC,
     sample_mask: u32,
     rasterizer: D3D12_RASTERIZER_DESC,
+    title_bias: i32,
+    d16: bool,
     depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
@@ -76,6 +78,8 @@ impl Default for GraphicsState {
                 DepthClipEnable: true.into(),
                 ..Default::default()
             },
+            title_bias: 0,
+            d16: false,
             depth: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
@@ -195,7 +199,37 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
+/// The title's 16-bit depth with stencil is hosted as `D24_UNORM_S8_UINT`
+/// (`crates/larp-gpu/src/resource.rs`). Adapted from larp-more-better v0.8.1
+/// (`eb5ba05`, engine `ec5b73a`, credited to Beer, GPL-3.0-or-later).
+const D16_S8: u32 = 118;
+
+/// A title bias step equals 256 host steps when 16-bit depth is hosted as 24-bit depth.
+fn d16_bias(bias: i32) -> i32 {
+    bias.saturating_mul(256)
+}
+
+/// Opt-in (`LARP_D16_BIAS=1`/`on`/`true`) until visually checked against shadow
+/// acne and peter-panning across both headlight and outdoor shadow passes.
+fn parse_d16_bias(raw: Option<&str>) -> bool {
+    raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+fn d16_bias_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_d16_bias(std::env::var("LARP_D16_BIAS").ok().as_deref()))
+}
+
 impl GraphicsState {
+    /// Either the rasterizer or the depth format may appear first in the stream.
+    fn scale_bias_with(&mut self, on: bool) {
+        self.rasterizer.DepthBias = if self.d16 && on { d16_bias(self.title_bias) } else { self.title_bias };
+    }
+
+    fn scale_bias(&mut self) {
+        self.scale_bias_with(d16_bias_on());
+    }
+
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
     ///
@@ -211,7 +245,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_bias = self.rasterizer.DepthBias;
+                    self.scale_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -274,6 +312,8 @@ impl GraphicsState {
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.d16 = f == D16_S8;
+                    self.scale_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -4050,5 +4090,73 @@ pub(super) mod tests {
             vis: D3D12_SHADER_VISIBILITY_ALL.0,
         };
         assert_ne!(k1, k14);
+    }
+
+    #[test]
+    fn parse_d16_bias_is_opt_in() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
+            assert!(!parse_d16_bias(off), "{off:?}");
+        }
+        for on in [Some("1"), Some("on"), Some("ON"), Some(" true ")] {
+            assert!(parse_d16_bias(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn d16_bias_scales_only_d16_s8_when_enabled() {
+        assert_eq!(d16_bias(-4), -1024);
+        assert_eq!(d16_bias(0), 0);
+        assert_eq!(d16_bias(i32::MAX), i32::MAX);
+        assert_eq!(d16_bias(i32::MIN), i32::MIN);
+
+        let mut g = GraphicsState {
+            title_bias: -4,
+            d16: true,
+            ..GraphicsState::default()
+        };
+        g.scale_bias_with(false);
+        assert_eq!(g.rasterizer.DepthBias, -4);
+        g.scale_bias_with(true);
+        assert_eq!(g.rasterizer.DepthBias, -1024);
+
+        g.d16 = false;
+        g.scale_bias_with(true);
+        assert_eq!(g.rasterizer.DepthBias, -4);
+
+        // Stream order independence: both (rasterizer, d16) and (d16, rasterizer)
+        // store title_bias and d16 identically regardless of order.
+        #[repr(C)]
+        struct RasterSubobject {
+            kind: u32,
+            desc: D3D12_RASTERIZER_DESC,
+        }
+        let raster = RasterSubobject {
+            kind: 10,
+            desc: D3D12_RASTERIZER_DESC {
+                DepthBias: -4,
+                DepthBiasClamp: 0.5,
+                SlopeScaledDepthBias: 1.5,
+                ..Default::default()
+            },
+        };
+        assert_eq!(std::mem::offset_of!(RasterSubobject, desc), 4);
+        let d16 = [16u32, D16_S8];
+        let d24 = [16u32, 45];
+        for (format, want_d16) in [(d16, true), (d24, false)] {
+            let pair = [(10u32, std::ptr::from_ref(&raster).cast::<u8>()), (16, format.as_ptr().cast())];
+            for order in [pair, [pair[1], pair[0]]] {
+                let mut state = GraphicsState::default();
+                for (kind, ptr) in order {
+                    assert!(unsafe { state.read(kind, ptr) });
+                }
+                assert_eq!((state.title_bias, state.d16), (-4, want_d16));
+                assert_eq!(state.rasterizer.DepthBiasClamp, 0.5);
+                assert_eq!(state.rasterizer.SlopeScaledDepthBias, 1.5);
+                state.scale_bias_with(true);
+                assert_eq!(state.rasterizer.DepthBias, if want_d16 { -1024 } else { -4 });
+                state.scale_bias_with(false);
+                assert_eq!(state.rasterizer.DepthBias, -4);
+            }
+        }
     }
 }

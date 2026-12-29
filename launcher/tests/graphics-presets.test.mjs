@@ -8,7 +8,7 @@ import { defaultUpscalerMode, launchFields, outputSize, segmentedTitleControls }
 
 const source = modules.find(m => m.fileName === 'graphics-presets.ts')
 const names = ['runtimeInstallStatus', 'runtimePercent', 'drawRuntimeProgress', 'frameGenProvider', 'warnNeuralRendering', 'launchHook', 'selectedLaunchHook', 'unlockerRelevant', 'selectedFrameGenProvider', 'neuralRenderingWarning', 'settingValue', 'dlssFgStackState', 'renderPresetRow', 'graphicsSummary',
-  'presetControls', 'verdict', 'renderGraphicsTop', 'showPreset', 'focusRow', 'runAction',
+  'presetControls', 'verdict', 'renderLegacyOverrideBanner', 'renderGraphicsTop', 'showPreset', 'focusRow', 'runAction',
   'applySetupFix', 'recommendedPreset', 'frameGenerationOptions', 'frameGeneratorNotes', 'selectedRuntimes', 'runtimePlan', 'vendor', 'isTitleModified',
   'renderConsoleProfileControl', 'renderChoices', 'renderSegmentedHtml', 'renderLaunchFieldRow', 'fields',
   'displayChoice', 'isAutoDefault', 'defaultChoiceLabel', 'renderPlayProfiles', 'renderDlssRuntimeCallouts', 'defaultResolutionLabel', 'formatChoiceLabel']
@@ -109,11 +109,16 @@ test('RTX 6GB preset reuses its existing profile in place instead of creating du
   assert.equal(forks, 0)
   assert.equal(app.config.activeProfile, 'RTX 6GB')
   assert.deepEqual(Object.keys(app.config.profiles), ['RTX 6GB'])
-  assert.equal(app.values.texture_quality, 'medium')
-  assert.equal(app.values.texture_streaming_quality, 'medium')
-  assert.equal(app.values.lighting_quality, 'medium')
+  assert.equal(app.values.upscaler_mode, 'performance')
+  assert.equal(app.values.draw_scale, '60%')
+  assert.equal(app.values.crowd_density, '25%')
+  assert.equal(app.values.traffic_density, '25%')
+  assert.equal(app.values.texture_detail, '1 level down')
   assert.equal(app.values.anisotropic_filtering, 'on')
   assert.equal(app.values.texture_sharpness, 'sharp')
+  for (const forbidden of ['texture_quality', 'texture_streaming_quality', 'lighting_quality', 'vrs_enabled', 'async_compute_enabled', 'lod_scale', 'grass_lod', 'manual_mip_bias', 'frame_generation', 'frame_generator']) {
+    assert.ok(!(forbidden in app.values), `RTX 6GB must not force ${forbidden}`)
+  }
   // Simulate closing and reopening on Default, then clicking RTX 6GB again.
   const reopened = fixture()
   reopened.config.profiles = structuredClone(app.config.profiles)
@@ -141,10 +146,12 @@ test('hovering Custom previews the saved mix without applying it', async () => {
   assert.equal(app.values.draw_scale, '100%')
 })
 
-test('all four graphics tiers preserve the console profile and personal choices on both vendors', async () => {
+test('all six graphics tiers use only verified settings and preserve console, FG, and personal choices on both vendors', async () => {
+  const untestedKeys = new Set(advanced.map(([, name]) => name))
   for (const arch of ['blackwell', 'rdna3']) {
     const app = fixture(arch)
     app.packages = [{ id: 'streamline', status: 'Verified' }]
+    app.values.frame_generation = 'off'
     const personal = { ...app.values }
     const nvidia = arch === 'blackwell'
     await app.applyConsoleProfile('ps5-pro')
@@ -157,66 +164,48 @@ test('all four graphics tiers preserve the console profile and personal choices 
     assert.equal(pro.ray_reconstruction, nvidia ? 'on' : 'default')
     assert.equal(pro.reflex, nvidia ? 'boost' : 'default')
     assert.equal(app.experimentalOverrides().length, 0)
-    for (const [key, value] of Object.entries(pro)) {
-      const line = advanced.find(([, name]) => key === name)?.[0]
-      if (!line) {
-        assert.ok(title.includes('key: "' + key + '"'), key)
-        continue
-      }
-      if (value === 'default') continue
-      const table = line.match(/, (QUALITY|SWITCH), When::/)?.[1]
-      const choices = table ? title.split('const ' + table + ':')[1].split('];')[0] : line
-      assert.ok(choices.includes('c("' + value + '",'), key + '=' + value)
-    }
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 6)
-    for (const [id, mode, draw, lod, density, texture, aniso, texQuality] of [
-      ['max-fps', 'performance', '50%', '0.5', '40%', '2 levels down', 'off', 'low'],
-      ['performance', 'balanced', '70%', '0.75', '50%', '1 level down', 'on', 'medium'],
-      ['rtx-6gb', 'balanced', '60%', '1', '25%', '1 level down', 'on', 'medium'],
-      ['balanced', 'quality', '100%', '1', '75%', 'full', 'on', 'medium'],
-      ['quality', 'quality', '100%', '1', '100%', 'full', 'on', 'high'],
-      ['ultra-quality', 'quality', '100%', '1.5', '100%', 'full', 'on', 'ultra'],
+    const tiers = app.graphicsPresets()
+    assert.equal(tiers.length, 6)
+    const signatures = new Set()
+    for (const [id, mode, draw, density, texture, aniso] of [
+      ['max-fps', 'performance', '50%', '40%', '2 levels down', 'off'],
+      ['performance', 'balanced', '70%', '50%', '1 level down', 'on'],
+      ['rtx-6gb', 'performance', '60%', '25%', '1 level down', 'on'],
+      ['balanced', 'quality', '100%', '75%', 'full', 'on'],
+      ['quality', 'quality', '100%', '100%', 'full', 'on'],
+      ['ultra-quality', 'ultra quality', '100%', '125%', 'full', 'on'],
     ]) {
       app.values.lod_scale = '0.25'
       await app.applyGraphicsPreset(id)
       const batch = app.writes.at(-1)
-      assert.deepEqual(Object.keys(batch).sort(), Object.keys(app.writes[1]).sort())
-      for (const [key, value] of Object.entries(batch)) {
-        const line = advanced.find(([, name]) => key === name)?.[0]
-        if (!line) {
-          assert.ok(title.includes('key: "' + key + '"'), `${id}: ${key}`)
-          continue
-        }
-        if (value === 'default') continue
-        const table = line.match(/, (QUALITY|SWITCH), When::/)?.[1]
-        const choices = table ? title.split('const ' + table + ':')[1].split('];')[0] : line
-        assert.ok(choices.includes('c("' + value + '",'), `${id}: ${key}=${value}`)
+      assert.deepEqual(Object.keys(batch).sort(), [
+        'anisotropic_filtering', 'crowd_density', 'draw_scale', 'texture_detail',
+        'texture_sharpness', 'traffic_density', 'upscaler', 'upscaler_mode',
+      ])
+      for (const key of Object.keys(batch)) {
+        assert.ok(!untestedKeys.has(key), `${id} must not write untested key ${key}`)
       }
       assert.equal(batch.draw_scale, draw)
-      assert.equal(batch.lod_scale, lod)
       assert.equal(batch.crowd_density, density)
       assert.equal(batch.traffic_density, density)
       assert.equal(batch.texture_detail, texture)
       assert.equal(batch.texture_sharpness, 'sharp')
       assert.equal(batch.anisotropic_filtering, aniso)
-      assert.equal(batch.texture_quality, texQuality)
-      if (id === 'rtx-6gb') {
-        assert.equal(batch.vrs_enabled, 'on')
-        assert.equal(batch.water_reflection_ssr, 'off')
-        assert.equal(batch.vehicle_hd_count, '0')
-        assert.equal(batch.manual_mip_bias, '0')
-      }
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
-      assert.equal(batch.frame_generator, batch.upscaler)
-      assert.equal(batch.frame_generation, '2x')
+      assert.ok(!('frame_generation' in batch) && !('frame_generator' in batch))
+      assert.equal(app.values.frame_generation, 'off', 'preset must not re-enable FG Off')
+      assert.equal(app.values.lod_scale, '0.25', 'preset must not overwrite explicit lod_scale')
       assert.equal(app.config.launch.resolution, 'default')
+      assert.equal(app.config.launch.console, 'series-x')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
       assert.equal(app.graphicsPresets().find(app.matchesPreset).id, id)
+      signatures.add(JSON.stringify(batch))
     }
+    assert.equal(signatures.size, 6, 'all six presets must be distinct')
     assert.equal(app.writes.length, 7)
   }
 })
@@ -492,7 +481,8 @@ test('smart presets use Streamline and preserve neural rendering when choosing 2
       assert.equal(fg.settings.frame_generation, '2x')
       assert.equal(fg.launch.useMfgUnlocker, false)
       await app.applyGraphicsPreset('balanced')
-      assert.equal(app.config.launch.useMfgUnlocker, false)
+      assert.equal(app.config.launch.useMfgUnlocker, true, 'ordinary preset must not alter useMfgUnlocker')
+      assert.ok(!('frame_generation' in app.writes.at(-1)))
       assert.equal(app.values.neural_rendering, 'on')
       assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
     }
@@ -573,7 +563,7 @@ test('console switch and Undo leave Quality, independent frame generation, and t
   app.values.frame_generation = 'off'
   await app.undoGraphicsPreset()
   assert.equal(app.activeConsoleProfile(), 'series-s')
-  assert.equal(app.settingValue('tree_tessellation_enabled'), 'off')
+  assert.equal(app.settingValue('tree_tessellation_enabled'), 'default')
   assert.equal(app.values.frame_generation, 'off')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
   await app.applyConsoleProfile('ps5-pro')
@@ -836,4 +826,137 @@ test('a settings-only preset cannot leave Default forked after its INI save fail
   assert.deepEqual(snapshots, ['Mine', 'Default'])
   assert.equal(app.config.activeProfile, 'Default')
   assert.equal(app.values.draw_scale, undefined)
+})
+
+test('v0.1.8 legacy migration detects all six tiers and resets only exact legacy keys with Undo', async () => {
+  for (const id of ['max-fps', 'performance', 'rtx-6gb', 'balanced', 'quality', 'ultra-quality']) {
+    const app = fixture()
+    const legacy = app.legacyV018Signature(id)
+    Object.assign(app.values, legacy, { frame_rate: '60', hdr: 'on', resolution_note: 'keep' })
+    const before = { ...app.values }
+    const report = app.detectLegacyPresetOverrides()
+    assert.equal(report.matchedTier, id)
+    assert.equal(report.exactKeys.length, Object.keys(legacy).length)
+    assert.deepEqual([...report.manualKeys], [])
+    // Rendering the banner never mutates values automatically.
+    const banner = app.renderGraphicsTop({ budget_gb: 6, reasons: [] })
+    assert.match(banner, /id="legacy-override-banner"/)
+    assert.match(banner, /data-action="reset-legacy-overrides"/)
+    assert.deepEqual(app.values, before)
+
+    assert.equal(await app.resetLegacyPresetOverrides(), true)
+    assert.equal(app.values.frame_rate, '60')
+    assert.equal(app.values.hdr, 'on')
+    assert.equal(app.values.vrs_enabled, undefined)
+    assert.equal(app.values.async_compute_enabled, undefined)
+    assert.equal(app.values.texture_quality, undefined)
+    assert.equal(app.values.lod_scale, undefined)
+    assert.equal(app.values.grass_lod, undefined)
+    assert.equal(app.values.manual_mip_bias, undefined)
+    assert.equal(app.detectLegacyPresetOverrides().exactKeys.length, 0)
+
+    // Undo restores the exact cleared legacy keys.
+    await app.undoGraphicsPreset()
+    for (const [key, val] of Object.entries(legacy)) {
+      assert.equal(app.values[key], val, `${id}: undo must restore ${key}`)
+    }
+  }
+})
+
+test('customized v0.1.8 RTX 6GB profile preserves manual Engine Overrides and personal settings', async () => {
+  const app = fixture()
+  const legacy = app.legacyV018Signature('rtx-6gb')
+  Object.assign(app.values, legacy, {
+    reflection_quality: 'ultra',
+    water_reflection_ssr: 'on',
+    manual_mip_bias: '-0.5',
+    frame_generation: 'off',
+    draw_scale: '60%',
+  })
+  app.config.launch.console = 'series-x'
+  app.config.launch.resolution = '1920x1080'
+
+  const report = app.detectLegacyPresetOverrides()
+  assert.equal(report.matchedTier, 'rtx-6gb')
+  assert.deepEqual([...report.manualKeys].sort(), ['manual_mip_bias', 'reflection_quality', 'water_reflection_ssr'])
+  const html = app.renderGraphicsTop({})
+  assert.match(html, /id="legacy-override-banner"/)
+  assert.match(html, /3 customized override\(s\) will be kept\./)
+  assert.match(html, /id="setting-conflict-banner"/)
+  assert.match(html, /Manual mip bias \(-0\.5\)/)
+
+  assert.equal(await app.resetLegacyPresetOverrides(), true)
+  assert.equal(app.values.reflection_quality, 'ultra', 'manual reflection_quality must stay')
+  assert.equal(app.values.water_reflection_ssr, 'on', 'manual water_reflection_ssr must stay')
+  assert.equal(app.values.manual_mip_bias, '-0.5', 'manual mip bias must stay')
+  assert.equal(app.values.vrs_enabled, undefined)
+  assert.equal(app.values.async_compute_enabled, undefined)
+  assert.equal(app.values.texture_quality, undefined)
+  assert.equal(app.values.lod_scale, undefined)
+  assert.equal(app.values.grass_lod, undefined)
+  assert.equal(app.values.frame_generation, 'off')
+  assert.equal(app.values.draw_scale, '60%')
+  assert.equal(app.config.launch.console, 'series-x')
+  assert.equal(app.config.launch.resolution, '1920x1080')
+})
+
+test('unmatched manual Engine Overrides are never cleared and conflict banner warns honestly', async () => {
+  const app = fixture()
+  app.values = { draw_scale: '60%', lod_scale: '1', grass_lod: '0.75', manual_mip_bias: '-0.5', vrs_enabled: 'on' }
+  const report = app.detectLegacyPresetOverrides()
+  assert.equal(report.matchedTier, undefined)
+  assert.deepEqual([...report.exactKeys], [])
+  assert.equal(await app.resetLegacyPresetOverrides(), false)
+  const html = app.renderGraphicsTop({})
+  assert.doesNotMatch(html, /id="legacy-override-banner"/)
+  assert.match(html, /id="setting-conflict-banner"/)
+  assert.match(html, /lod_scale, grass_lod/)
+  assert.match(html, /Manual mip bias \(-0\.5\)/)
+})
+
+test('v0.1.8 Custom snapshot restores verified settings without re-injecting untested overrides', async () => {
+  const app = fixture()
+  await app.applyGraphicsPreset('balanced')
+  const restarted = fixture()
+  Object.assign(restarted, { config: structuredClone(app.config), values: { ...app.values } })
+  restarted.localStorage = {
+    getItem: () => JSON.stringify({
+      launch: { useMfgUnlocker: false },
+      settings: {
+        draw_scale: '65%',
+        upscaler_mode: 'balanced',
+        vrs_enabled: 'on',
+        async_compute_enabled: 'on',
+        texture_quality: 'medium',
+        lod_scale: '0.75',
+      },
+    }),
+  }
+  const saved = restarted.customPreset()
+  assert.deepEqual({ ...saved.settings }, { draw_scale: '65%', upscaler_mode: 'balanced' })
+  await restarted.applyGraphicsPreset('custom')
+  assert.equal(restarted.values.draw_scale, '65%')
+  assert.equal(restarted.values.vrs_enabled, undefined)
+  assert.equal(restarted.values.texture_quality, undefined)
+  assert.equal(restarted.values.lod_scale, undefined)
+})
+
+test('recommendedVramTier covers 4, 6, 8, 12, and 16+ GB starting points without auto-mutating', () => {
+  const app = fixture()
+  const before = { ...app.values }
+  const cases = [
+    [4, '4 GB', 'max-fps', 'series-s'],
+    [6, '6 GB', 'rtx-6gb', 'series-s'],
+    [8, '8 GB', 'balanced', 'series-s'],
+    [12, '12 GB', 'quality', 'series-x'],
+    [16, '16 GB+', 'ultra-quality', 'series-x'],
+    [24, '16 GB+', 'ultra-quality', 'series-x'],
+  ]
+  for (const [gb, label, presetId, consoleHint] of cases) {
+    const rec = app.recommendedVramTier(gb * 2 ** 30)
+    assert.equal(rec.tierGb, label)
+    assert.equal(rec.presetId, presetId)
+    assert.equal(rec.consoleHint, consoleHint)
+  }
+  assert.deepEqual(app.values, before)
 })
