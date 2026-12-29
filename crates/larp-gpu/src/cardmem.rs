@@ -992,7 +992,12 @@ impl Look {
                     if warp {
                         exp_features = exp_features.saturating_add(FRAME_WARP_ROOM);
                     }
-                    return copy_placement_cap(f.budget, upscaler_on() || crate::xefg::presents(), exp_features, None);
+                    // The experimental estimate lacks independent FG attribution and actual output extent.
+                    // It may tighten, but must never relax the proven feature admission cap.
+                    let legacy = feature_reserve_bytes(rr, nr, fg, warp);
+                    let upscaled = upscaler_on() || crate::xefg::presents();
+                    return copy_placement_cap(f.budget, upscaled, exp_features, None)
+                        .min(copy_placement_cap(f.budget, upscaled, legacy, None));
                 }
             }
             let features = feature_reserve_bytes(rr, nr, fg, warp);

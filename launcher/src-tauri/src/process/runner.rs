@@ -506,11 +506,17 @@ impl Runner {
 
     fn execute(
         &self,
-        command: Command,
+        mut command: Command,
         output: &mut Output,
         minimize_window: bool,
     ) -> Result<RunReport> {
         self.check_cancelled()?;
+        if output.status.kind == Kind::Play {
+            crate::exjin::apply_runtime_prefs_env(
+                &mut command,
+                &output.app.state::<crate::Launcher>().base,
+            );
+        }
         let started = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

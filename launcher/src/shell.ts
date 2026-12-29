@@ -3,6 +3,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
+import { controlCenterMarkup, wireControlCenterShell } from './control-center'
 import { applyGraphicsPreset, resetExperimental, resetLegacyPresetOverrides, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
@@ -1147,6 +1148,9 @@ function mountShell(): void {
             <button type="button" class="side-mini-btn" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
               ${icons.website}<span>GitHub</span>
             </button>
+            <button type="button" class="side-mini-btn side-support-btn" id="sidebar-support-btn" data-action="open-link" data-link="support" aria-label="${tx('Support EXJIN')}" title="${tx('Support EXJIN')} · buymeacoffee.com/jin990">
+              ${icons.spark}<span>${tx('Support EXJIN')}</span>
+            </button>
           </div>
         </div>
       </aside>
@@ -1157,6 +1161,9 @@ function mountShell(): void {
             <span class="exjin-titlebar-title" id="topbar-title" data-tauri-drag-region></span>
           </div>
           <div class="exjin-titlebar-actions">
+            <button type="button" class="cc-trigger-btn" id="control-center-trigger" aria-expanded="false" aria-controls="control-center-drawer" title="${tx('EXJIN Control Center')}">
+              ${icons.spark}<span>${tx('EXJIN Control Center')}</span>
+            </button>
             <button type="button" class="top-theme-pill" id="palette-trigger" data-action="open-palette" aria-expanded="false" aria-controls="palette-drawer" title="${tx('Palette Studio')}">
               <span id="palette-trigger-swatches" class="trigger-swatches" aria-hidden="true"></span>
               <span id="palette-trigger-name"></span>
@@ -1192,10 +1199,10 @@ function mountShell(): void {
         </main>
 
         ${actionbar()}
-        <div class="update-banner" id="update-progress" role="status" hidden></div>
       </div>
     </div>
 
+    <div class="update-banner" id="update-progress" role="dialog" aria-modal="true" aria-live="polite" aria-label="${tx('Update')}" hidden></div>
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
     <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-modal="true" aria-label="${tx('Palette Studio')}" aria-hidden="true">
       <div class="drawer-head">
@@ -1207,8 +1214,10 @@ function mountShell(): void {
         <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">${tx('Reset')}</button>
         <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>${tx('Copy CSS Tokens')}</span></button>
       </div>
-    </aside>`
+    </aside>
+    ${controlCenterMarkup(icons.close, icons.spark)}`
 
+  wireControlCenterShell()
   if (state.coreMismatch) drawCoreMismatch()
   el<HTMLInputElement>('play-after')!.onchange = event => {
     setPlayWhenDone((event.target as HTMLInputElement).checked)

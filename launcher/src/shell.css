@@ -2014,20 +2014,25 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 
 .version-picker {
   margin: auto;
-  width: min(420px, 90vw);
-  padding: 24px;
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 24px;
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--page);
   color: var(--fg);
   font: inherit;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 48%);
 }
 .version-picker::backdrop { background: rgb(0 0 0 / 56%); }
 .version-picker [hidden] { display: none; }
-.version-picker h2 { font-size: 18px; margin: 0; }
-.version-picker p { color: var(--fg-muted); line-height: 1.5; margin: 12px 0; }
+.version-picker h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+.version-picker p { color: var(--fg-muted); line-height: 1.5; margin: 10px 0; overflow-wrap: anywhere; }
 .version-picker .select-wrap { width: 100%; }
-.version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; justify-content: flex-end; }
+.version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; justify-content: flex-end; flex-shrink: 0; }
 
 /* Native popovers keep menus above the scrolling rail and canvas. */
 .action-menu {
@@ -2095,11 +2100,18 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 
 #update-progress {
   position: fixed;
-  inset-inline: 10%;
-  top: 40%;
-  z-index: 10;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  z-index: 60;
+  padding: 20px 22px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
   background: var(--raise);
-  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 46%);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 50%), 0 0 0 100vmax rgb(0 0 0 / 52%);
 }
 
 .launch-group {

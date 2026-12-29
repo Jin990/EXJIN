@@ -372,7 +372,7 @@ fn pulse_producer() -> &'static PulseProducer {
                                 native_dt_us: s.dt_us,
                                 displayed_count: fg_mult,
                                 measured_latency_us: None,
-                                gpu_time_us: (s.gpu_wait_us > 0).then(|| s.gpu_wait_us.min(u64::from(u32::MAX)) as u32),
+                                gpu_time_us: None, // A wait duration is not a GPU execution-time measurement.
                             });
                             PulseMsg::Frame(s)
                         }
@@ -384,7 +384,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
                             .unwrap_or_default();
-                        let mem_action = mem_ctrl.step(MemorySample {
+                        let _mem_action = mem_ctrl.step(MemorySample {
                             vram_used_mb: report.summary.vram_used_mb_peak.unwrap_or(0),
                             vram_effective_budget_mb: report.summary.vram_budget_mb_min.unwrap_or(0),
                             vram_shared_spill_mb: res.shared_used_mb,
@@ -400,15 +400,7 @@ fn pulse_producer() -> &'static PulseProducer {
                         let mut actions = Vec::new();
                         if ctrl_mode == ControllerMode::Observe {
                             actions.push("observe_only".to_owned());
-                        } else {
-                            if res.decision.net_reserve_mb > 0 {
-                                actions.push(format!("reserve_net_mb={}", res.decision.net_reserve_mb));
-                            }
-                            actions.push(format!("stream_cap={}", stream_budget.max_uploads));
-                            if !matches!(mem_action, MemoryAction::Hold) {
-                                actions.push(format!("mem={mem_action:?}"));
-                            }
-                        }
+                        } // Do not report a candidate policy as a verified applied action.
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                         LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
 
@@ -418,8 +410,8 @@ fn pulse_producer() -> &'static PulseProducer {
                             controller_mode: ctrl_mode,
                             frames: report.summary.frames as u64,
                             native_fps: cad.native_fps,
-                            generated_fps: (mult > 1).then_some(cad.displayed_fps - cad.native_fps),
-                            displayed_fps: Some(cad.displayed_fps),
+                            generated_fps: None, // No independent generated/presented frame counter yet.
+                            displayed_fps: None,
                             p50_ms: f64::from(report.summary.p50_us) / 1e3,
                             p95_ms: f64::from(report.summary.p95_us) / 1e3,
                             p99_ms: f64::from(report.summary.p99_us) / 1e3,
@@ -441,8 +433,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             fg_effective_multiplier: mult,
                             fg_reserve_mb: (res.decision.net_reserve_mb > 0 || res.backend != "none")
                                 .then_some(res.decision.net_reserve_mb),
-                            fg_memory_overhead_mb: (res.decision.already_measured_mb > 0)
-                                .then_some(res.decision.already_measured_mb),
+                            fg_memory_overhead_mb: None, // Untracked VRAM is not an FG-specific measurement.
                             ram_free_min_mb: report.summary.ram_free_mb_min,
                             commit_free_min_mb: report.summary.commit_free_mb_min,
                             pressure_max: report.summary.max_pressure_level,

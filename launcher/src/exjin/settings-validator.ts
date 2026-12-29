@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Original EXJIN module (Antigravity_FK, v0.1.10).
+// Validates launcher + settings.ini configurations for conflicts, unsupported
+// hardware options, untested/no-reader engine overrides, and performance risks,
+// and produces honest saved/launch/effective readback records.
+
+import type { Definition, Hardware, LaunchOptions, Values } from '../types'
+import { analyzeHardwareCapabilities } from './hardware-advisor'
+
+export type ValidationSeverity = 'error' | 'warning' | 'info'
+export type ValidationCategory = 'conflict' | 'unsupported' | 'experimental' | 'no-reader' | 'performance' | 'visual'
+
+export interface ValidationFinding {
+  id: string
+  severity: ValidationSeverity
+  category: ValidationCategory
+  keys: string[]
+  summary: string
+  explanation: string
+  suggestedFix?: string
+}
+
+export type TimingClass = 'live' | 'frame-reset' | 'next-launch' | 'unknown'
+
+export interface ConfigReadbackEntry {
+  key: string
+  source: 'settings.ini' | 'launch.json'
+  saved: string
+  effective: string
+  timing: TimingClass
+  matches: boolean
+  note?: string
+}
+
+export interface ValidationReport {
+  findings: ValidationFinding[]
+  readback: ConfigReadbackEntry[]
+  counts: Record<ValidationSeverity, number>
+}
+
+export const NO_READER_SETTING_KEYS = [
+  'texture_quality',
+  'desired_fps',
+  'graphics_quality_preset',
+  'sharpen_intensity',
+] as const
+
+const DRAW_SCALE_LOCK_KEYS = ['lod_scale', 'grass_lod', 'small_cull_threshold'] as const
+
+const isActive = (val: string | undefined): boolean =>
+  val !== undefined && val !== '' && val !== 'default'
+
+export function validateConfiguration(input: {
+  values: Values
+  launch: Partial<LaunchOptions>
+  hardware?: Hardware
+  definitions?: Iterable<Definition>
+  activeRun?: boolean
+  runtimeEffective?: Values
+}): ValidationReport {
+  const { values, launch, hardware, activeRun = false, runtimeEffective } = input
+  const caps = analyzeHardwareCapabilities(hardware)
+  const findings: ValidationFinding[] = []
+  const get = (key: string) => values[key] ?? 'default'
+
+  // 1. Conflicting settings
+  if (isActive(get('draw_scale'))) {
+    const pinned = DRAW_SCALE_LOCK_KEYS.filter(key => isActive(get(key)))
+    if (pinned.length) {
+      findings.push({
+        id: 'draw-scale-blocked',
+        severity: 'warning',
+        category: 'conflict',
+        keys: ['draw_scale', ...pinned],
+        summary: 'Draw distance is overridden by explicit LOD keys',
+        explanation: `apply_draw_scale() skips any field with an explicit value. Active override(s): ${pinned.join(', ')}.`,
+        suggestedFix: 'Reset those LOD keys to Default so Draw distance controls them uniformly.',
+      })
+    }
+  }
+
+  const mip = get('manual_mip_bias')
+  if (isActive(mip) && Number(mip) !== 0) {
+    findings.push({
+      id: 'mip-bias-overrides-sharpness',
+      severity: 'warning',
+      category: 'conflict',
+      keys: ['manual_mip_bias', 'texture_sharpness'],
+      summary: 'Manual mip bias overrides Texture sharpness',
+      explanation: `manual_mip_bias (${mip}) disables the upscaler sharp mip bias path at startup.`,
+      suggestedFix: 'Reset manual_mip_bias to Default (0) unless intentionally overriding texture softness.',
+    })
+  }
+
+  const upscaler = get('upscaler')
+  const rr = get('ray_reconstruction')
+  if (get('raw_reflections') === 'on' && (!['default', 'dlss'].includes(upscaler) || rr !== 'on')) {
+    findings.push({
+      id: 'raw-reflections-requires-dlss-rr',
+      severity: 'error',
+      category: 'conflict',
+      keys: ['raw_reflections', 'upscaler', 'ray_reconstruction'],
+      summary: 'Raw reflections requires DLSS and Ray Reconstruction',
+      explanation: 'Raw reflections outputs unfiltered reflections that require DLSS Ray Reconstruction at startup.',
+      suggestedFix: 'Turn Raw reflections Off or enable both DLSS and Ray Reconstruction before launching.',
+    })
+  }
+
+  const fg = get('frame_generation')
+  const fgActive = isActive(fg) && fg !== 'off'
+  const fgGen = get('frame_generator')
+  if (get('frame_warp') === 'on' && fgActive && ['fsr', 'xess'].includes(fgGen)) {
+    findings.push({
+      id: 'frame-warp-incompatible-fg',
+      severity: 'warning',
+      category: 'conflict',
+      keys: ['frame_warp', 'frame_generator'],
+      summary: 'Frame Warp cannot run with FSR or XeSS Frame Generation',
+      explanation: 'Reflex 2 Frame Warp supports solo mode or DLSS Frame Generation only.',
+      suggestedFix: 'Switch Frame generator to DLSS or turn Frame Warp Off.',
+    })
+  }
+
+  if (get('taa') === '0' && ['dlss', 'fsr', 'xess'].includes(upscaler)) {
+    findings.push({
+      id: 'taa-zero-blocked-by-upscaler',
+      severity: 'info',
+      category: 'conflict',
+      keys: ['taa', 'upscaler'],
+      summary: 'Runtime protects TAA jitter while external upscaling is active',
+      explanation: 'taa = 0 is ignored by the runtime while DLSS, FSR, or XeSS is requested to preserve temporal jitter.',
+      suggestedFix: 'Reset taa to Default.',
+    })
+  }
+
+  // 2. Unsupported hardware / provider options
+  if (caps.vendor !== 'unknown' && !caps.supportsDlss) {
+    if (upscaler === 'dlss') {
+      findings.push({
+        id: 'dlss-unsupported-vendor',
+        severity: 'error',
+        category: 'unsupported',
+        keys: ['upscaler'],
+        summary: 'DLSS requires an NVIDIA RTX GPU',
+        explanation: `Detected GPU vendor (${caps.vendor}) does not support NVIDIA DLSS.`,
+        suggestedFix: 'Select FSR or XeSS instead.',
+      })
+    }
+    if (rr === 'on') {
+      findings.push({
+        id: 'rr-unsupported-vendor',
+        severity: 'error',
+        category: 'unsupported',
+        keys: ['ray_reconstruction'],
+        summary: 'Ray Reconstruction requires NVIDIA RTX hardware',
+        explanation: `Detected GPU vendor (${caps.vendor}) cannot run nvngx_dlssd.dll.`,
+        suggestedFix: 'Turn Ray Reconstruction Off.',
+      })
+    }
+    if (isActive(get('reflex')) && get('reflex') !== 'off') {
+      findings.push({
+        id: 'reflex-unsupported-vendor',
+        severity: 'warning',
+        category: 'unsupported',
+        keys: ['reflex'],
+        summary: 'NVIDIA Reflex is unavailable on non-NVIDIA GPUs',
+        explanation: 'The Reflex setting is ignored on AMD and Intel hardware.',
+        suggestedFix: 'Reset Reflex to Default.',
+      })
+    }
+  }
+
+  if (fgActive && fgGen === 'fsr' && ['3x', '4x'].includes(fg)) {
+    findings.push({
+      id: 'fsr-fg-cap-2x',
+      severity: 'warning',
+      category: 'unsupported',
+      keys: ['frame_generation', 'frame_generator'],
+      summary: 'FSR Frame Generation is limited to 2x',
+      explanation: `Requested ${fg} exceeds FSR's 2x cap.`,
+      suggestedFix: 'Select 2x or switch to a supported multi-frame generator.',
+    })
+  }
+
+  if (fgActive && fgGen === 'xess' && ['3x', '4x'].includes(fg) && caps.vendor !== 'unknown' && !caps.supportsXessMultiFg) {
+    findings.push({
+      id: 'xess-mfg-intel-only',
+      severity: 'warning',
+      category: 'unsupported',
+      keys: ['frame_generation', 'frame_generator'],
+      summary: 'XeSS 3x/4x Frame Generation requires Intel Arc',
+      explanation: 'On NVIDIA and AMD GPUs, Intel XeSS Frame Generation runs at 2x.',
+      suggestedFix: 'Set Frame generation to 2x.',
+    })
+  }
+
+  // 3. No-reader & experimental overrides
+  const activeNoReader = NO_READER_SETTING_KEYS.filter(key => isActive(get(key)))
+  if (activeNoReader.length) {
+    findings.push({
+      id: 'no-confirmed-reader',
+      severity: 'warning',
+      category: 'no-reader',
+      keys: [...activeNoReader],
+      summary: 'Settings with no confirmed engine reader are active',
+      explanation: `No engine reader was confirmed in crates/larp-game/src/settings.rs for: ${activeNoReader.join(', ')}. Do not rely on them for FPS or image quality.`,
+      suggestedFix: 'Reset these keys to Default.',
+    })
+  }
+
+  if (get('vrs_enabled') === 'on' || get('async_compute_enabled') === 'on') {
+    const keys = (['vrs_enabled', 'async_compute_enabled'] as const).filter(k => get(k) === 'on')
+    findings.push({
+      id: 'legacy-experimental-flags',
+      severity: 'warning',
+      category: 'experimental',
+      keys: [...keys],
+      summary: 'Untested experimental rendering flags are enabled',
+      explanation: `${keys.join(', ')} are marked Page::Untested and are no longer set by EXJIN v0.1.9+ presets.`,
+      suggestedFix: 'Reset to Default unless deliberately benchmarking.',
+    })
+  }
+
+  if (input.definitions) {
+    const extraAdvanced: string[] = []
+    for (const def of input.definitions) {
+      if (def.advanced && isActive(get(def.key)) && !NO_READER_SETTING_KEYS.includes(def.key as typeof NO_READER_SETTING_KEYS[number])) {
+        extraAdvanced.push(def.key)
+      }
+    }
+    if (extraAdvanced.length) {
+      findings.push({
+        id: 'active-untested-overrides',
+        severity: 'info',
+        category: 'experimental',
+        keys: extraAdvanced,
+        summary: `${extraAdvanced.length} untested engine override(s) active`,
+        explanation: 'Untested overrides may cause visual artifacts or instability depending on GPU and driver.',
+      })
+    }
+  }
+
+  // 4. Performance & visual risk hints
+  if (caps.dedicatedVramGiB > 0 && caps.dedicatedVramGiB < 7.5) {
+    if (get('texture_detail') === 'full' || get('texture_detail') === 'default') {
+      findings.push({
+        id: 'vram-full-textures-6gb',
+        severity: 'warning',
+        category: 'performance',
+        keys: ['texture_detail'],
+        summary: 'Full texture detail may pressure <= 6 GB VRAM',
+        explanation: 'Consider 1 level down if VRAM alerts, soft distant textures, or stutters occur.',
+      })
+    }
+    if (get('upscaler_mode') === 'native') {
+      findings.push({
+        id: 'native-upscaler-low-vram',
+        severity: 'warning',
+        category: 'performance',
+        keys: ['upscaler_mode'],
+        summary: 'Native upscaler mode increases VRAM and GPU load',
+        explanation: 'Balanced or Performance typically offers more stable pacing on <= 6 GB GPUs.',
+      })
+    }
+  }
+
+  if (get('neural_rendering') === 'on' && ['2x', '3x'].includes(get('neural_rendering_passes')) && caps.dedicatedVramGiB > 0 && caps.dedicatedVramGiB <= 8.5) {
+    findings.push({
+      id: 'nr-multi-pass-clamped',
+      severity: 'info',
+      category: 'visual',
+      keys: ['neural_rendering_passes'],
+      summary: 'Multi-pass Neural Rendering clamps to 1x on <= 8 GB VRAM',
+      explanation: 'The runtime caps Neural Rendering passes to 1x when dedicated or available VRAM is low.',
+    })
+  }
+
+  // 5. Accurate configuration readback
+  const readbackKeys: { key: string; source: ConfigReadbackEntry['source']; timing: TimingClass; saved: string }[] = [
+    { key: 'console', source: 'launch.json', timing: 'next-launch', saved: launch.console ?? 'series-s' },
+    { key: 'resolution', source: 'launch.json', timing: 'next-launch', saved: launch.resolution ?? 'default' },
+    { key: 'upscaler', source: 'settings.ini', timing: 'frame-reset', saved: get('upscaler') },
+    { key: 'upscaler_mode', source: 'settings.ini', timing: 'frame-reset', saved: get('upscaler_mode') },
+    { key: 'texture_detail', source: 'settings.ini', timing: 'live', saved: get('texture_detail') },
+    { key: 'texture_sharpness', source: 'settings.ini', timing: 'next-launch', saved: get('texture_sharpness') },
+    { key: 'anisotropic_filtering', source: 'settings.ini', timing: 'next-launch', saved: get('anisotropic_filtering') },
+    { key: 'draw_scale', source: 'settings.ini', timing: 'live', saved: get('draw_scale') },
+    { key: 'crowd_density', source: 'settings.ini', timing: 'live', saved: get('crowd_density') },
+    { key: 'traffic_density', source: 'settings.ini', timing: 'live', saved: get('traffic_density') },
+    { key: 'frame_generation', source: 'settings.ini', timing: fgGen === 'xess' ? 'next-launch' : 'live', saved: fg },
+    { key: 'frame_generator', source: 'settings.ini', timing: fgGen === 'xess' ? 'next-launch' : 'live', saved: fgGen },
+    { key: 'frame_rate', source: 'settings.ini', timing: 'live', saved: get('frame_rate') },
+  ]
+
+  const readback: ConfigReadbackEntry[] = readbackKeys.map(item => {
+    const eff = runtimeEffective?.[item.key]
+    const effective = eff ?? (activeRun ? 'unknown (live run)' : item.saved)
+    const matches = eff !== undefined ? eff === item.saved : !activeRun
+    return {
+      key: item.key,
+      source: item.source,
+      saved: item.saved,
+      effective,
+      timing: item.timing,
+      matches,
+      note: !eff && activeRun
+        ? 'Live runtime readback is awaiting MK telemetry interface.'
+        : undefined,
+    }
+  })
+
+  const counts: Record<ValidationSeverity, number> = { error: 0, warning: 0, info: 0 }
+  for (const f of findings) counts[f.severity]++
+  return { findings, readback, counts }
+}

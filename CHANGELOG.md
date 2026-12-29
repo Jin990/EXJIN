@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10 — EXJIN Runtime & Launcher Reliability Candidate
+
+- Integrates MK's opt-in runtime telemetry and adaptive memory, pacing and streaming policy modules with FK's hardware advisor, cache controls, diagnostics, local mod safety and update safeguards.
+- Fixes the native telemetry parser lifetime and schema alignment; unmeasured frame-generation metrics are unknown rather than estimated as measured.
+- Preserves default runtime behavior; experimental memory admission cannot relax the existing placement cap. Existing graphics settings and shader/cache identities are unchanged.
+- Test candidate only: hosted native and physical hardware verification pending. No performance or originality percentage is claimed.
+
 ## 0.1.9 — EXJIN Stability & Streaming Candidate
 
 - Restrict ordinary graphics presets to verified picture settings; keep console, frame generation, display resolution, theme, and manual engine overrides independent.

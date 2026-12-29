@@ -157,15 +157,15 @@ function renderDashboard(): string {
     : stats.done != null ? stats.done.toLocaleString(lang) : '—'
 
   const presetPills = presets.map(item => `
-    <button type="button" class="dash-preset-pill${item === currentPreset ? ' is-active' : ''}"
-      id="dash-preset-${esc(item.id)}" data-action="graphics-preset" data-profile="${esc(item.id)}" aria-pressed="${item === currentPreset}"
-      title="${tx(item.hint)}"${state.hardwarePending || !state.settingsLoaded || state.editingProfile ? ' disabled' : ''}>
+    <span class="dash-preset-pill is-readonly${item === currentPreset ? ' is-active' : ''}" role="listitem"
+      id="dash-preset-${esc(item.id)}" aria-current="${item === currentPreset ? 'true' : 'false'}"
+      title="${tx(item.hint)}">
       ${tx(item.label)}
-    </button>`).join('') + `
-    <button type="button" class="dash-preset-pill${!currentPreset && !state.hardwarePending ? ' is-active' : ''}"
-      id="dash-preset-custom" data-jump-settings="graphics" aria-pressed="${!currentPreset && !state.hardwarePending}">
+    </span>`).join('') + `
+    <span class="dash-preset-pill is-readonly${!currentPreset && !state.hardwarePending ? ' is-active' : ''}" role="listitem"
+      id="dash-preset-custom" aria-current="${!currentPreset && !state.hardwarePending ? 'true' : 'false'}">
       ${tx('Custom')}
-    </button>`
+    </span>`
 
   const themeSwatches = [themeTokens.bg, themeTokens.surface, themeTokens.accent, themeTokens.fg]
     .map(c => `<span class="dash-swatch-dot" style="background:${c}"></span>`).join('')
@@ -250,7 +250,7 @@ function renderDashboard(): string {
           </div>
           <span class="dash-badge accent">${esc(activePresetLabel)}</span>
         </div>
-        <div class="dash-preset-grid" role="group" aria-label="${tx('Quality preset')}">
+        <div class="dash-preset-grid" role="list" aria-label="${tx('Quality preset')}">
           ${presetPills}
         </div>
         <dl class="dash-mini-facts">

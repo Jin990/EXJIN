@@ -7,6 +7,7 @@ mod config;
 mod cpu;
 mod diagnostics;
 mod displays;
+mod exjin;
 mod first_run;
 mod hardware;
 mod instance;
@@ -773,6 +774,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("website", "https://github.com/Jin990/EXJIN"),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
+    ("support", "https://buymeacoffee.com/jin990"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("virage", "https://github.com/VIrage-bench/VIrage"),
@@ -1143,6 +1145,15 @@ fn main() {
             save_import::commands::check_save_folder,
             save_import::commands::import_save_slots,
             save_import::commands::open_saves_folder,
+            exjin::exjin_system_snapshot,
+            exjin::exjin_scan_caches,
+            exjin::exjin_clean_caches,
+            exjin::exjin_import_local_mod,
+            exjin::exjin_read_session_telemetry,
+            exjin::exjin_get_runtime_prefs,
+            exjin::exjin_set_runtime_prefs,
+            exjin::exjin_export_diagnostics_bundle,
+            exjin::exjin_update_policy,
         ])
         .run(tauri::generate_context!())
         .expect("VODKA Launcher failed to start");
