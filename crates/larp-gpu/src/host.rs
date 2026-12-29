@@ -22496,9 +22496,15 @@ impl Meter {
             self.intervals.push(dt_us);
             if crate::exjin::telemetry_enabled() {
                 let (vram_used_mb, vram_budget_mb) = crate::pager::pressure_sample()
-                    .map_or((0, 0), |(_, _, used, budget)| {
-                        ((used >> 20).min(u64::from(u32::MAX)) as u32, (budget >> 20).min(u64::from(u32::MAX)) as u32)
+                    .map_or((None, None), |(_, _, used, budget)| {
+                        (
+                            Some((used >> 20).min(u64::from(u32::MAX)) as u32),
+                            (budget != 0).then(|| (budget >> 20).min(u64::from(u32::MAX)) as u32),
+                        )
                     });
+                let host_mem = crate::exjin::cached_host_memory_mb(|| {
+                    crate::ram::memory().map(|m| (m.free, m.commit_free))
+                });
                 crate::exjin::record_frame(crate::exjin::FrameSample {
                     dt_us,
                     present_us: h_us[HITCH_PRESENT],
@@ -22514,7 +22520,8 @@ impl Meter {
                     card_copies: frame_card_copies,
                     vram_used_mb,
                     vram_budget_mb,
-                    ram_free_mb: 0,
+                    ram_free_mb: host_mem.ram_free_mb,
+                    commit_free_mb: host_mem.commit_free_mb,
                     pressure_level: crate::cardmem::pressure_level(),
                 });
             }

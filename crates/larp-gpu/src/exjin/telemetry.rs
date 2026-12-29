@@ -1,7 +1,8 @@
 //! EXJIN original session telemetry aggregator (GPL-3.0-or-later).
 //!
 //! Collects bounded, fixed-capacity per-frame timing, scheduling, and memory
-//! samples without heap growth on the hot path. Computes exact nearest-rank
+//! samples without heap growth on the hot path. Unavailable memory counters are
+//! represented as `None` (unknown), never as `0`. Computes exact nearest-rank
 //! percentiles (`p50`, `p95`, `p99`, `p99.9`), frame-to-frame jitter, stall
 //! counts, dominant wait shares, and memory-pressure transitions for A/B
 //! diagnostics.
@@ -48,12 +49,14 @@ pub struct FrameSample {
     pub draws: u64,
     /// Inline card-copy count for the frame.
     pub card_copies: u64,
-    /// Local VRAM usage snapshot (MiB), 0 if unavailable.
-    pub vram_used_mb: u32,
-    /// Effective local VRAM budget snapshot (MiB), 0 if unavailable.
-    pub vram_budget_mb: u32,
-    /// Free physical system RAM snapshot (MiB), 0 if unavailable.
-    pub ram_free_mb: u32,
+    /// Local VRAM usage snapshot (MiB), `None` if unavailable.
+    pub vram_used_mb: Option<u32>,
+    /// Effective local VRAM budget snapshot (MiB), `None` if unavailable.
+    pub vram_budget_mb: Option<u32>,
+    /// Free physical system RAM snapshot (MiB), `None` if unavailable.
+    pub ram_free_mb: Option<u32>,
+    /// Free system commit charge snapshot (MiB), `None` if unavailable.
+    pub commit_free_mb: Option<u32>,
     /// Active card-memory pressure tier (0 = clear).
     pub pressure_level: u32,
 }
@@ -102,13 +105,18 @@ pub struct Summary {
     pub gpu_share: f64,
     pub present_share: f64,
     pub residency_share: f64,
-    /// Memory snapshots and pressure transitions across the window.
-    pub vram_used_mb_peak: u32,
-    pub vram_budget_mb_min: u32,
-    pub ram_free_mb_min: u32,
+    /// Memory snapshots (`None` when unavailable) and pressure transitions.
+    pub vram_used_mb_peak: Option<u32>,
+    pub vram_budget_mb_min: Option<u32>,
+    pub ram_free_mb_min: Option<u32>,
+    pub commit_free_mb_min: Option<u32>,
     pub max_pressure_level: u32,
     pub pressure_raises: u32,
     pub pressure_recoveries: u32,
+}
+
+fn fmt_opt_mb(v: Option<u32>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |m| m.to_string())
 }
 
 impl Summary {
@@ -119,7 +127,7 @@ impl Summary {
              jitter_ms={:.1} stalls_50={} stalls_100={} stalls_250={} \
              thin_inline_ms={:.2} thin_sleep_ms={:.2} thin_close_ms={:.2} gpu_wait_ms={:.2} \
              present_ms={:.2} residency_ms={:.2} vram_peak_mb={} vram_budget_min_mb={} \
-             ram_free_min_mb={} pressure_max={} raises={} recoveries={}",
+             ram_free_min_mb={} commit_free_min_mb={} pressure_max={} raises={} recoveries={}",
             self.frames,
             self.real_fps,
             f64::from(self.p50_us) / 1e3,
@@ -136,9 +144,10 @@ impl Summary {
             self.avg_gpu_wait_us / 1e3,
             self.avg_present_us / 1e3,
             self.avg_residency_us / 1e3,
-            self.vram_used_mb_peak,
-            self.vram_budget_mb_min,
-            self.ram_free_mb_min,
+            fmt_opt_mb(self.vram_used_mb_peak),
+            fmt_opt_mb(self.vram_budget_mb_min),
+            fmt_opt_mb(self.ram_free_mb_min),
+            fmt_opt_mb(self.commit_free_mb_min),
             self.max_pressure_level,
             self.pressure_raises,
             self.pressure_recoveries,
@@ -148,7 +157,7 @@ impl Summary {
 
 /// Fixed-capacity ring buffer of recent [`FrameSample`]s.
 ///
-/// Pre-allocates both its sample storage and a reusable scratch vector for
+/// Pre-allocates both its sample storage and reusable scratch vectors for
 /// percentile sorting so summarizing does not allocate repeatedly.
 pub struct FrameRing {
     buf: Vec<FrameSample>,
@@ -181,22 +190,18 @@ impl FrameRing {
         }
     }
 
-    /// Configured ring capacity.
     pub fn capacity(&self) -> usize {
         self.cap
     }
 
-    /// Current number of buffered frames (`<= capacity()`).
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether no samples are currently stored.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// Total frames recorded since creation or the last [`Self::reset`].
     pub fn total_frames(&self) -> u64 {
         self.total_frames
     }
@@ -264,9 +269,10 @@ impl FrameRing {
         let mut stalls_100ms = 0usize;
         let mut stalls_250ms = 0usize;
 
-        let mut vram_used_mb_peak = 0u32;
-        let mut vram_budget_mb_min = u32::MAX;
-        let mut ram_free_mb_min = u32::MAX;
+        let mut vram_used_mb_peak: Option<u32> = None;
+        let mut vram_budget_mb_min: Option<u32> = None;
+        let mut ram_free_mb_min: Option<u32> = None;
+        let mut commit_free_mb_min: Option<u32> = None;
         let mut max_pressure_level = 0u32;
         let mut prev_dt: Option<u32> = None;
 
@@ -304,12 +310,17 @@ impl FrameRing {
                 stalls_250ms += 1;
             }
 
-            vram_used_mb_peak = vram_used_mb_peak.max(s.vram_used_mb);
-            if s.vram_budget_mb != 0 {
-                vram_budget_mb_min = vram_budget_mb_min.min(s.vram_budget_mb);
+            if let Some(u) = s.vram_used_mb {
+                vram_used_mb_peak = Some(vram_used_mb_peak.map_or(u, |p| p.max(u)));
             }
-            if s.ram_free_mb != 0 {
-                ram_free_mb_min = ram_free_mb_min.min(s.ram_free_mb);
+            if let Some(b) = s.vram_budget_mb {
+                vram_budget_mb_min = Some(vram_budget_mb_min.map_or(b, |m| m.min(b)));
+            }
+            if let Some(r) = s.ram_free_mb {
+                ram_free_mb_min = Some(ram_free_mb_min.map_or(r, |m| m.min(r)));
+            }
+            if let Some(c) = s.commit_free_mb {
+                commit_free_mb_min = Some(commit_free_mb_min.map_or(c, |m| m.min(c)));
             }
             max_pressure_level = max_pressure_level.max(s.pressure_level);
         }
@@ -376,15 +387,15 @@ impl FrameRing {
             present_share: share(avg_present_us),
             residency_share: share(avg_residency_us),
             vram_used_mb_peak,
-            vram_budget_mb_min: if vram_budget_mb_min == u32::MAX { 0 } else { vram_budget_mb_min },
-            ram_free_mb_min: if ram_free_mb_min == u32::MAX { 0 } else { ram_free_mb_min },
+            vram_budget_mb_min,
+            ram_free_mb_min,
+            commit_free_mb_min,
             max_pressure_level,
             pressure_raises: self.pressure_raises,
             pressure_recoveries: self.pressure_recoveries,
         }
     }
 
-    /// Summarizes the current window and resets counters for the next A/B segment.
     pub fn drain_summary(&mut self) -> Summary {
         let s = self.summarize();
         self.reset();
@@ -392,7 +403,6 @@ impl FrameRing {
     }
 }
 
-/// Nearest-rank percentile where `per_mille` is in `0..=1000` (e.g. 990 = p99).
 fn percentile_nearest_rank(sorted: &[u32], per_mille: usize) -> u32 {
     if sorted.is_empty() {
         return 0;
@@ -416,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_single_sample_summaries_are_safe() {
+    fn empty_and_single_sample_summaries_keep_unknown_as_none() {
         let mut ring = FrameRing::new(0);
         assert_eq!(ring.capacity(), MIN_CAPACITY);
         assert!(ring.is_empty());
@@ -428,8 +438,11 @@ mod tests {
         assert_eq!(s.real_fps, 0.0);
         assert_eq!(s.inline_share, 0.0);
         assert_eq!(s.median_delta_us, 0);
-        assert_eq!(s.vram_budget_mb_min, 0);
-        assert_eq!(s.ram_free_mb_min, 0);
+        assert_eq!(s.vram_used_mb_peak, None);
+        assert_eq!(s.vram_budget_mb_min, None);
+        assert_eq!(s.ram_free_mb_min, None);
+        assert_eq!(s.commit_free_mb_min, None);
+        assert!(s.fmt_log_line().contains("ram_free_min_mb=unknown"));
     }
 
     #[test]
@@ -447,9 +460,9 @@ mod tests {
         assert_eq!(s.p999_us, 100_000);
         assert_eq!(s.max_us, 100_000);
         assert_eq!(s.median_delta_us, 1_000);
-        assert_eq!(s.stalls_33ms, 67); // 34..=100 ms
-        assert_eq!(s.stalls_50ms, 51); // 50..=100 ms
-        assert_eq!(s.stalls_100ms, 1); // 100 ms
+        assert_eq!(s.stalls_33ms, 67);
+        assert_eq!(s.stalls_50ms, 51);
+        assert_eq!(s.stalls_100ms, 1);
         assert_eq!(s.stalls_250ms, 0);
     }
 
@@ -461,9 +474,10 @@ mod tests {
             ring.push(FrameSample {
                 dt_us: (idx as u32 + 1) * 20_000,
                 pressure_level: lvl,
-                vram_used_mb: 4_000 + (idx as u32 * 200),
-                vram_budget_mb: 5_100,
-                ram_free_mb: 5_000 - (idx as u32 * 100),
+                vram_used_mb: Some(4_000 + (idx as u32 * 200)),
+                vram_budget_mb: Some(5_100),
+                ram_free_mb: Some(5_000 - (idx as u32 * 100)),
+                commit_free_mb: Some(7_000 - (idx as u32 * 200)),
                 ..FrameSample::default()
             });
         }
@@ -472,12 +486,13 @@ mod tests {
         let s = ring.summarize();
         assert_eq!(s.min_us, 80_000);
         assert_eq!(s.max_us, 140_000);
-        assert_eq!(s.pressure_raises, 3); // 0->1, 1->2, 0->3
-        assert_eq!(s.pressure_recoveries, 2); // 2->1, 1->0
+        assert_eq!(s.pressure_raises, 3);
+        assert_eq!(s.pressure_recoveries, 2);
         assert_eq!(s.max_pressure_level, 3);
-        assert_eq!(s.vram_used_mb_peak, 5_200);
-        assert_eq!(s.vram_budget_mb_min, 5_100);
-        assert_eq!(s.ram_free_mb_min, 4_400);
+        assert_eq!(s.vram_used_mb_peak, Some(5_200));
+        assert_eq!(s.vram_budget_mb_min, Some(5_100));
+        assert_eq!(s.ram_free_mb_min, Some(4_400));
+        assert_eq!(s.commit_free_mb_min, Some(5_800));
 
         let drained = ring.drain_summary();
         assert_eq!(drained.frames, 4);
@@ -488,7 +503,6 @@ mod tests {
 
     #[test]
     fn overlapping_waits_are_clamped_and_handles_v019_rtx3050_trace() {
-        // Sample intervals from the live v0.1.9 RTX 3050 6 GB hitch log.
         let trace = [
             (92_400, 12_700, 8_100, 3_200, 38_600, 79, 24_533, 13_662),
             (102_900, 12_600, 10_400, 8_900, 43_800, 73, 27_997, 15_484),
@@ -512,7 +526,6 @@ mod tests {
                 ..FrameSample::default()
             });
         }
-        // Extreme overlapping worker sample cannot push share above 1.0.
         ring.push(FrameSample {
             dt_us: 100_000,
             thin_inline_us: 5_000_000,

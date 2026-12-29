@@ -1,0 +1,256 @@
+//! EXJIN Cadence — original presentation and latency separation analyzer
+//! (GPL-3.0-or-later).
+//!
+//! Strictly separates **native rendered frames** from **generated** and
+//! **displayed** frames so frame generation never hides real stuttering or
+//! inflates latency estimates. Tracks interval uniformity (coefficient of
+//! variation, jitter, tail ratios), suppresses extra GPU work when the GPU is
+//! already saturated, and keeps experimental motion-prediction features off by
+//! default.
+
+/// One native render tick's presentation outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CadenceSample {
+    /// Real wall-clock interval between consecutive native rendered frames (us).
+    pub native_dt_us: u32,
+    /// Number of displayed frames produced for this native frame (`1` = FG off, `2..=4` = FG).
+    pub displayed_count: u8,
+    /// Measured input-to-present latency (us), `None` if not instrumented.
+    pub measured_latency_us: Option<u32>,
+    /// Measured GPU execution/wait time for this native frame (us), `None` if unavailable.
+    pub gpu_time_us: Option<u32>,
+}
+
+/// Experimental motion-prediction policy (kept strictly `Off` by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PredictionMode {
+    #[default]
+    Off,
+    ExperimentalExtrapolation,
+}
+
+impl PredictionMode {
+    /// Only enables experimental prediction when explicitly requested.
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("experimental-extrapolation") => Self::ExperimentalExtrapolation,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Summary separating native reality from FG-multiplied displayed output.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CadenceReport {
+    pub native_frames: usize,
+    pub generated_frames: u64,
+    pub displayed_frames: u64,
+    pub native_fps: f64,
+    /// Effective display rate (`native_fps * avg_multiplier`). Never used for latency.
+    pub displayed_fps: f64,
+    pub native_p50_us: u32,
+    pub native_p95_us: u32,
+    pub native_p99_us: u32,
+    pub native_max_us: u32,
+    /// Coefficient of variation (`stddev / mean`) for native intervals (`0.0` = perfectly uniform).
+    pub interval_cv: f64,
+    /// Median absolute delta between consecutive native frames (us).
+    pub native_jitter_us: u32,
+    /// Mean measured latency (us) when supplied; never inferred from `displayed_fps`.
+    pub avg_measured_latency_us: Option<f64>,
+    /// True when measured GPU work saturates >= 90% of the native frame interval.
+    pub gpu_saturated: bool,
+    /// Whether optional extra GPU presentation work (e.g. prediction) is allowed.
+    pub allow_extra_gpu_work: bool,
+}
+
+/// Fixed-capacity tracker for native vs displayed cadence analysis.
+pub struct CadenceTracker {
+    samples: Vec<CadenceSample>,
+    cap: usize,
+    head: usize,
+    len: usize,
+    prediction_mode: PredictionMode,
+}
+
+impl CadenceTracker {
+    pub fn new(capacity: usize, prediction_mode: PredictionMode) -> Self {
+        let cap = capacity.clamp(1, 2_400);
+        Self {
+            samples: Vec::with_capacity(cap),
+            cap,
+            head: 0,
+            len: 0,
+            prediction_mode,
+        }
+    }
+
+    pub fn push(&mut self, sample: CadenceSample) {
+        if self.samples.len() < self.cap {
+            self.samples.push(sample);
+            self.len = self.samples.len();
+            self.head = self.len % self.cap;
+        } else {
+            self.samples[self.head] = sample;
+            self.head = (self.head + 1) % self.cap;
+            self.len = self.cap;
+        }
+    }
+
+    pub fn summarize(&self) -> CadenceReport {
+        if self.len == 0 {
+            return CadenceReport::default();
+        }
+        let start = if self.len == self.cap { self.head } else { 0 };
+        let mut dts = Vec::with_capacity(self.len);
+        let mut deltas = Vec::with_capacity(self.len.saturating_sub(1));
+        let mut displayed_frames = 0u64;
+        let mut generated_frames = 0u64;
+        let mut sum_dt = 0u128;
+        let mut lat_sum = 0u128;
+        let mut lat_n = 0u64;
+        let mut gpu_sum = 0u128;
+        let mut gpu_n = 0u64;
+        let mut prev: Option<u32> = None;
+
+        for i in 0..self.len {
+            let s = self.samples[(start + i) % self.cap];
+            let disp = u64::from(s.displayed_count.max(1));
+            displayed_frames = displayed_frames.saturating_add(disp);
+            generated_frames = generated_frames.saturating_add(disp.saturating_sub(1));
+            dts.push(s.native_dt_us);
+            sum_dt = sum_dt.saturating_add(u128::from(s.native_dt_us));
+            if let Some(p) = prev {
+                deltas.push(s.native_dt_us.abs_diff(p));
+            }
+            prev = Some(s.native_dt_us);
+            if let Some(l) = s.measured_latency_us {
+                lat_sum = lat_sum.saturating_add(u128::from(l));
+                lat_n += 1;
+            }
+            if let Some(g) = s.gpu_time_us {
+                gpu_sum = gpu_sum.saturating_add(u128::from(g));
+                gpu_n += 1;
+            }
+        }
+
+        let n = self.len as f64;
+        let mean = sum_dt as f64 / n;
+        let var = dts
+            .iter()
+            .map(|&x| {
+                let d = f64::from(x) - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / n;
+        let cv = if mean > 0.0 { var.sqrt() / mean } else { 0.0 };
+
+        dts.sort_unstable();
+        deltas.sort_unstable();
+
+        let pct = |xs: &[u32], per_mille: usize| -> u32 {
+            if xs.is_empty() {
+                return 0;
+            }
+            let rank = (per_mille * xs.len()).div_ceil(1000);
+            xs[rank.saturating_sub(1).min(xs.len() - 1)]
+        };
+
+        let native_fps = if mean > 0.0 { 1_000_000.0 / mean } else { 0.0 };
+        let avg_mult = displayed_frames as f64 / n;
+        let displayed_fps = native_fps * avg_mult;
+        let gpu_saturated = if gpu_n > 0 && mean > 0.0 {
+            (gpu_sum as f64 / gpu_n as f64) / mean >= 0.90
+        } else {
+            false
+        };
+        let allow_extra_gpu_work =
+            self.prediction_mode == PredictionMode::ExperimentalExtrapolation && !gpu_saturated;
+
+        CadenceReport {
+            native_frames: self.len,
+            generated_frames,
+            displayed_frames,
+            native_fps,
+            displayed_fps,
+            native_p50_us: pct(&dts, 500),
+            native_p95_us: pct(&dts, 950),
+            native_p99_us: pct(&dts, 990),
+            native_max_us: *dts.last().unwrap_or(&0),
+            interval_cv: cv,
+            native_jitter_us: pct(&deltas, 500),
+            avg_measured_latency_us: (lat_n > 0).then(|| lat_sum as f64 / lat_n as f64),
+            gpu_saturated,
+            allow_extra_gpu_work,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prediction_is_strictly_off_by_default() {
+        for off in [None, Some(""), Some("0"), Some("on"), Some("1"), Some("auto")] {
+            assert_eq!(PredictionMode::parse(off), PredictionMode::Off);
+        }
+        assert_eq!(
+            PredictionMode::parse(Some("experimental-extrapolation")),
+            PredictionMode::ExperimentalExtrapolation
+        );
+    }
+
+    #[test]
+    fn separates_native_and_displayed_fps_and_never_infers_latency() {
+        let mut t = CadenceTracker::new(16, PredictionMode::Off);
+        for _ in 0..10 {
+            t.push(CadenceSample {
+                native_dt_us: 50_000, // 20 native FPS
+                displayed_count: 2,   // 40 displayed FPS with 2x FG
+                measured_latency_us: None,
+                gpu_time_us: Some(25_000),
+            });
+        }
+        let r = t.summarize();
+        assert_eq!(r.native_frames, 10);
+        assert_eq!(r.generated_frames, 10);
+        assert_eq!(r.displayed_frames, 20);
+        assert!((r.native_fps - 20.0).abs() < 0.01);
+        assert!((r.displayed_fps - 40.0).abs() < 0.01);
+        assert_eq!(r.avg_measured_latency_us, None);
+        assert_eq!(r.interval_cv, 0.0);
+        assert!(!r.gpu_saturated);
+        assert!(!r.allow_extra_gpu_work);
+    }
+
+    #[test]
+    fn suppresses_extra_gpu_work_when_gpu_is_saturated() {
+        let mut t = CadenceTracker::new(16, PredictionMode::ExperimentalExtrapolation);
+        for _ in 0..10 {
+            t.push(CadenceSample {
+                native_dt_us: 50_000,
+                displayed_count: 2,
+                measured_latency_us: Some(92_000),
+                gpu_time_us: Some(48_000), // 96% GPU saturation
+            });
+        }
+        let r = t.summarize();
+        assert!(r.gpu_saturated);
+        assert!(!r.allow_extra_gpu_work);
+        assert_eq!(r.avg_measured_latency_us, Some(92_000.0));
+    }
+
+    #[test]
+    fn measures_uneven_intervals_with_cv_and_jitter() {
+        let mut t = CadenceTracker::new(8, PredictionMode::Off);
+        for dt in [33_000, 90_000, 35_000, 95_000] {
+            t.push(CadenceSample { native_dt_us: dt, displayed_count: 1, ..Default::default() });
+        }
+        let r = t.summarize();
+        assert!(r.interval_cv > 0.4);
+        assert!(r.native_jitter_us >= 55_000);
+        assert_eq!(r.native_max_us, 95_000);
+    }
+}

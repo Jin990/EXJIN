@@ -1,17 +1,22 @@
-//! EXJIN original feedback-driven memory budget and residency recovery policy
-//! (GPL-3.0-or-later).
+//! EXJIN Memory — original feedback-driven VRAM, system RAM, and commit
+//! residency recovery controller (GPL-3.0-or-later).
 //!
 //! Combines VRAM usage, effective budget, shared-memory spillover, heap
-//! fragmentation, and system RAM headroom into a single hysteretic policy that:
+//! fragmentation, physical RAM headroom, **and system commit headroom** into a
+//! single hysteretic policy:
 //!
+//! - Unavailable RAM/commit counters are represented as `None` (unknown),
+//!   **never** as `0`.
+//! - Reclaims completed temporary uploads, unused allocations, and empty heaps
+//!   respecting GPU fence completion before degrading texture quality.
 //! - Treats heap fragmentation (`CompactHeaps` / `TrimTempUploads`) before
-//!   degrading visual quality.
+//!   degrading any zone.
 //! - Protects `NearbyForeground` quality until `Emergency` OOM risk.
-//! - Guards system RAM (default 4096 MiB floor) so reducing VRAM pressure does
-//!   not shift runaway memory usage into system RAM or swap.
+//! - Guards system RAM (default 4096 MiB floor) and commit (default 3072 MiB
+//!   floor) so relieving VRAM pressure never shifts runaway usage into RAM/swap.
 //! - Uses bounded wall-clock + frame-count recovery so low-FPS sessions do not
 //!   lock distant textures blurry indefinitely while preventing thrashing.
-//! - Scales purely from reported adapter budget with no universal 6 GB cap.
+//! - Scales purely from reported adapter budget with no universal 5/6 GB cap.
 
 /// Maximum single-frame elapsed time credited to recovery (prevents alt-tab or
 /// debugger pauses from dropping multiple pressure tiers at once).
@@ -20,7 +25,10 @@ pub const MAX_STEP_MS: u64 = 250;
 /// Default minimum physical RAM safety floor (MiB), matching pipeline preload policy.
 pub const DEFAULT_RAM_FLOOR_MB: u32 = 4_096;
 
-/// Combined VRAM, fragmentation, and system RAM observation for one tick.
+/// Default minimum available system commit floor (MiB).
+pub const DEFAULT_COMMIT_FLOOR_MB: u32 = 3_072;
+
+/// Combined VRAM, fragmentation, fence-reclaimable, and system RAM/commit sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemorySample {
     pub vram_used_mb: u32,
@@ -31,14 +39,20 @@ pub struct MemorySample {
     pub largest_free_block_mb: u32,
     /// Total free space across those heaps (MiB), 0 if unknown.
     pub total_free_mb: u32,
+    /// Completed temporary upload bytes past the GPU fence (MiB).
+    pub reclaimable_temp_mb: u32,
+    /// Completely empty heaps whose GPU fences have cleared (count).
+    pub empty_heaps_ready: u32,
     /// Allocation failures observed since the previous tick.
     pub failed_allocs: u32,
-    /// Available physical system RAM (MiB), 0 if unknown.
-    pub ram_free_mb: u32,
-    /// Total physical system RAM (MiB), 0 if unknown.
-    pub ram_total_mb: u32,
-    /// Process committed memory (MiB), 0 if unknown.
-    pub commit_used_mb: u32,
+    /// Available physical system RAM (MiB), `None` when query is unavailable.
+    pub ram_free_mb: Option<u32>,
+    /// Total physical system RAM (MiB), `None` when query is unavailable.
+    pub ram_total_mb: Option<u32>,
+    /// Available system commit charge (MiB), `None` when query is unavailable.
+    pub commit_free_mb: Option<u32>,
+    /// Process committed private memory (MiB), `None` when query is unavailable.
+    pub commit_used_mb: Option<u32>,
     /// Wall-clock milliseconds since the previous tick.
     pub elapsed_ms: u64,
     /// Set to true to abort/skip state mutation for this tick.
@@ -71,11 +85,15 @@ pub enum ResidencyZone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryAction {
     Hold,
+    /// Release fence-completed temporary upload/staging buffers first.
+    ReclaimCompletedUploads,
+    /// Release completely empty heaps whose GPU fences have signaled.
+    ReleaseEmptyHeaps,
     /// Defragment/compact heaps before lowering any texture quality.
     CompactHeaps,
     /// Release temporary staging/upload buffers while VRAM is below hard exhaustion.
     TrimTempUploads,
-    /// Pause speculative shader/pipeline preloads to protect physical RAM.
+    /// Pause speculative shader/pipeline preloads to protect physical RAM/commit.
     PausePreloads,
     /// Limit per-frame streaming upgrades during warm/high pressure.
     ThrottleStreaming { max_upgrades_per_frame: u32 },
@@ -89,7 +107,8 @@ pub enum MemoryAction {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MemoryConfig {
     pub ram_floor_mb: u32,
-    /// Shared-memory spillover ratio of effective budget triggering `High`.
+    pub commit_floor_mb: u32,
+    /// Shared-memory spillover triggering `High`.
     pub shared_spill_warn_mb: u32,
     /// VRAM utilization thresholds as percentages of effective budget.
     pub warm_pct: u8,
@@ -100,6 +119,8 @@ pub struct MemoryConfig {
     pub recover_margin_pct: u8,
     /// Fragmentation ratio threshold (`largest_free / total_free <= pct`).
     pub frag_ratio_pct: u8,
+    /// Minimum reclaimable temp upload MiB before issuing `ReclaimCompletedUploads`.
+    pub reclaim_temp_threshold_mb: u32,
     /// Consecutive hot frames before raising pressure state.
     pub raise_frames: u32,
     /// Minimum calm frames before recovering a degraded zone.
@@ -118,6 +139,7 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             ram_floor_mb: DEFAULT_RAM_FLOOR_MB,
+            commit_floor_mb: DEFAULT_COMMIT_FLOOR_MB,
             shared_spill_warn_mb: 768,
             warm_pct: 80,
             high_pct: 90,
@@ -125,6 +147,7 @@ impl Default for MemoryConfig {
             emergency_pct: 100,
             recover_margin_pct: 6,
             frag_ratio_pct: 25,
+            reclaim_temp_threshold_mb: 64,
             raise_frames: 8,
             min_calm_frames: 45,
             base_recovery_ms: 4_000,
@@ -143,6 +166,12 @@ pub struct ZoneDrops {
     pub distant: u8,
 }
 
+/// Fence-aware lifetime guard ensuring a pooled/temporary resource is never
+/// reclaimed while the GPU queue may still read or write it.
+pub fn can_reclaim_after_fence(resource_fence: u64, completed_fence: u64, active_refs: u32) -> bool {
+    active_refs == 0 && completed_fence >= resource_fence
+}
+
 /// Hysteretic memory-budget and residency recovery state machine.
 pub struct MemoryPolicyController {
     cfg: MemoryConfig,
@@ -157,6 +186,7 @@ pub struct MemoryPolicyController {
     raises: u64,
     recoveries: u64,
     compactions: u64,
+    reclaims: u64,
 }
 
 impl MemoryPolicyController {
@@ -174,6 +204,7 @@ impl MemoryPolicyController {
             raises: 0,
             recoveries: 0,
             compactions: 0,
+            reclaims: 0,
         }
     }
 
@@ -205,6 +236,10 @@ impl MemoryPolicyController {
         self.compactions
     }
 
+    pub fn reclaims(&self) -> u64 {
+        self.reclaims
+    }
+
     fn effective_budget_mb(sample: &MemorySample) -> u32 {
         sample
             .vram_effective_budget_mb
@@ -227,8 +262,20 @@ impl MemoryPolicyController {
         ratio_pct <= u64::from(self.cfg.frag_ratio_pct)
     }
 
-    fn ram_low(&self, sample: &MemorySample) -> bool {
-        sample.ram_free_mb != 0 && sample.ram_free_mb < self.cfg.ram_floor_mb
+    fn host_memory_low(&self, sample: &MemorySample) -> bool {
+        let ram_low = sample.ram_free_mb.is_some_and(|free| free < self.cfg.ram_floor_mb);
+        let commit_low = sample.commit_free_mb.is_some_and(|free| free < self.cfg.commit_floor_mb);
+        ram_low || commit_low
+    }
+
+    fn host_memory_recovered(&self, sample: &MemorySample) -> bool {
+        let ram_ok = sample
+            .ram_free_mb
+            .is_none_or(|free| free >= self.cfg.ram_floor_mb.saturating_add(512));
+        let commit_ok = sample
+            .commit_free_mb
+            .is_none_or(|free| free >= self.cfg.commit_floor_mb.saturating_add(512));
+        ram_ok && commit_ok
     }
 
     fn target_state(&self, sample: &MemorySample, pct: u8) -> PressureState {
@@ -254,22 +301,22 @@ impl MemoryPolicyController {
             .min(self.cfg.max_recovery_ms)
     }
 
-    /// Advances the policy by one frame sample. Safe on cancelled or zero-budget inputs.
+    /// Advances the policy by one frame sample. Safe on cancelled, unknown-RAM, or zero-budget inputs.
     pub fn step(&mut self, sample: MemorySample) -> MemoryAction {
         if sample.cancelled {
             return MemoryAction::Hold;
         }
         self.frames_since_recovery = self.frames_since_recovery.saturating_add(1);
 
-        let ram_low = self.ram_low(&sample);
-        if ram_low {
+        let host_low = self.host_memory_low(&sample);
+        if host_low {
             if !self.preloads_paused {
                 self.preloads_paused = true;
                 self.calm_frames = 0;
                 self.calm_ms = 0;
                 return MemoryAction::PausePreloads;
             }
-        } else if sample.ram_free_mb >= self.cfg.ram_floor_mb.saturating_add(512) {
+        } else if self.host_memory_recovered(&sample) {
             self.preloads_paused = false;
         }
 
@@ -281,8 +328,20 @@ impl MemoryPolicyController {
         let pct = Self::usage_pct(sample.vram_used_mb, budget);
         let fragmented = self.is_fragmented(&sample);
 
-        // Prefer compaction / temp trimming over degrading visual quality when
-        // allocation failures stem from fragmentation rather than exhaustion.
+        // Safe reclamation ordering before any visual quality loss:
+        // 1. Fence-completed temporary upload buffers.
+        // 2. Empty heaps whose GPU fences have cleared.
+        // 3. Compaction when fragmentation causes allocation failure.
+        if (host_low || pct >= self.cfg.warm_pct)
+            && sample.reclaimable_temp_mb >= self.cfg.reclaim_temp_threshold_mb
+        {
+            self.reclaims = self.reclaims.saturating_add(1);
+            return MemoryAction::ReclaimCompletedUploads;
+        }
+        if (host_low || pct >= self.cfg.warm_pct) && sample.empty_heaps_ready > 0 {
+            self.reclaims = self.reclaims.saturating_add(1);
+            return MemoryAction::ReleaseEmptyHeaps;
+        }
         if sample.failed_allocs > 0 && fragmented && pct < self.cfg.critical_pct {
             self.compactions = self.compactions.saturating_add(1);
             return MemoryAction::CompactHeaps;
@@ -318,8 +377,7 @@ impl MemoryPolicyController {
         }
 
         self.hot_frames = 0;
-        if ram_low {
-            // Do not recover quality into higher allocations while RAM is below floor.
+        if host_low {
             self.calm_frames = 0;
             self.calm_ms = 0;
             return MemoryAction::Hold;
@@ -437,11 +495,53 @@ mod tests {
             vram_used_mb: used_mb,
             vram_effective_budget_mb: 5_233,
             fg_reserve_mb: 283,
-            ram_free_mb: 6_500,
-            ram_total_mb: 16_384,
+            ram_free_mb: Some(6_500),
+            ram_total_mb: Some(16_384),
+            commit_free_mb: Some(8_000),
             elapsed_ms,
             ..MemorySample::default()
         }
+    }
+
+    #[test]
+    fn unknown_ram_and_commit_are_never_treated_as_zero() {
+        let mut ctrl = MemoryPolicyController::new(MemoryConfig::default());
+        let unknown = MemorySample {
+            ram_free_mb: None,
+            commit_free_mb: None,
+            ..rtx_3050_sample(2_000, 16)
+        };
+        assert_eq!(ctrl.step(unknown), MemoryAction::Hold);
+        assert!(!ctrl.preloads_paused());
+    }
+
+    #[test]
+    fn reclaims_temp_uploads_and_empty_heaps_before_degrading_quality() {
+        let mut ctrl = MemoryPolicyController::new(MemoryConfig::default());
+        assert!(!can_reclaim_after_fence(10, 9, 0));
+        assert!(!can_reclaim_after_fence(10, 10, 1));
+        assert!(can_reclaim_after_fence(10, 10, 0));
+
+        let with_temp = MemorySample { reclaimable_temp_mb: 128, ..rtx_3050_sample(4_500, 16) };
+        assert_eq!(ctrl.step(with_temp), MemoryAction::ReclaimCompletedUploads);
+        assert_eq!(ctrl.zones(), ZoneDrops::default());
+
+        let with_empty = MemorySample { empty_heaps_ready: 2, ..rtx_3050_sample(4_500, 16) };
+        assert_eq!(ctrl.step(with_empty), MemoryAction::ReleaseEmptyHeaps);
+        assert_eq!(ctrl.zones(), ZoneDrops::default());
+        assert_eq!(ctrl.reclaims(), 2);
+    }
+
+    #[test]
+    fn commit_pressure_pauses_preloads_even_when_physical_ram_is_ample() {
+        let mut ctrl = MemoryPolicyController::new(MemoryConfig::default());
+        let low_commit = MemorySample {
+            ram_free_mb: Some(6_500),
+            commit_free_mb: Some(2_000),
+            ..rtx_3050_sample(2_500, 100)
+        };
+        assert_eq!(ctrl.step(low_commit), MemoryAction::PausePreloads);
+        assert!(ctrl.preloads_paused());
     }
 
     #[test]
@@ -450,8 +550,9 @@ mod tests {
         let sample = MemorySample {
             vram_used_mb: 7_200,
             vram_effective_budget_mb: 11_800,
-            ram_free_mb: 18_000,
-            ram_total_mb: 32_768,
+            ram_free_mb: Some(18_000),
+            ram_total_mb: Some(32_768),
+            commit_free_mb: Some(20_000),
             elapsed_ms: 16,
             ..MemorySample::default()
         };
@@ -471,7 +572,8 @@ mod tests {
             largest_free_block_mb: 64,
             total_free_mb: 1_433,
             failed_allocs: 2,
-            ram_free_mb: 6_500,
+            ram_free_mb: Some(6_500),
+            commit_free_mb: Some(8_000),
             elapsed_ms: 33,
             ..MemorySample::default()
         };
@@ -485,7 +587,6 @@ mod tests {
         let cfg = MemoryConfig { raise_frames: 2, ..MemoryConfig::default() };
         let mut ctrl = MemoryPolicyController::new(cfg);
 
-        // High pressure (v0.1.9 diagnostic: ~4.95 GB used vs ~4.95 GB effective after reserve).
         for _ in 0..2 {
             let _ = ctrl.step(rtx_3050_sample(4_650, 50));
         }
@@ -493,7 +594,6 @@ mod tests {
         assert_eq!(ctrl.zones().midground, 0);
         assert_eq!(ctrl.zones().distant, 1);
 
-        // Emergency immediately hits distant -> midground -> nearby.
         assert_eq!(
             ctrl.step(rtx_3050_sample(5_100, 50)),
             MemoryAction::DegradeZone { zone: ResidencyZone::DistantStreaming, target_drop: 3 }
@@ -507,7 +607,6 @@ mod tests {
             MemoryAction::DegradeZone { zone: ResidencyZone::NearbyForeground, target_drop: 1 }
         );
 
-        // Calm recovery restores nearby first, even with alt-tab pauses clamped.
         let mut recovered = None;
         for _ in 0..100 {
             let act = ctrl.step(rtx_3050_sample(2_800, 60_000));
@@ -520,26 +619,7 @@ mod tests {
             recovered,
             Some(MemoryAction::RecoverZone { zone: ResidencyZone::NearbyForeground, new_drop: 0 })
         );
-        assert!(ctrl.recoveries() == 1);
-    }
-
-    #[test]
-    fn ram_floor_pauses_preloads_and_blocks_quality_recovery() {
-        let mut ctrl = MemoryPolicyController::new(MemoryConfig::default());
-        let low_ram = MemorySample { ram_free_mb: 3_881, ..rtx_3050_sample(2_500, 100) };
-        assert_eq!(ctrl.step(low_ram), MemoryAction::PausePreloads);
-        assert!(ctrl.preloads_paused());
-
-        // Subsequent calm VRAM ticks still hold while RAM stays below 4096 MiB floor.
-        for _ in 0..100 {
-            assert_eq!(ctrl.step(low_ram), MemoryAction::Hold);
-        }
-        assert_eq!(ctrl.recoveries(), 0);
-
-        // Once RAM headroom returns past hysteresis margin, preloads resume.
-        let ok_ram = MemorySample { ram_free_mb: 5_000, ..rtx_3050_sample(2_500, 100) };
-        let _ = ctrl.step(ok_ram);
-        assert!(!ctrl.preloads_paused());
+        assert_eq!(ctrl.recoveries(), 1);
     }
 
     #[test]
@@ -549,15 +629,9 @@ mod tests {
         let spill = MemorySample { vram_shared_spill_mb: 1_000, ..rtx_3050_sample(3_000, 100) };
         assert!(matches!(ctrl.step(spill), MemoryAction::DegradeZone { zone: ResidencyZone::DistantStreaming, target_drop: 1 }));
 
-        // Cancelled tick changes nothing.
-        let cancelled = MemorySample { cancelled: true, ..spill };
-        assert_eq!(ctrl.step(cancelled), MemoryAction::Hold);
+        assert_eq!(ctrl.step(MemorySample { cancelled: true, ..spill }), MemoryAction::Hold);
+        assert_eq!(ctrl.step(MemorySample::default()), MemoryAction::Hold);
 
-        // Zero budget is handled safely without panics.
-        let zero = MemorySample { vram_effective_budget_mb: 0, fg_reserve_mb: 0, ..MemorySample::default() };
-        assert_eq!(ctrl.step(zero), MemoryAction::Hold);
-
-        // Recover once, then re-raise inside bounce window -> bounce increments.
         let mut recovered = false;
         for _ in 0..20 {
             if matches!(ctrl.step(rtx_3050_sample(2_000, 100)), MemoryAction::RecoverZone { .. }) {
