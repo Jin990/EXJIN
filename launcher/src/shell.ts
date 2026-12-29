@@ -1081,7 +1081,7 @@ function mountShell(): void {
   void document.fonts.ready.then(fitShell)
   const websiteTitle = 'EXJIN · GitHub'
   const brandMark = `<img class="brand-mark" width="36" height="36" src="/brand/exjin-logo.png" data-tauri-drag-region alt="EXJIN" draggable="false">`
-  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.8'
+  const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.9'
   const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '') =>
     `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${tx(label)}">
       <span class="side-icon" aria-hidden="true">${icon}</span>

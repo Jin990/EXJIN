@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9 — EXJIN Stability & Streaming Candidate
+
+- Restrict ordinary graphics presets to verified picture settings; keep console, frame generation, display resolution, theme, and manual engine overrides independent.
+- Add explicit, reversible detection and reset of matching legacy preset overrides, draw-distance and mip-bias conflict guidance, and correct VRAM fit reporting.
+- Correct texture mip growth retries and heap-release accounting; use a process-scoped driver compiler thread scan. Add runtime diagnostic messages.
+- Add opt-in wall-clock memory-pressure recovery and D16_S8 shadow bias scaling. Both remain disabled by default pending hardware validation.
+- Preserve packaged shader bytes, existing cache paths, production update source, and premium launcher themes. No cache wipe is required by this update.
+- Test candidate only: Windows compilation and matched physical gameplay checks remain required. No guaranteed FPS, flicker, or VRAM improvement is claimed.
+
 ## 0.1.8 — EXJIN Integration Candidate
 
 - Integrate the premium launcher dashboard, eight approved glass themes, brand icons, responsive navigation, accessibility controls, and matching overlay polish.

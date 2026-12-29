@@ -3993,15 +3993,11 @@ fn sync_driver_compiler_priority(bulk: bool) {
         use std::collections::HashMap;
         use std::ffi::c_void;
         use std::sync::atomic::AtomicU64;
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
-        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-            Thread32Next,
-        };
+        use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
         use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
         use windows_sys::Win32::System::Threading::{
-            GetCurrentProcess, GetCurrentProcessId, OpenThread, SetThreadPriority,
+            GetCurrentProcess, GetThreadId, OpenThread, SetThreadPriority,
             THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
             THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
         };
@@ -4014,6 +4010,14 @@ fn sync_driver_compiler_priority(bulk: bool) {
                 info: *mut c_void,
                 len: u32,
                 ret_len: *mut u32,
+            ) -> i32;
+            fn NtGetNextThread(
+                process: *mut c_void,
+                thread: *mut c_void,
+                desired_access: u32,
+                handle_attributes: u32,
+                flags: u32,
+                new_thread: *mut *mut c_void,
             ) -> i32;
         }
 
@@ -4062,28 +4066,6 @@ fn sync_driver_compiler_priority(bulk: bool) {
         let nvcomp = module_range(c"nvgpucomp64.dll");
         let nvwgf = module_range(c"nvwgf2umx.dll");
 
-        // Enumerate all threads belonging to our own process via ToolHelp32.
-        let me = unsafe { GetCurrentProcessId() };
-        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-            return;
-        }
-        let mut tids: Vec<u32> = Vec::with_capacity(128);
-        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-        entry.dwSize = size_of::<THREADENTRY32>() as u32;
-        if unsafe { Thread32First(snap, &mut entry) } != 0 {
-            loop {
-                if entry.th32OwnerProcessID == me && entry.th32ThreadID != 0 {
-                    tids.push(entry.th32ThreadID);
-                }
-                entry.dwSize = size_of::<THREADENTRY32>() as u32;
-                if unsafe { Thread32Next(snap, &mut entry) } == 0 {
-                    break;
-                }
-            }
-        }
-        unsafe { CloseHandle(snap) };
-
         // UTF-16 prefix for "D3D Background Thread" (D3D12Core.dll background shader compiler pool).
         const D3D_BG_PREFIX: &[u16] = &[
             b'D' as u16, b'3' as u16, b'D' as u16, b' ' as u16,
@@ -4094,15 +4076,43 @@ fn sync_driver_compiler_priority(bulk: bool) {
             b'd' as u16,
         ];
 
-        // Inspect thread descriptions ("D3D Background Thread *") and Win32 start addresses.
+        // Walk only this process's threads via NtGetNextThread (adapted from Tequila v0.8.2
+        // stacks.rs, GPL-3.0-or-later) to avoid global CreateToolhelp32Snapshot stalls and
+        // reuse each opened handle for description + start-address inspection.
         const THREAD_QUERY_SET_WIN32_START_ADDRESS: u32 = 9;
+        const MAX_THREADS: usize = 4_096;
         let mut direct_targets: Vec<u32> = Vec::new();
         let mut d3d_bg_count = 0usize;
         let mut nvwgf_by_start: HashMap<usize, Vec<u32>> = HashMap::new();
-        for tid in tids {
-            // SAFETY: querying description and start address of a thread in our own process.
-            let h = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
-            if h.is_null() {
+        let mut last: *mut c_void = std::ptr::null_mut();
+        for _ in 0..MAX_THREADS {
+            let mut h: *mut c_void = std::ptr::null_mut();
+            // SAFETY: enumerating our own process's threads; `last` is closed exactly once
+            // after NtGetNextThread advances from it.
+            let status = unsafe {
+                let s = NtGetNextThread(
+                    GetCurrentProcess(),
+                    last,
+                    THREAD_QUERY_LIMITED_INFORMATION,
+                    0,
+                    0,
+                    &mut h,
+                );
+                if !last.is_null() {
+                    CloseHandle(last);
+                }
+                s
+            };
+            last = std::ptr::null_mut();
+            if status != 0 || h.is_null() {
+                if !h.is_null() {
+                    unsafe { CloseHandle(h) };
+                }
+                break;
+            }
+            let tid = unsafe { GetThreadId(h) };
+            if tid == 0 {
+                last = h;
                 continue;
             }
             let mut desc_ptr: *mut u16 = std::ptr::null_mut();
@@ -4123,9 +4133,9 @@ fn sync_driver_compiler_priority(bulk: bool) {
                 }
             }
             if matched_desc {
-                unsafe { CloseHandle(h) };
                 direct_targets.push(tid);
                 d3d_bg_count += 1;
+                last = h;
                 continue;
             }
             let mut start_addr = 0usize;
@@ -4138,7 +4148,7 @@ fn sync_driver_compiler_priority(bulk: bool) {
                     std::ptr::null_mut(),
                 )
             };
-            unsafe { CloseHandle(h) };
+            last = h;
             if st < 0 || start_addr == 0 {
                 continue;
             }
@@ -4147,6 +4157,9 @@ fn sync_driver_compiler_priority(bulk: bool) {
             } else if nvwgf.is_some_and(|(lo, hi)| start_addr >= lo && start_addr < hi) {
                 nvwgf_by_start.entry(start_addr).or_default().push(tid);
             }
+        }
+        if !last.is_null() {
+            unsafe { CloseHandle(last) };
         }
         for (_addr, group) in nvwgf_by_start {
             if group.len() >= 3 {

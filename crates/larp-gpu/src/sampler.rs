@@ -212,6 +212,20 @@ fn whole(mode: UpscalerBias, manual: bool, offset: bool) -> bool {
     mode == UpscalerBias::Sharp && !manual && !offset
 }
 
+pub(crate) fn upscaler_bias_skip_reason() -> Option<&'static str> {
+    let mode = upscaler_bias();
+    if mode != UpscalerBias::Sharp {
+        return Some("texture_sharpness is not sharp");
+    }
+    if MANUAL_BIAS.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some("manual_mip_bias is non-zero");
+    }
+    if crate::mip_bias::by_hand() {
+        return Some("LARP_MIP_BIAS is a numeric offset");
+    }
+    None
+}
+
 /// What [`ask_aniso16`] was given last.
 static ASKED_ANISO16: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
