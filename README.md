@@ -170,6 +170,12 @@ Windows 10/11 (64-bit) is primary. Linux is a secondary compatibility target; au
 - Microsoft Edge WebView2 and Direct3D 12 Agility SDK. Optional upscaling and controller runtimes are managed by the launcher.
 - Your own lawfully obtained compatible title files and sufficient free storage.
 
+## Support EXJIN
+
+[Buy Me a Coffee — Support EXJIN Development](https://buymeacoffee.com/jin990)
+
+Optional contributions help support development, hardware testing and performance improvements. EXJIN remains free and open-source. The original upstream contributor's funding link is retained separately.
+
 ## Feedback
 
 Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues), including the EXJIN version, GPU, driver, RAM, graphics settings and sanitized diagnostics. Do not upload title files, personal information, caches or saves. See the [beta notes](docs/releases/v0.1.8-beta.md) for the full limitations and upcoming work.
