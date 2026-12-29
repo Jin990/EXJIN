@@ -1,0 +1,282 @@
+//! EXJIN versioned telemetry contract (`schema_version = 1`, GPL-3.0-or-later).
+//!
+//! Coordinates directly with Antigravity_FK's launcher parser
+//! (`launcher/src-tauri/src/exjin/telemetry.rs`) while adding explicit
+//! controller mode, frame-generation separation, reserve vs measured overhead,
+//! dropped sample count, measurement overhead, and applied actions.
+//!
+//! Unavailable measurements are strictly represented as `None` (`null` in JSON,
+//! `unknown` in key=value logs) — never fabricated.
+
+/// Current telemetry contract schema version.
+pub const TELEMETRY_SCHEMA_VERSION: u32 = 1;
+
+/// Runtime mode reported in telemetry (`off` | `observe` | `experimental`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControllerMode {
+    #[default]
+    Off,
+    Observe,
+    Experimental,
+}
+
+impl ControllerMode {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("observe" | "log" | "1") => Self::Observe,
+            Some("experimental" | "exp") => Self::Experimental,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Observe => "observe",
+            Self::Experimental => "experimental",
+        }
+    }
+}
+
+/// Complete, versioned telemetry payload emitted per Pulse window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TelemetrySnapshotV1 {
+    pub schema_version: u32,
+    pub controller_mode: ControllerMode,
+    pub frames: u64,
+    // Separate native vs generated vs displayed frame rates.
+    pub native_fps: f64,
+    pub generated_fps: Option<f64>,
+    pub displayed_fps: Option<f64>,
+    // Native frame-time percentiles and hitch counts (ms).
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    pub jitter_ms: f64,
+    pub stalls_50: usize,
+    pub stalls_100: usize,
+    pub stalls_250: usize,
+    // Wait/work averages (ms, overlapping).
+    pub thin_inline_ms: f64,
+    pub thin_sleep_ms: f64,
+    pub thin_close_ms: f64,
+    pub gpu_wait_ms: f64,
+    pub present_ms: f64,
+    pub residency_ms: f64,
+    // Memory accounting (MiB, None when unavailable).
+    pub vram_peak_mb: Option<u32>,
+    pub vram_budget_min_mb: Option<u32>,
+    pub shared_gpu_mem_mb: Option<u32>,
+    pub fg_backend: &'static str,
+    pub fg_effective_multiplier: u32,
+    pub fg_reserve_mb: Option<u32>,
+    pub fg_memory_overhead_mb: Option<u32>,
+    pub ram_free_min_mb: Option<u32>,
+    pub commit_free_min_mb: Option<u32>,
+    pub pressure_max: u32,
+    pub raises: u32,
+    pub recoveries: u32,
+    // Telemetry quality & overhead.
+    pub dropped_samples: u64,
+    pub pulse_overhead_us: u64,
+    pub applied_actions: Vec<String>,
+}
+
+fn fmt_opt_u32(v: Option<u32>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
+}
+
+fn json_opt_u32(v: Option<u32>) -> String {
+    v.map_or_else(|| "null".to_owned(), |n| n.to_string())
+}
+
+fn json_opt_f64(v: Option<f64>) -> String {
+    v.map_or_else(|| "null".to_owned(), |n| format!("{n:.2}"))
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+impl TelemetrySnapshotV1 {
+    /// Emits a backward-compatible key=value log line preserving every key
+    /// consumed by FK's `launcher/src-tauri/src/exjin/telemetry.rs` parser.
+    pub fn to_log_line(&self) -> String {
+        let gen_fps = self.generated_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let disp_fps = self.displayed_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let actions = if self.applied_actions.is_empty() {
+            "none".to_owned()
+        } else {
+            self.applied_actions.join(",")
+        };
+        format!(
+            "schema_version={} controller_mode={} frames={} real_fps={:.1} generated_fps={} displayed_fps={} \
+             p50_ms={:.1} p95_ms={:.1} p99_ms={:.1} max_ms={:.1} jitter_ms={:.1} \
+             stalls_50={} stalls_100={} stalls_250={} \
+             thin_inline_ms={:.2} thin_sleep_ms={:.2} thin_close_ms={:.2} gpu_wait_ms={:.2} \
+             present_ms={:.2} residency_ms={:.2} \
+             vram_peak_mb={} vram_budget_min_mb={} shared_gpu_mem_mb={} \
+             fg_backend={} fg_mult={} fg_reserve_mb={} fg_memory_overhead_mb={} \
+             ram_free_min_mb={} commit_free_min_mb={} pressure_max={} raises={} recoveries={} \
+             dropped_samples={} pulse_overhead_us={} applied_actions={}",
+            self.schema_version,
+            self.controller_mode.as_str(),
+            self.frames,
+            self.native_fps,
+            gen_fps,
+            disp_fps,
+            self.p50_ms,
+            self.p95_ms,
+            self.p99_ms,
+            self.max_ms,
+            self.jitter_ms,
+            self.stalls_50,
+            self.stalls_100,
+            self.stalls_250,
+            self.thin_inline_ms,
+            self.thin_sleep_ms,
+            self.thin_close_ms,
+            self.gpu_wait_ms,
+            self.present_ms,
+            self.residency_ms,
+            fmt_opt_u32(self.vram_peak_mb),
+            fmt_opt_u32(self.vram_budget_min_mb),
+            fmt_opt_u32(self.shared_gpu_mem_mb),
+            self.fg_backend,
+            self.fg_effective_multiplier,
+            fmt_opt_u32(self.fg_reserve_mb),
+            fmt_opt_u32(self.fg_memory_overhead_mb),
+            fmt_opt_u32(self.ram_free_min_mb),
+            fmt_opt_u32(self.commit_free_min_mb),
+            self.pressure_max,
+            self.raises,
+            self.recoveries,
+            self.dropped_samples,
+            self.pulse_overhead_us,
+            actions,
+        )
+    }
+
+    /// Emits a deterministic JSON document without external crate dependencies.
+    pub fn to_json(&self) -> String {
+        let actions: Vec<String> = self
+            .applied_actions
+            .iter()
+            .map(|a| format!("\"{}\"", json_escape(a)))
+            .collect();
+        format!(
+            "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"frames\":{},\
+             \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\
+             \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
+             \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\
+             \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
+             \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
+             \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
+             \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
+             \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
+             \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
+             \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
+             \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}]}}",
+            self.schema_version,
+            self.controller_mode.as_str(),
+            self.frames,
+            self.native_fps,
+            json_opt_f64(self.generated_fps),
+            json_opt_f64(self.displayed_fps),
+            self.p50_ms,
+            self.p95_ms,
+            self.p99_ms,
+            self.max_ms,
+            self.jitter_ms,
+            self.stalls_50,
+            self.stalls_100,
+            self.stalls_250,
+            self.thin_inline_ms,
+            self.thin_sleep_ms,
+            self.thin_close_ms,
+            self.gpu_wait_ms,
+            self.present_ms,
+            self.residency_ms,
+            json_opt_u32(self.vram_peak_mb),
+            json_opt_u32(self.vram_budget_min_mb),
+            json_opt_u32(self.shared_gpu_mem_mb),
+            json_escape(self.fg_backend),
+            self.fg_effective_multiplier,
+            json_opt_u32(self.fg_reserve_mb),
+            json_opt_u32(self.fg_memory_overhead_mb),
+            json_opt_u32(self.ram_free_min_mb),
+            json_opt_u32(self.commit_free_min_mb),
+            self.pressure_max,
+            self.raises,
+            self.recoveries,
+            self.dropped_samples,
+            self.pulse_overhead_us,
+            actions.join(","),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_mode_defaults_off_and_parses_observe_experimental() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("auto")] {
+            assert_eq!(ControllerMode::parse(off), ControllerMode::Off);
+        }
+        assert_eq!(ControllerMode::parse(Some("observe")), ControllerMode::Observe);
+        assert_eq!(ControllerMode::parse(Some("EXPERIMENTAL")), ControllerMode::Experimental);
+    }
+
+    #[test]
+    fn snapshot_preserves_fk_keys_and_never_fabricates_unknown_values() {
+        let s = TelemetrySnapshotV1 {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            controller_mode: ControllerMode::Observe,
+            frames: 300,
+            native_fps: 20.0,
+            generated_fps: Some(20.0),
+            displayed_fps: Some(40.0),
+            fg_backend: "dlss",
+            fg_effective_multiplier: 2,
+            fg_reserve_mb: Some(180),
+            fg_memory_overhead_mb: None,
+            ram_free_min_mb: None,
+            commit_free_min_mb: None,
+            applied_actions: vec!["observe_only".into()],
+            ..TelemetrySnapshotV1::default()
+        };
+        let line = s.to_log_line();
+        for required in [
+            "schema_version=1",
+            "controller_mode=observe",
+            "real_fps=20.0",
+            "generated_fps=20.0",
+            "displayed_fps=40.0",
+            "fg_memory_overhead_mb=unknown",
+            "ram_free_min_mb=unknown",
+            "commit_free_min_mb=unknown",
+            "applied_actions=observe_only",
+        ] {
+            assert!(line.contains(required), "missing {required} in {line}");
+        }
+        let json = s.to_json();
+        assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"fg_memory_overhead_mb\":null"));
+        assert!(json.contains("\"ram_free_min_mb\":null"));
+        assert!(json.contains("\"applied_actions\":[\"observe_only\"]"));
+    }
+}

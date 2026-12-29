@@ -343,4 +343,37 @@ mod tests {
         assert_eq!(r.evaluate(snap, fg).net_reserve_mb, 0);
         assert_eq!(r.evaluate(snap, fg).net_reserve_mb, 192);
     }
+
+    #[test]
+    fn synthetic_vram_budget_matrix_4gb_to_24gb() {
+        // (dedicated_mb, driver_budget_mb, local_used_mb, committed_mb, width, height, expect_safe_dlss_2x)
+        let cases = [
+            (4_096, 3_500, 3_400, 3_300, 1920, 1080, false), // 4 GB tightly constrained
+            (6_001, 5_233, 4_700, 4_550, 1680, 1050, true),  // 6 GB RTX 3050 laptop near limit
+            (8_192, 7_400, 5_200, 5_000, 1920, 1080, true),  // 8 GB mid-range
+            (12_288, 11_400, 6_500, 6_200, 2560, 1440, true), // 12 GB upper mid-range
+            (16_384, 15_400, 7_500, 7_200, 3840, 2160, true), // 16 GB high-end
+            (24_576, 23_600, 9_000, 8_600, 3840, 2160, true), // 24 GB flagship
+        ];
+        for (dedicated, budget, used, committed, w, h, want_safe) in cases {
+            let mut r = AdaptiveReserve::new(1, 128, 0);
+            let snap = VramSnapshot {
+                dedicated_mb: dedicated,
+                driver_budget_mb: budget,
+                local_used_mb: used,
+                committed_tracked_mb: committed,
+                shared_used_mb: 0,
+            };
+            let d = r.evaluate(snap, fg_2x(FgBackend::Dlss, w, h, true));
+            assert_eq!(
+                d.safe_to_activate, want_safe,
+                "dedicated={dedicated} budget={budget} used={used} res={w}x{h}: {d:?}"
+            );
+            // Measured overhead is never double-counted against gross estimate.
+            assert_eq!(d.net_reserve_mb, d.gross_estimated_mb.saturating_sub(d.already_measured_mb));
+            // Disabling FG immediately releases reserve back to 0.
+            let off = r.evaluate(snap, FgState::default());
+            assert_eq!(off.net_reserve_mb, 0);
+        }
+    }
 }

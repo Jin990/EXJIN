@@ -2,33 +2,45 @@
 //! (GPL-3.0-or-later).
 //!
 //! Subsystems under `crates/larp-gpu/src/exjin/`:
-//! - [`pulse`]: OS CPU topology detection (hybrid P/E cores) and non-blocking
-//!   background telemetry/advisory pipeline keeping sorting & logging off `Present`.
+//! - [`pulse`]: alignment-safe OS CPU topology detection (hybrid P/E cores,
+//!   multi-group >64 CPUs) and bounded async telemetry/advisory pipeline keeping
+//!   sorting, OS memory polling, and logging off `Present()`.
 //! - [`pacing`]: hysteretic bottleneck classifier and hybrid-CPU worker budget planner.
-//! - [`reserve`]: frame-generation-aware adaptive VRAM reserve (no double counting,
-//!   scales by backend, multiplier, resolution, and adapter budget).
+//! - [`reserve`]: frame-generation-aware adaptive VRAM reserve (prevents double
+//!   counting, scales by backend, multiplier, resolution, and adapter budget).
 //! - [`memory_policy`]: fragmentation-first VRAM + physical RAM + commit residency
 //!   controller with fence-safe reclamation ordering and `Option` unknown semantics.
 //! - [`stream`]: generic priority-based, frame-time-adaptive resource-streaming controller.
 //! - [`shader_mgr`]: deduplicated compilation scheduler, RAM admission guard,
 //!   compatibility validator, selective corruption recovery, and atomic writer.
 //! - [`cadence`]: native vs generated vs displayed frame separation and GPU-saturation guard.
+//! - [`schema`]: versioned telemetry contract (`schema_version = 1`) aligned with
+//!   Antigravity_FK's launcher parser.
 //! - [`telemetry`]: fixed-capacity ring buffer for exact `p50`/`p95`/`p99`/`p99.9`/`max`.
 //!
-//! All runtime integration hooks remain strictly opt-in under the `EXJIN_` prefix
-//! (`EXJIN_TELEMETRY=1`, `EXJIN_ADAPTIVE_POLICY=observe|advisory`,
-//! `EXJIN_TELEMETRY_WINDOW=N`, `EXJIN_RAM_SAMPLE_MS=N`), leaving default v0.1.9
-//! behavior, shader files, and `v0.7.2` cache identities completely unchanged.
+//! Runtime modes (`EXJIN_MODE=off|observe|experimental`, default `off`):
+//! - `off`: exact v0.1.9 runtime behavior (unless legacy `EXJIN_TELEMETRY=1` or
+//!   `EXJIN_ADAPTIVE_POLICY=observe|advisory` opts into `observe`).
+//! - `observe`: evaluates Adaptive Reserve, Memory Policy, Stream, Shader, Cadence,
+//!   and Pulse telemetry without mutating allocation/reserve decisions.
+//! - `experimental`: enables bounded, reversible Adaptive Reserve placement caps
+//!   and adaptive streaming upload caps with automatic safe fallback on contention
+//!   or unknown inputs.
+//!
+//! All switches use the `EXJIN_` prefix, leaving `v0.7.2` cache identities and
+//! original shaders completely unchanged.
 
 pub mod cadence;
 pub mod memory_policy;
 pub mod pacing;
 pub mod pulse;
 pub mod reserve;
+pub mod schema;
 pub mod shader_mgr;
 pub mod stream;
 pub mod telemetry;
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -40,6 +52,7 @@ pub use memory_policy::{
 pub use pacing::{Bottleneck, CpuTopology, PacingController, PolicyMode, ScheduleAdvice, Thresholds, WorkerBudgetPlan};
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};
+pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
 pub use stream::{FrameBudget, PromoteDecision, StreamConfig, StreamController, StreamPriority, StreamRequest};
 pub use telemetry::{FrameRing, FrameSample, Summary};
@@ -64,19 +77,43 @@ fn parse_ram_sample_ms(raw: Option<&str>) -> u64 {
         .map_or(DEFAULT_RAM_SAMPLE_MS, |v| v.clamp(250, 10_000))
 }
 
-/// Whether opt-in per-session telemetry collection (`EXJIN_TELEMETRY=1`) is active.
-pub fn telemetry_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        parse_bool_opt_in(std::env::var("EXJIN_TELEMETRY").ok().as_deref())
-            || policy_mode() != PolicyMode::Off
+/// Active EXJIN runtime mode (`EXJIN_MODE`, falling back to legacy `EXJIN_TELEMETRY`
+/// and `EXJIN_ADAPTIVE_POLICY`). Defaults to [`ControllerMode::Off`].
+pub fn controller_mode() -> ControllerMode {
+    static MODE: OnceLock<ControllerMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let explicit = ControllerMode::parse(std::env::var("EXJIN_MODE").ok().as_deref());
+        if explicit != ControllerMode::Off {
+            return explicit;
+        }
+        if parse_bool_opt_in(std::env::var("EXJIN_TELEMETRY").ok().as_deref())
+            || PolicyMode::parse(std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref()) != PolicyMode::Off
+        {
+            return ControllerMode::Observe;
+        }
+        ControllerMode::Off
     })
 }
 
-/// Configured adaptive scheduling policy mode (`EXJIN_ADAPTIVE_POLICY`, default `Off`).
+/// Whether opt-in per-session telemetry collection is active.
+pub fn telemetry_enabled() -> bool {
+    controller_mode() != ControllerMode::Off
+}
+
+/// Configured adaptive scheduling policy mode.
 pub fn policy_mode() -> PolicyMode {
     static MODE: OnceLock<PolicyMode> = OnceLock::new();
-    *MODE.get_or_init(|| PolicyMode::parse(std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref()))
+    *MODE.get_or_init(|| {
+        let legacy = PolicyMode::parse(std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref());
+        if legacy != PolicyMode::Off {
+            return legacy;
+        }
+        match controller_mode() {
+            ControllerMode::Off => PolicyMode::Off,
+            ControllerMode::Observe => PolicyMode::Observe,
+            ControllerMode::Experimental => PolicyMode::Advisory,
+        }
+    })
 }
 
 fn report_every_frames() -> u64 {
@@ -89,7 +126,8 @@ fn ram_sample_interval() -> Duration {
     *D.get_or_init(|| Duration::from_millis(parse_ram_sample_ms(std::env::var("EXJIN_RAM_SAMPLE_MS").ok().as_deref())))
 }
 
-/// Detects physical/logical CPU topology including hybrid P/E cores where reported.
+/// Detects physical/logical CPU topology including hybrid P/E cores and
+/// multi-group (>64 CPU) systems where reported by the OS.
 pub fn detect_cpu_topology() -> CpuTopology {
     static TOPO: OnceLock<CpuTopology> = OnceLock::new();
     *TOPO.get_or_init(|| {
@@ -120,33 +158,58 @@ fn query_windows_topology() -> Option<CpuTopology> {
         ) -> i32;
     }
     const RELATION_PROCESSOR_CORE: u32 = 0;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const MAX_BYTES: usize = 1 << 20;
+
     let mut needed = 0u32;
     // SAFETY: passing null with length 0 queries the required buffer size.
     unsafe { GetLogicalProcessorInformationEx(RELATION_PROCESSOR_CORE, std::ptr::null_mut(), &mut needed) };
-    if needed == 0 || needed > 1 << 20 {
+    if needed == 0 || needed as usize > MAX_BYTES {
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
-    // SAFETY: `buf` is allocated for `needed` writable bytes.
-    let ok = unsafe { GetLogicalProcessorInformationEx(RELATION_PROCESSOR_CORE, buf.as_mut_ptr(), &mut needed) };
-    if ok == 0 {
-        return None;
+    // Retry up to 3 times with a u64-aligned buffer in case topology size grows.
+    for _ in 0..3 {
+        let word_len = (needed as usize).div_ceil(8);
+        let mut words = vec![0u64; word_len];
+        let mut len = (word_len * 8) as u32;
+        // SAFETY: `words` provides `len` writable, 8-byte-aligned bytes.
+        let ok = unsafe {
+            GetLogicalProcessorInformationEx(
+                RELATION_PROCESSOR_CORE,
+                words.as_mut_ptr().cast::<u8>(),
+                &mut len,
+            )
+        };
+        if ok != 0 {
+            return pulse::parse_windows_topology_words(&words, len as usize);
+        }
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+        if err != ERROR_INSUFFICIENT_BUFFER || len == 0 || len as usize > MAX_BYTES {
+            return None;
+        }
+        needed = len;
     }
-    buf.truncate(needed as usize);
-    pulse::parse_windows_relation_processor_core(&buf)
+    None
 }
 
-/// Cached periodic host RAM & commit snapshot (`(ram_free_mb, commit_free_mb)`).
-///
-/// Unknown/unavailable counters are returned as `None`, never `0`.
+/// Optional host memory query provider `(ram_free_bytes, commit_free_bytes)`.
+/// Polled on the background `exjin-pulse` thread so `Present()` executes zero
+/// OS memory syscalls.
+pub type HostMemoryFn = fn() -> Option<(u64, u64)>;
+
+static HOST_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
+
+pub fn register_host_memory_provider(provider: HostMemoryFn) {
+    let _ = HOST_MEM_FN.set(provider);
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostMemorySnapshot {
     pub ram_free_mb: Option<u32>,
     pub commit_free_mb: Option<u32>,
 }
 
-/// Returns a periodically refreshed host RAM/commit snapshot without stalling
-/// presentation threads on repeated OS queries.
+/// Periodically cached host RAM & commit snapshot helper (unknown = `None`).
 pub fn cached_host_memory_mb(query: impl FnOnce() -> Option<(u64, u64)>) -> HostMemorySnapshot {
     struct Cache {
         last_at: Option<Instant>,
@@ -174,44 +237,226 @@ pub fn cached_host_memory_mb(query: impl FnOnce() -> Option<(u64, u64)>) -> Host
     guard.value
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct PublishedReserve {
+    decision: ReserveDecision,
+    backend: &'static str,
+    shared_used_mb: u32,
+}
+
+static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
+static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
+static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
+static LAST_FG_MULT: AtomicU32 = AtomicU32::new(1);
+static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+fn backend_name(b: FgBackend) -> &'static str {
+    match b {
+        FgBackend::None => "none",
+        FgBackend::Dlss => "dlss",
+        FgBackend::Fsr => "fsr",
+        FgBackend::XeSs => "xess",
+    }
+}
+
+/// Evaluates [`AdaptiveReserve`] safely via `try_lock` (never blocks `LOOK`).
+/// Returns `None` when `controller_mode() == Off` or on contention.
+pub fn evaluate_adaptive_reserve(snap: VramSnapshot, fg: FgState) -> Option<ReserveDecision> {
+    if controller_mode() == ControllerMode::Off {
+        return None;
+    }
+    let mutex = RESERVE_CTRL.get_or_init(|| {
+        Mutex::new((AdaptiveReserve::default(), PublishedReserve::default()))
+    });
+    let mut guard = mutex.try_lock().ok()?;
+    let decision = guard.0.evaluate(snap, fg);
+    guard.1 = PublishedReserve {
+        decision,
+        backend: backend_name(fg.backend),
+        shared_used_mb: snap.shared_used_mb,
+    };
+    LAST_FG_MULT.store(decision.effective_multiplier.max(1), Ordering::Relaxed);
+    Some(decision)
+}
+
+/// Returns the active experimental per-frame streaming upload cap (`None` in `Off`/`Observe`).
+pub fn experimental_stream_cap() -> Option<u32> {
+    if controller_mode() != ControllerMode::Experimental {
+        return None;
+    }
+    let cap = STREAM_CAP.load(Ordering::Relaxed);
+    (cap > 0).then_some(cap)
+}
+
+/// Checks whether a streaming upload may legally replace a resident fallback.
+pub fn check_stream_promotion(complete: bool, has_resident_fallback: bool) -> PromoteDecision {
+    let mut sc = StreamController::new(StreamConfig::default());
+    sc.can_promote(&StreamRequest {
+        id: 0,
+        priority: StreamPriority::Nearby,
+        size_bytes: 0,
+        queued_frame: 0,
+        complete,
+        has_resident_fallback,
+    })
+}
+
+/// Returns whether a background shader preload is admissible under current RAM headroom.
+pub fn shader_preload_allowed(ram_free_mb: Option<u32>, presentation_busy: bool) -> bool {
+    let mut sched = CompileScheduler::new(memory_policy::DEFAULT_RAM_FLOOR_MB);
+    let _ = sched.submit("preload".to_owned(), CompilePriority::Preload);
+    sched.next_job(ram_free_mb, presentation_busy).is_some()
+}
+
 fn pulse_producer() -> &'static PulseProducer {
     static PROD: OnceLock<PulseProducer> = OnceLock::new();
     PROD.get_or_init(|| {
         let (prod, rx) = pulse_channel(PULSE_QUEUE_CAP);
         let topo = detect_cpu_topology();
         let mode = policy_mode();
+        let ctrl_mode = controller_mode();
         let report_every = report_every_frames();
         let _ = std::thread::Builder::new()
             .name("exjin-pulse".into())
             .spawn(move || {
                 let mut processor = PulseProcessor::new(topo, 0, mode, report_every);
+                let mut mem_ctrl = MemoryPolicyController::new(MemoryConfig::default());
+                let stream_ctrl = StreamController::new(StreamConfig::default());
+                let mut cadence = CadenceTracker::new(
+                    telemetry::DEFAULT_CAPACITY,
+                    PredictionMode::parse(std::env::var("EXJIN_PREDICTION").ok().as_deref()),
+                );
+                let mut last_mem = HostMemorySnapshot::default();
+                let mut last_mem_at: Option<Instant> = None;
+                let mem_interval = ram_sample_interval();
+
                 tracing::info!(
+                    schema_version = TELEMETRY_SCHEMA_VERSION,
+                    controller_mode = ctrl_mode.as_str(),
                     logical = topo.logical_cores,
                     p_cores = topo.p_cores,
                     e_cores = topo.e_cores,
-                    mode = mode.as_str(),
                     report_every,
-                    "exjin-pulse: async telemetry thread started"
+                    "exjin-pulse: async runtime hub started"
                 );
                 while let Ok(msg) = rx.recv() {
+                    let t0 = Instant::now();
                     if let PulseMsg::Shutdown = msg {
                         let _ = processor.handle(msg);
                         break;
                     }
-                    if let Some(report) = processor.handle(msg) {
-                        if report.mode != PolicyMode::Off {
-                            tracing::info!(
-                                mode = report.mode.as_str(),
-                                advice = ?report.advice,
-                                summary = %report.summary.fmt_log_line(),
-                                "exjin-pulse: telemetry and scheduling advisory"
-                            );
-                        } else {
-                            tracing::info!(
-                                summary = %report.summary.fmt_log_line(),
-                                "exjin-pulse: session telemetry summary"
-                            );
+                    // Refresh OS RAM/commit periodically on the background thread,
+                    // never on Present().
+                    if let Some(provider) = HOST_MEM_FN.get()
+                        && last_mem_at.is_none_or(|p| t0.saturating_duration_since(p) >= mem_interval)
+                    {
+                        last_mem_at = Some(t0);
+                        last_mem = match provider() {
+                            Some((r, c)) => HostMemorySnapshot {
+                                ram_free_mb: Some((r >> 20).min(u64::from(u32::MAX)) as u32),
+                                commit_free_mb: Some((c >> 20).min(u64::from(u32::MAX)) as u32),
+                            },
+                            None => HostMemorySnapshot::default(),
+                        };
+                    }
+                    let enriched = match msg {
+                        PulseMsg::Frame(mut s) => {
+                            if s.ram_free_mb.is_none() {
+                                s.ram_free_mb = last_mem.ram_free_mb;
+                            }
+                            if s.commit_free_mb.is_none() {
+                                s.commit_free_mb = last_mem.commit_free_mb;
+                            }
+                            let fg_mult = LAST_FG_MULT.load(Ordering::Relaxed).clamp(1, 4) as u8;
+                            cadence.push(CadenceSample {
+                                native_dt_us: s.dt_us,
+                                displayed_count: fg_mult,
+                                measured_latency_us: None,
+                                gpu_time_us: (s.gpu_wait_us > 0).then(|| s.gpu_wait_us.min(u64::from(u32::MAX)) as u32),
+                            });
+                            PulseMsg::Frame(s)
                         }
+                        other => other,
+                    };
+                    if let Some(report) = processor.handle(enriched) {
+                        let cad = cadence.summarize();
+                        let res = RESERVE_CTRL
+                            .get()
+                            .and_then(|m| m.try_lock().ok().map(|g| g.1))
+                            .unwrap_or_default();
+                        let mem_action = mem_ctrl.step(MemorySample {
+                            vram_used_mb: report.summary.vram_used_mb_peak.unwrap_or(0),
+                            vram_effective_budget_mb: report.summary.vram_budget_mb_min.unwrap_or(0),
+                            vram_shared_spill_mb: res.shared_used_mb,
+                            fg_reserve_mb: res.decision.net_reserve_mb,
+                            ram_free_mb: report.summary.ram_free_mb_min,
+                            commit_free_mb: report.summary.commit_free_mb_min,
+                            elapsed_ms: (report.summary.mean_us / 1_000.0) as u64,
+                            ..MemorySample::default()
+                        });
+                        let stream_budget = stream_ctrl.adapt_budget(report.summary.p50_us, false);
+                        STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
+
+                        let mut actions = Vec::new();
+                        if ctrl_mode == ControllerMode::Observe {
+                            actions.push("observe_only".to_owned());
+                        } else {
+                            if res.decision.net_reserve_mb > 0 {
+                                actions.push(format!("reserve_net_mb={}", res.decision.net_reserve_mb));
+                            }
+                            actions.push(format!("stream_cap={}", stream_budget.max_uploads));
+                            if !matches!(mem_action, MemoryAction::Hold) {
+                                actions.push(format!("mem={mem_action:?}"));
+                            }
+                        }
+                        let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                        LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
+
+                        let mult = res.decision.effective_multiplier.max(1);
+                        let snapshot = TelemetrySnapshotV1 {
+                            schema_version: TELEMETRY_SCHEMA_VERSION,
+                            controller_mode: ctrl_mode,
+                            frames: report.summary.frames as u64,
+                            native_fps: cad.native_fps,
+                            generated_fps: (mult > 1).then_some(cad.displayed_fps - cad.native_fps),
+                            displayed_fps: Some(cad.displayed_fps),
+                            p50_ms: f64::from(report.summary.p50_us) / 1e3,
+                            p95_ms: f64::from(report.summary.p95_us) / 1e3,
+                            p99_ms: f64::from(report.summary.p99_us) / 1e3,
+                            max_ms: f64::from(report.summary.max_us) / 1e3,
+                            jitter_ms: f64::from(report.summary.median_delta_us) / 1e3,
+                            stalls_50: report.summary.stalls_50ms,
+                            stalls_100: report.summary.stalls_100ms,
+                            stalls_250: report.summary.stalls_250ms,
+                            thin_inline_ms: report.summary.avg_thin_inline_us / 1e3,
+                            thin_sleep_ms: report.summary.avg_thin_sleep_us / 1e3,
+                            thin_close_ms: report.summary.avg_thin_close_us / 1e3,
+                            gpu_wait_ms: report.summary.avg_gpu_wait_us / 1e3,
+                            present_ms: report.summary.avg_present_us / 1e3,
+                            residency_ms: report.summary.avg_residency_us / 1e3,
+                            vram_peak_mb: report.summary.vram_used_mb_peak,
+                            vram_budget_min_mb: report.summary.vram_budget_mb_min,
+                            shared_gpu_mem_mb: (res.shared_used_mb > 0).then_some(res.shared_used_mb),
+                            fg_backend: res.backend,
+                            fg_effective_multiplier: mult,
+                            fg_reserve_mb: (res.decision.net_reserve_mb > 0 || res.backend != "none")
+                                .then_some(res.decision.net_reserve_mb),
+                            fg_memory_overhead_mb: (res.decision.already_measured_mb > 0)
+                                .then_some(res.decision.already_measured_mb),
+                            ram_free_min_mb: report.summary.ram_free_mb_min,
+                            commit_free_min_mb: report.summary.commit_free_mb_min,
+                            pressure_max: report.summary.max_pressure_level,
+                            raises: report.summary.pressure_raises,
+                            recoveries: report.summary.pressure_recoveries,
+                            dropped_samples: PULSE_DROPPED.load(Ordering::Relaxed),
+                            pulse_overhead_us: LAST_PULSE_OVERHEAD_US.load(Ordering::Relaxed),
+                            applied_actions: actions,
+                        };
+                        tracing::info!(
+                            advice = ?report.advice,
+                            telemetry = %snapshot.to_log_line(),
+                            "exjin-pulse: session telemetry snapshot"
+                        );
                     }
                 }
             });
@@ -221,13 +466,15 @@ fn pulse_producer() -> &'static PulseProducer {
 
 /// Submits one presented frame to the async EXJIN Pulse thread without blocking.
 ///
-/// Sorting, percentile computation, bottleneck classification, and logging all
-/// execute off the presentation-critical thread.
+/// Sorting, percentile computation, OS RAM/commit polling, bottleneck
+/// classification, and logging all execute off the presentation-critical thread.
 pub fn record_frame(sample: FrameSample) {
     if !telemetry_enabled() {
         return;
     }
-    let _ = pulse_producer().try_send_frame(sample);
+    if !pulse_producer().try_send_frame(sample) {
+        PULSE_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -266,5 +513,17 @@ mod tests {
         });
         assert_eq!(calls, 1);
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn stream_promotion_and_shader_admission_helpers_preserve_safety() {
+        assert!(matches!(
+            check_stream_promotion(false, true),
+            PromoteDecision::KeepResidentFallback { .. }
+        ));
+        assert_eq!(check_stream_promotion(true, true), PromoteDecision::Promote);
+        assert!(!shader_preload_allowed(Some(3_000), false));
+        assert!(shader_preload_allowed(Some(6_000), false));
+        assert!(shader_preload_allowed(None, false));
     }
 }

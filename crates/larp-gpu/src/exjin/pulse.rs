@@ -106,6 +106,24 @@ pub fn parse_windows_relation_processor_core(buf: &[u8]) -> Option<CpuTopology> 
     topology_from_core_records(&records)
 }
 
+/// Alignment-safe entry point taking a `u64`-aligned buffer returned by Win32
+/// `GetLogicalProcessorInformationEx(RelationProcessorCore)`.
+///
+/// Validates `byte_len <= words.len() * 8` and rejects truncated or malformed
+/// processor-group records safely without unsafe pointer casts.
+pub fn parse_windows_topology_words(words: &[u64], byte_len: usize) -> Option<CpuTopology> {
+    let max_bytes = words.len().checked_mul(8)?;
+    if byte_len == 0 || byte_len > max_bytes {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(byte_len);
+    for &w in words {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes.truncate(byte_len);
+    parse_windows_relation_processor_core(&bytes)
+}
+
 /// Parses Linux per-CPU `cpu_capacity` values (one entry per logical CPU, e.g. `1024` vs `512`).
 ///
 /// Groups logical CPUs by capacity when distinct capacities exist.
@@ -364,5 +382,33 @@ mod tests {
         assert_eq!(proc.reports_emitted(), 1);
         assert!(proc.handle(PulseMsg::Shutdown).is_none());
         reports.clear();
+    }
+
+    #[test]
+    fn multi_group_aligned_windows_topology_parses_over_64_cpus() {
+        // Two 32-core / 64-thread processor groups (128 logical CPUs total).
+        let mut buf = Vec::new();
+        for group in 0u16..2 {
+            for i in 0u32..32 {
+                let mut rec = vec![0u8; 48];
+                rec[0..4].copy_from_slice(&0u32.to_le_bytes());
+                rec[4..8].copy_from_slice(&48u32.to_le_bytes());
+                rec[9] = if group == 0 { 1 } else { 0 };
+                rec[30..32].copy_from_slice(&1u16.to_le_bytes());
+                let mask = 0b11u64 << (i * 2);
+                rec[32..40].copy_from_slice(&mask.to_le_bytes());
+                rec[40..42].copy_from_slice(&group.to_le_bytes());
+                buf.extend_from_slice(&rec);
+            }
+        }
+        let words: Vec<u64> = buf
+            .chunks_exact(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        let topo = parse_windows_topology_words(&words, buf.len()).unwrap();
+        assert_eq!(topo, CpuTopology { logical_cores: 128, p_cores: 32, e_cores: 32 });
+        assert!(topo.is_hybrid());
+        assert_eq!(parse_windows_topology_words(&words, words.len() * 8 + 8), None);
+        assert_eq!(parse_windows_topology_words(&words, 0), None);
     }
 }

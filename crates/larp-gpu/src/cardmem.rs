@@ -941,8 +941,61 @@ impl Look {
             copy_placement_cap(f.budget, upscaler_on(), 0, *RESERVE)
         } else {
             let rr = crate::dlss::rr_resident();
-            let fg = crate::dlssfg::reserved_generated_each().max(crate::xefg::reserved_generated_each());
-            let features = feature_reserve_bytes(rr, crate::dlss::nr::reserve_active(), fg, crate::framewarp::reserve_active());
+            let nr = crate::dlss::nr::reserve_active();
+            let warp = crate::framewarp::reserve_active();
+            let dlss_fg = crate::dlssfg::reserved_generated_each();
+            let xe_fg = crate::xefg::reserved_generated_each();
+            let fg = dlss_fg.max(xe_fg);
+            let mode = crate::exjin::controller_mode();
+            if mode != crate::exjin::ControllerMode::Off {
+                let backend = if xe_fg > 0 {
+                    crate::exjin::FgBackend::XeSs
+                } else if matches!(crate::dlssfg::running(), Some(crate::dlssfg::Generator::Fsr)) {
+                    crate::exjin::FgBackend::Fsr
+                } else if dlss_fg > 0 {
+                    crate::exjin::FgBackend::Dlss
+                } else {
+                    crate::exjin::FgBackend::None
+                };
+                let max_mult = match backend {
+                    crate::exjin::FgBackend::XeSs => crate::xefg::most().max(1),
+                    crate::exjin::FgBackend::Fsr => 2,
+                    crate::exjin::FgBackend::Dlss => fg.saturating_add(1).clamp(1, 4),
+                    crate::exjin::FgBackend::None => 1,
+                };
+                let tracked_mb = (crate::hostmem::now().total(crate::hostmem::Place::Card) >> 20)
+                    .min(u64::from(u32::MAX)) as u32;
+                let decision = crate::exjin::evaluate_adaptive_reserve(
+                    crate::exjin::VramSnapshot {
+                        dedicated_mb: (f.budget >> 20).min(u64::from(u32::MAX)) as u32,
+                        driver_budget_mb: (f.budget >> 20).min(u64::from(u32::MAX)) as u32,
+                        local_used_mb: (f.used >> 20).min(u64::from(u32::MAX)) as u32,
+                        committed_tracked_mb: tracked_mb,
+                        shared_used_mb: 0,
+                    },
+                    crate::exjin::FgState {
+                        backend,
+                        requested_multiplier: fg.saturating_add(1),
+                        max_supported_multiplier: max_mult,
+                        output: crate::exjin::OutputExtent { width: 1920, height: 1080 },
+                        initialized: fg > 0,
+                        ray_reconstruction: rr,
+                    },
+                );
+                if mode == crate::exjin::ControllerMode::Experimental
+                    && let Some(d) = decision
+                {
+                    let mut exp_features = u64::from(d.net_reserve_mb) << 20;
+                    if nr {
+                        exp_features = exp_features.saturating_add(NR_ROOM);
+                    }
+                    if warp {
+                        exp_features = exp_features.saturating_add(FRAME_WARP_ROOM);
+                    }
+                    return copy_placement_cap(f.budget, upscaler_on() || crate::xefg::presents(), exp_features, None);
+                }
+            }
+            let features = feature_reserve_bytes(rr, nr, fg, warp);
             copy_placement_cap(f.budget, upscaler_on() || crate::xefg::presents(), features, None)
         }
     }

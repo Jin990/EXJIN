@@ -365,10 +365,33 @@ fn gpu_tests_leave_the_driver_profile_alone() {
     assert!(matches!(ensure(), Outcome::NotHere(why) if why == "driver profile changes disabled in GPU tests"));
 }
 
-/// Before the host device is made: the setting is in this program's driver
-/// profile from here on (the module's comment). What was found or done is
-/// said in one line; a failure leaves the steps to the user.
+/// Explicit user authorization for automatic startup writes to the persistent
+/// NVIDIA driver settings database (`EXJIN_NVPROFILE_AUTO_WRITE=1`).
+/// The explicit `exjin.exe nvprofile` command always runs when invoked by the user.
+fn parse_auto_write(raw: Option<&str>) -> bool {
+    raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+#[test]
+fn nvprofile_auto_write_requires_explicit_opt_in() {
+    for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
+        assert!(!parse_auto_write(off), "{off:?}");
+    }
+    for on in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
+        assert!(parse_auto_write(on), "{on:?}");
+    }
+}
+
+/// Before the host device is made: only modifies the persistent driver profile
+/// when explicitly authorized via `EXJIN_NVPROFILE_AUTO_WRITE=1`; otherwise
+/// logs instructions for explicit `exjin.exe nvprofile` setup.
 pub(crate) fn apply() {
+    if !parse_auto_write(std::env::var("EXJIN_NVPROFILE_AUTO_WRITE").ok().as_deref()) {
+        tracing::info!(
+            "NVIDIA driver profile: automatic startup write skipped (set EXJIN_NVPROFILE_AUTO_WRITE=1 or run `exjin.exe nvprofile` explicitly)"
+        );
+        return;
+    }
     let setting = format_args!("{SETTING:#010x}");
     match ensure() {
         Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
