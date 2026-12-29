@@ -5,7 +5,7 @@
 - Integrate the premium launcher dashboard, eight approved glass themes, brand icons, responsive navigation, accessibility controls, and matching overlay polish.
 - Integrate enhanced scheduling and VRAM pressure diagnostics, opt-in hybrid CPU shedding support and the optional RTX 6GB preset adjustments. Preserve other graphics tiers and all original replacement shaders.
 - Harden settings persistence and restrict updates to the official Jin990/EXJIN repository.
-- Automated Windows, Linux portable, native launcher and offline validation passed on the integration source. Limited owner gameplay testing on RTX 3050 Laptop 6 GB revealed preset flickering, VRAM/RAM pressure, rendering delays and distant texture issues. Console-default manual settings reduced widespread flickering; frame generation off reduced observed VRAM and vegetation flicker. See [beta notes and recommended settings](docs/releases/v0.1.8-beta.md). This is not stable-release qualification.
+- The automated integration workflow completed successfully, but its Windows software-rendering (WARP) diagnostic reproduced an unresolved access violation (`c0000005`) in the Microsoft D3D software shader compiler. Physical GPU gameplay was not validated by CI. Limited owner gameplay testing on RTX 3050 Laptop 6 GB revealed preset flickering, VRAM/RAM pressure, rendering delays and distant texture issues. Console-default manual settings reduced widespread flickering; frame generation off reduced observed VRAM and vegetation flicker. See [beta notes and recommended settings](docs/releases/v0.1.8-beta.md). This is not stable-release qualification.
 
 ## 0.1.7 — EXJIN Premium Glass, RTX 6GB Preset & Full Isolation
 

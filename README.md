@@ -10,7 +10,7 @@ EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by 
 
 The current development version is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download the beta manually from [Releases](https://github.com/Jin990/EXJIN/releases) once its checked binary assets are available. The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
 
-**Experimental pre-release.** This beta has passed automated Windows, Linux portable, native launcher and offline validation. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
+**Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
 ## What's new
 
@@ -42,6 +42,8 @@ The current development version is **v0.1.8 Beta**. See the [complete beta notes
 These are short, owner-reported playtests and diagnostic excerpts, not matched-scene benchmarks. One FG-off stationary observation reached 26 native FPS. Frame generation does not increase native simulation/rendering FPS. The earlier aggressive RTX 6 GB preset reached about 5.6 GB VRAM. VRAM readings are not hard caps.
 
 ## Known issues and workarounds
+
+- The Windows CI software-rendering diagnostic reproduced a shader-compiler access violation (`c0000005`, `d3d10warp`). This does not establish a physical GPU crash, but the issue is unresolved; the successful overall workflow is not stable-release qualification.
 
 - Widespread distant texture flickering was observed with Max FPS, Performance and RTX 6 GB presets. Resetting advanced Engine Overrides to **Console/default**, then using manual settings, substantially reduced it in the reported tests. The exact trigger is still under investigation.
 - Vegetation shimmer was observed with XeSS 2×; it was not observed in a subsequent FG-off run. Distant trees can still look like flat imposters, and textures and objects may stream slowly while driving.
@@ -109,7 +111,7 @@ Use the pinned Rust toolchain, Visual Studio C++ build tools and Windows SDK, No
 
 ### Source provenance and release qualification
 
-The v0.1.8 beta source is a verified snapshot of integration commit `ea0737b2bbe62bc071a26c2dca23f248f589679b` (FK and MK integration contributions), with public documentation updated. All source/build inputs are preserved from that tested revision; private handover documentation is excluded. The original upstream source and credits remain in repository history. Windows, Linux portable, native launcher and offline checks completed successfully for that integration revision. Only limited Windows hardware gameplay testing has been performed. No universal hardware or stable-release qualification is claimed.
+The v0.1.8 beta source is a verified snapshot of integration commit `ea0737b2bbe62bc071a26c2dca23f248f589679b` (FK and MK integration contributions), with public documentation updated. All source/build inputs are preserved from that tested revision; private handover documentation is excluded. The original upstream source and credits remain in repository history. The integration workflow completed successfully for that revision, including Linux portable, native launcher and offline jobs; Windows GPU tests passed but a separate WARP diagnostic reproduced an access violation. Only limited Windows hardware gameplay testing has been performed. No universal hardware or stable-release qualification is claimed.
 
 The original replacement shader tree remains unchanged, including the 184 packaged original replacement shaders from the verified upstream reference ZIP. Build from a clean checkout using the documented scripts and verified reference input. The production workflow creates drafts only; do not bypass checksum, package or human review gates. Publish a reviewed beta as a pre-release, never as Latest; stable promotion requires separate qualification.
 
