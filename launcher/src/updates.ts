@@ -135,7 +135,7 @@ function drawInstallProgress(banner: HTMLElement): void {
         ${detail ? `<small>${esc(detail)}</small>` : ''}
       </div>
     </div>
-    <div class="update-banner-track${pct == null ? ' indeterminate' : ''}">
+    <div class="update-banner-track${pct == null ? ' indeterminate' : ''}" role="progressbar" aria-label="${esc(msg)}" aria-valuemin="0" aria-valuemax="100"${pct != null ? ` aria-valuenow="${pct}"` : ''}>
       <div class="update-banner-fill" style="width:${pct ?? 35}%"></div>
     </div>`
 }

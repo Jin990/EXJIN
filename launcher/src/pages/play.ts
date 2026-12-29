@@ -98,17 +98,30 @@ function updateShaderDrawer(): void {
 
   if (pctEl) pctEl.textContent = pct != null ? `${pct}%` : '…'
   const eta = el('shader-eta')
-  if (eta) {
+  const drawerEta = el('shader-drawer-eta')
+  if (eta || drawerEta) {
     const elapsed = state.telemetry.startedAt ? Date.now() - state.telemetry.startedAt : 0
-    eta.textContent = hasDeterminate && done > 0 && done < total && elapsed > 0
+    const etaText = hasDeterminate && done > 0 && done < total && elapsed > 0
       ? t('About {0} left', formatDuration(Math.ceil(elapsed * (total - done) / done / 1000) * 1000))
       : hasDeterminate && done >= total ? t('Finishing…') : t('Estimating…')
+    if (eta) eta.textContent = etaText
+    if (drawerEta) drawerEta.textContent = etaText
   }
   if (track && fill) {
     if (pct == null) track.removeAttribute('aria-valuenow')
     else track.setAttribute('aria-valuenow', String(pct))
     track.classList.toggle('indeterminate', !hasDeterminate)
     fill.style.width = pct != null ? `${pct}%` : '34%'
+  }
+  const drawerPct = el('shader-drawer-pct')
+  if (drawerPct) drawerPct.textContent = pct != null ? `${pct}%` : '…'
+  const drawerTrack = el('shader-drawer-track')
+  const drawerFill = el('shader-drawer-fill')
+  if (drawerTrack && drawerFill) {
+    if (pct == null) drawerTrack.removeAttribute('aria-valuenow')
+    else drawerTrack.setAttribute('aria-valuenow', String(pct))
+    drawerTrack.classList.toggle('indeterminate', !hasDeterminate)
+    drawerFill.style.width = pct != null ? `${pct}%` : '34%'
   }
 
   if (cTrans) {
@@ -222,6 +235,13 @@ export function launchNotices(): string {
           <div class="shader-drawer-title">
             <span class="shader-drawer-msg" id="shader-msg">${tx('Starting…')}</span>
           </div>
+          <div class="shader-drawer-meta">
+            <span id="shader-drawer-eta" class="shader-drawer-eta"></span>
+            <span id="shader-drawer-pct" class="shader-pct">…</span>
+          </div>
+        </div>
+        <div class="progress-track indeterminate shader-drawer-track" id="shader-drawer-track" role="progressbar" aria-label="${tx('Shader preparation progress')}" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-fill" id="shader-drawer-fill"></div>
         </div>
         <p class="callout-text" id="shader-compile-limit" role="status" hidden></p>
         <dl class="shader-counters">

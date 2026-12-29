@@ -2499,4 +2499,5 @@ export default {
   "Settings conflict": "設定の競合",
   "Saved config. Console changes apply on next launch.": "保存済みの設定です。コンソール変更は次回起動時に適用されます。",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "推定値のみ（専用 {0} GB）。保証された上限ではありません。",
+  "Support EXJIN": "EXJIN を支援",
 } satisfies Record<string, string>

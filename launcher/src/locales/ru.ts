@@ -2585,4 +2585,5 @@ export default {
   "Settings conflict": "Конфликт настроек",
   "Saved config. Console changes apply on next launch.": "Сохранённая конфигурация. Смена консоли применится при следующем запуске.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "Только оценка ({0} ГБ выделено). Это не гарантированный предел.",
+  "Support EXJIN": "Поддержать EXJIN",
 } satisfies Record<string, string>

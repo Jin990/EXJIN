@@ -423,6 +423,11 @@
   gap: 6px;
 }
 
+.side-support-btn {
+  grid-column: 1 / -1;
+  background: color-mix(in srgb, var(--surface) 44%, transparent);
+}
+
 .side-mini-btn {
   display: inline-flex;
   align-items: center;
@@ -1022,6 +1027,11 @@
   background: var(--surface-hover);
   color: var(--fg);
   border-color: var(--glass-border-strong);
+}
+
+.dash-preset-pill.is-readonly {
+  cursor: default;
+  user-select: none;
 }
 
 .dash-preset-pill.is-active {
@@ -1722,3 +1732,79 @@ progress,
    compatibility target (Q/E) and aria-labelledby source, not a second visible nav. */
 .exjin-shell .settings-shell > .tabs > .tab-track { display: none !important; }
 .exjin-shell .settings-shell > .tabs { min-width: 0; }
+
+/* ============================================================================
+ * EXJIN v0.1.10 — Shader Drawer & Update Dialog Polish
+ * ============================================================================ */
+.launch-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.launch-notices:not(:has(> :not([hidden]))) {
+  display: none;
+  margin-bottom: 0;
+}
+.exjin-shell .shader-drawer {
+  border-radius: var(--glass-radius);
+  border: 1px solid var(--glass-border);
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--fg) 4%, var(--glass-card)) 0%,
+    var(--glass-card) 100%
+  );
+  box-shadow: inset 0 1px 0 var(--glass-shine), 0 8px 22px rgba(0, 0, 0, 0.2);
+  padding: 14px 16px;
+  gap: 10px;
+}
+.exjin-shell .shader-drawer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.exjin-shell .shader-drawer-title {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.exjin-shell .shader-drawer-msg {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.shader-drawer-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.shader-drawer-eta {
+  font: 600 12px/1 var(--font-sans);
+  color: var(--fg-muted);
+}
+.shader-drawer-track {
+  height: 8px;
+  width: 100%;
+  border-radius: 999px;
+}
+.exjin-shell .shader-counters {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  background: transparent;
+  border: 0;
+}
+.exjin-shell .shader-counter {
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg) 48%, transparent);
+  padding: 8px 10px;
+}
+@media (max-width: 720px) {
+  .exjin-shell .shader-counters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+

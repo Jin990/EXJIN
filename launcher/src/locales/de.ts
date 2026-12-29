@@ -2343,4 +2343,5 @@ export default {
   "Settings conflict": "Einstellungskonflikt",
   "Saved config. Console changes apply on next launch.": "Gespeicherte Konfiguration. Konsolenänderungen gelten ab dem nächsten Start.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "Nur Schätzung ({0} GB dediziert). Kein garantiertes Limit.",
+  "Support EXJIN": "EXJIN unterstützen",
 } satisfies Record<string, string>

@@ -2532,4 +2532,5 @@ export default {
   "Settings conflict": "设置冲突",
   "Saved config. Console changes apply on next launch.": "已保存的配置。主机配置更改将在下次启动时生效。",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "仅为估算（{0} GB 独显显存），不代表保证上限。",
+  "Support EXJIN": "支持 EXJIN",
 } satisfies Record<string, string>

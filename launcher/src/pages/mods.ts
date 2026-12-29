@@ -245,7 +245,7 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
   switch (name) {
     case 'mods-link': {
       if (!path || modsLocked()) return
-      const input = await repositoryDialog(path, state.mods?.updates[path])
+      const input = await repositoryDialog(path, state.mods?.updates?.[path])
       if (input) await changeMods(async () => {
         await invoke('link_mod', { config: state.config, path, ...input })
       }, t('Saving…'))

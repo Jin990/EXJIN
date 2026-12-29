@@ -2343,4 +2343,5 @@ export default {
   "Settings conflict": "Ayar çakışması",
   "Saved config. Console changes apply on next launch.": "Kayıtlı yapılandırma. Konsol değişiklikleri sonraki başlatmada uygulanır.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "Yalnızca tahmindir ({0} GB ayrılmış). Garanti edilen bir sınır değildir.",
+  "Support EXJIN": "EXJIN’i destekle",
 } satisfies Record<string, string>

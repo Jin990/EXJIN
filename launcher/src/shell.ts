@@ -1147,6 +1147,9 @@ function mountShell(): void {
             <button type="button" class="side-mini-btn" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
               ${icons.website}<span>GitHub</span>
             </button>
+            <button type="button" class="side-mini-btn side-support-btn" id="sidebar-support-btn" data-action="open-link" data-link="support" aria-label="${tx('Support EXJIN')}" title="${tx('Support EXJIN')} · buymeacoffee.com/jin990">
+              ${icons.spark}<span>${tx('Support EXJIN')}</span>
+            </button>
           </div>
         </div>
       </aside>
@@ -1192,10 +1195,10 @@ function mountShell(): void {
         </main>
 
         ${actionbar()}
-        <div class="update-banner" id="update-progress" role="status" hidden></div>
       </div>
     </div>
 
+    <div class="update-banner" id="update-progress" role="dialog" aria-modal="true" aria-live="polite" aria-label="${tx('Update')}" hidden></div>
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
     <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-modal="true" aria-label="${tx('Palette Studio')}" aria-hidden="true">
       <div class="drawer-head">

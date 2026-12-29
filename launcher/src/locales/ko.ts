@@ -2547,4 +2547,5 @@ export default {
   "Settings conflict": "설정 충돌",
   "Saved config. Console changes apply on next launch.": "저장된 구성입니다. 콘솔 변경은 다음 실행 시 적용됩니다.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "추정치일 뿐입니다(전용 {0} GB). 보장된 한도가 아닙니다.",
+  "Support EXJIN": "EXJIN 후원하기",
 } satisfies Record<string, string>

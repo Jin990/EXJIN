@@ -2572,4 +2572,5 @@ export default {
   "Settings conflict": "設定衝突",
   "Saved config. Console changes apply on next launch.": "已儲存的組態。主機設定變更將於下次啟動時生效。",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "僅為估算（{0} GB 獨顯顯存），不代表保證上限。",
+  "Support EXJIN": "贊助 EXJIN",
 } satisfies Record<string, string>

@@ -773,6 +773,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("website", "https://github.com/Jin990/EXJIN"),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
+    ("support", "https://buymeacoffee.com/jin990"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("virage", "https://github.com/VIrage-bench/VIrage"),

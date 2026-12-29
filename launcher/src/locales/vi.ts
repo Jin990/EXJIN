@@ -2521,4 +2521,5 @@ export default {
   "Settings conflict": "Xung đột thiết lập",
   "Saved config. Console changes apply on next launch.": "Cấu hình đã lưu. Thay đổi console áp dụng ở lần mở tiếp theo.",
   "Estimate only ({0} GB dedicated). Not a guaranteed limit.": "Chỉ là ước tính ({0} GB chuyên dụng). Không phải giới hạn đảm bảo.",
+  "Support EXJIN": "Ủng hộ EXJIN",
 } satisfies Record<string, string>
