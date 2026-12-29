@@ -67,19 +67,35 @@ fn chunk() -> usize {
 /// more share the last.
 const MOST_THREADS: usize = 32;
 
-/// Whether list calls are only written down (`LARP_DEFER_LISTS=1`, with a
-/// host device).
+/// Parses `LARP_DEFER_LISTS` into `(enabled, auto)`.
+///
+/// Conservative default OFF (matching Tequila 0.8.2) because on hybrid and
+/// mid-core hosts (e.g. i5-13420H 4P+8E) deferred workers measured 23.5 ms
+/// median `thin_wait_ms` (12.58 ms inline + 10.05 ms sleep) on RTX 3050 6 GB
+/// hitch logs. Opt in explicitly with `LARP_DEFER_LISTS=1`/`on` or `auto`.
+fn parse_defer_lists(asked: Option<&str>) -> (bool, bool) {
+    match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("auto") => (true, true),
+        Some("1" | "on" | "true" | "yes") => (true, false),
+        _ => (false, false),
+    }
+}
+
+/// Whether list calls are only written down (opt-in `LARP_DEFER_LISTS=1`/`auto`,
+/// with a host device). Defaults off for lower frame-time tail and hybrid CPU
+/// contention.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let auto = asked.as_deref() == Some("auto");
-        // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
-        let enabled = match asked.as_deref() {
-            Some("0" | "off" | "false" | "no") => false,
-            _ => true,
-        };
+        let asked = std::env::var("LARP_DEFER_LISTS").ok();
+        let (enabled, auto) = parse_defer_lists(asked.as_deref());
+        let hybrid = crate::exjin::detect_cpu_topology().is_hybrid();
         if !enabled {
+            tracing::info!(
+                mode = "direct",
+                hybrid,
+                "command-list translation: direct default (set LARP_DEFER_LISTS=1 or auto to opt into deferred workers)"
+            );
             return false;
         }
         // Asked for but no host device yet: said, so a tester does not take a run without it
@@ -89,9 +105,26 @@ pub(crate) fn on() -> bool {
             return false;
         }
         let _ = AUTO.set(auto);
+        tracing::info!(
+            mode = if auto { "auto" } else { "defer" },
+            hybrid,
+            "command-list translation: deferred mode opted in via LARP_DEFER_LISTS"
+        );
         start();
         true
     })
+}
+
+#[test]
+fn defer_lists_defaults_off_and_preserves_explicit_opt_in() {
+    for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("unknown")] {
+        assert_eq!(parse_defer_lists(off), (false, false), "{off:?}");
+    }
+    for defer in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
+        assert_eq!(parse_defer_lists(defer), (true, false), "{defer:?}");
+    }
+    assert_eq!(parse_defer_lists(Some("auto")), (true, true));
+    assert_eq!(parse_defer_lists(Some(" AUTO ")), (true, true));
 }
 
 mod adapt;

@@ -146,6 +146,9 @@ pub struct CompileScheduler {
     ram_floor_mb: u32,
     deduped: u64,
     ram_deferred: u64,
+    demand_stalls: u64,
+    max_demand_stall_ms: u64,
+    yield_until_frame: u64,
 }
 
 impl CompileScheduler {
@@ -157,7 +160,35 @@ impl CompileScheduler {
             ram_floor_mb,
             deduped: 0,
             ram_deferred: 0,
+            demand_stalls: 0,
+            max_demand_stall_ms: 0,
+            yield_until_frame: 0,
         }
+    }
+
+    /// Records a demand pipeline stall (ms) and activates a bounded preload
+    /// yield window so the driver compiler prioritizes active draws/dispatches.
+    pub fn note_demand_stall(&mut self, stall_ms: u64, now_frame: u64) {
+        if stall_ms < 50 {
+            return;
+        }
+        self.demand_stalls = self.demand_stalls.saturating_add(1);
+        self.max_demand_stall_ms = self.max_demand_stall_ms.max(stall_ms);
+        let yield_frames = (stall_ms / 16).clamp(15, 180);
+        self.yield_until_frame = self.yield_until_frame.max(now_frame.saturating_add(yield_frames));
+    }
+
+    /// Whether preload/background compilation should currently yield to demand stalls.
+    pub fn demand_yield_active(&self, now_frame: u64) -> bool {
+        now_frame < self.yield_until_frame
+    }
+
+    pub fn demand_stalls_count(&self) -> u64 {
+        self.demand_stalls
+    }
+
+    pub fn max_demand_stall_ms(&self) -> u64 {
+        self.max_demand_stall_ms
     }
 
     /// Enqueues a compile key, deduplicating in-flight/queued keys and promoting
@@ -320,5 +351,17 @@ mod tests {
         assert!(!h.is_quarantined("b"));
         assert_eq!(h.recovered_count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demand_stall_triggers_bounded_yield_without_starving_preloads() {
+        let mut s = CompileScheduler::new(4_096);
+        s.note_demand_stall(20, 100);
+        assert!(!s.demand_yield_active(100));
+        s.note_demand_stall(918, 100);
+        assert_eq!(s.demand_stalls_count(), 1);
+        assert_eq!(s.max_demand_stall_ms(), 918);
+        assert!(s.demand_yield_active(120));
+        assert!(!s.demand_yield_active(200));
     }
 }

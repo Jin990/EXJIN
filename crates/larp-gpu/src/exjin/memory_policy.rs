@@ -108,8 +108,8 @@ pub enum MemoryAction {
 pub struct MemoryConfig {
     pub ram_floor_mb: u32,
     pub commit_floor_mb: u32,
-    /// Shared-memory spillover triggering `High`.
-    pub shared_spill_warn_mb: u32,
+    /// Shared-memory spillover threshold as % of effective VRAM budget (min 512 MiB).
+    pub shared_spill_warn_pct: u8,
     /// VRAM utilization thresholds as percentages of effective budget.
     pub warm_pct: u8,
     pub high_pct: u8,
@@ -123,6 +123,10 @@ pub struct MemoryConfig {
     pub reclaim_temp_threshold_mb: u32,
     /// Consecutive hot frames before raising pressure state.
     pub raise_frames: u32,
+    /// Minimum frames between consecutive compaction/trim requests.
+    pub compaction_cooldown_frames: u32,
+    /// Minimum frames between consecutive quality recoveries (paced recovery).
+    pub min_frames_between_recoveries: u32,
     /// Minimum calm frames before recovering a degraded zone.
     pub min_calm_frames: u32,
     /// Base calm wall-clock requirement before recovery (scales with bounces, capped).
@@ -140,7 +144,7 @@ impl Default for MemoryConfig {
         Self {
             ram_floor_mb: DEFAULT_RAM_FLOOR_MB,
             commit_floor_mb: DEFAULT_COMMIT_FLOOR_MB,
-            shared_spill_warn_mb: 768,
+            shared_spill_warn_pct: 15,
             warm_pct: 80,
             high_pct: 90,
             critical_pct: 96,
@@ -149,6 +153,8 @@ impl Default for MemoryConfig {
             frag_ratio_pct: 25,
             reclaim_temp_threshold_mb: 64,
             raise_frames: 8,
+            compaction_cooldown_frames: 60,
+            min_frames_between_recoveries: 60,
             min_calm_frames: 45,
             base_recovery_ms: 4_000,
             max_recovery_ms: 15_000,
@@ -182,6 +188,7 @@ pub struct MemoryPolicyController {
     calm_ms: u64,
     bounces: u32,
     frames_since_recovery: u32,
+    frames_since_compaction: u32,
     preloads_paused: bool,
     raises: u64,
     recoveries: u64,
@@ -200,6 +207,7 @@ impl MemoryPolicyController {
             calm_ms: 0,
             bounces: 0,
             frames_since_recovery: u32::MAX,
+            frames_since_compaction: u32::MAX,
             preloads_paused: false,
             raises: 0,
             recoveries: 0,
@@ -246,6 +254,11 @@ impl MemoryPolicyController {
             .saturating_sub(sample.fg_reserve_mb)
     }
 
+    fn shared_spill_warn_mb(&self, effective_budget_mb: u32) -> u32 {
+        let scaled = (u64::from(effective_budget_mb) * u64::from(self.cfg.shared_spill_warn_pct)) / 100;
+        scaled.max(512).min(u64::from(u32::MAX)) as u32
+    }
+
     fn usage_pct(used_mb: u32, budget_mb: u32) -> u8 {
         if budget_mb == 0 {
             return 0;
@@ -278,8 +291,8 @@ impl MemoryPolicyController {
         ram_ok && commit_ok
     }
 
-    fn target_state(&self, sample: &MemorySample, pct: u8) -> PressureState {
-        let spill_high = sample.vram_shared_spill_mb >= self.cfg.shared_spill_warn_mb;
+    fn target_state(&self, sample: &MemorySample, pct: u8, spill_warn_mb: u32) -> PressureState {
+        let spill_high = sample.vram_shared_spill_mb >= spill_warn_mb;
         if pct >= self.cfg.emergency_pct || (sample.failed_allocs > 0 && !self.is_fragmented(sample)) {
             PressureState::Emergency
         } else if pct >= self.cfg.critical_pct {
@@ -307,6 +320,7 @@ impl MemoryPolicyController {
             return MemoryAction::Hold;
         }
         self.frames_since_recovery = self.frames_since_recovery.saturating_add(1);
+        self.frames_since_compaction = self.frames_since_compaction.saturating_add(1);
 
         let host_low = self.host_memory_low(&sample);
         if host_low {
@@ -327,11 +341,12 @@ impl MemoryPolicyController {
 
         let pct = Self::usage_pct(sample.vram_used_mb, budget);
         let fragmented = self.is_fragmented(&sample);
+        let spill_warn_mb = self.shared_spill_warn_mb(budget);
 
         // Safe reclamation ordering before any visual quality loss:
         // 1. Fence-completed temporary upload buffers.
         // 2. Empty heaps whose GPU fences have cleared.
-        // 3. Compaction when fragmentation causes allocation failure.
+        // 3. Compaction when fragmentation causes allocation failure (rate-limited).
         if (host_low || pct >= self.cfg.warm_pct)
             && sample.reclaimable_temp_mb >= self.cfg.reclaim_temp_threshold_mb
         {
@@ -342,16 +357,19 @@ impl MemoryPolicyController {
             self.reclaims = self.reclaims.saturating_add(1);
             return MemoryAction::ReleaseEmptyHeaps;
         }
-        if sample.failed_allocs > 0 && fragmented && pct < self.cfg.critical_pct {
+        let can_compact = self.frames_since_compaction >= self.cfg.compaction_cooldown_frames;
+        if sample.failed_allocs > 0 && fragmented && pct < self.cfg.critical_pct && can_compact {
             self.compactions = self.compactions.saturating_add(1);
+            self.frames_since_compaction = 0;
             return MemoryAction::CompactHeaps;
         }
-        if fragmented && pct >= self.cfg.warm_pct && pct < self.cfg.high_pct {
+        if fragmented && pct >= self.cfg.warm_pct && pct < self.cfg.high_pct && can_compact {
             self.compactions = self.compactions.saturating_add(1);
+            self.frames_since_compaction = 0;
             return MemoryAction::TrimTempUploads;
         }
 
-        let desired = self.target_state(&sample, pct);
+        let desired = self.target_state(&sample, pct, spill_warn_mb);
         let re_spike = desired == self.state
             && desired >= PressureState::High
             && (desired == PressureState::Emergency
@@ -384,7 +402,7 @@ impl MemoryPolicyController {
         }
 
         let calm_ceiling = self.cfg.warm_pct.saturating_sub(self.cfg.recover_margin_pct);
-        let truly_calm = pct <= calm_ceiling && sample.vram_shared_spill_mb < self.cfg.shared_spill_warn_mb / 2;
+        let truly_calm = pct <= calm_ceiling && sample.vram_shared_spill_mb < spill_warn_mb / 2;
         if !truly_calm {
             self.calm_frames = 0;
             self.calm_ms = 0;
@@ -398,7 +416,8 @@ impl MemoryPolicyController {
         self.calm_frames = self.calm_frames.saturating_add(1);
         self.calm_ms = self.calm_ms.saturating_add(sample.elapsed_ms.min(MAX_STEP_MS));
         let needed_ms = self.recovery_required_ms();
-        if self.calm_frames >= self.cfg.min_calm_frames && self.calm_ms >= needed_ms {
+        let paced_ok = self.frames_since_recovery >= self.cfg.min_frames_between_recoveries;
+        if self.calm_frames >= self.cfg.min_calm_frames && self.calm_ms >= needed_ms && paced_ok {
             self.calm_frames = 0;
             self.calm_ms = 0;
             self.frames_since_recovery = 0;
@@ -643,5 +662,75 @@ mod tests {
         assert!(matches!(ctrl.step(spill), MemoryAction::DegradeZone { .. }));
         assert_eq!(ctrl.bounces(), 1);
         assert_eq!(ctrl.recovery_required_ms(), 2_000);
+    }
+
+    #[test]
+    fn shared_spill_threshold_scales_with_budget_and_enforces_floor() {
+        let ctrl = MemoryPolicyController::new(MemoryConfig::default());
+        assert_eq!(ctrl.shared_spill_warn_mb(2_048), 512);
+        assert_eq!(ctrl.shared_spill_warn_mb(4_950), 742);
+        assert_eq!(ctrl.shared_spill_warn_mb(11_800), 1_770);
+        assert_eq!(ctrl.shared_spill_warn_mb(23_000), 3_450);
+    }
+
+    #[test]
+    fn compaction_cooldown_prevents_back_to_back_compaction_requests() {
+        let cfg = MemoryConfig { compaction_cooldown_frames: 4, ..MemoryConfig::default() };
+        let mut ctrl = MemoryPolicyController::new(cfg);
+        let fragmented = MemorySample {
+            vram_used_mb: 3_800,
+            vram_effective_budget_mb: 5_233,
+            largest_free_block_mb: 64,
+            total_free_mb: 1_433,
+            failed_allocs: 1,
+            ram_free_mb: Some(6_500),
+            commit_free_mb: Some(8_000),
+            elapsed_ms: 16,
+            ..MemorySample::default()
+        };
+        assert_eq!(ctrl.step(fragmented), MemoryAction::CompactHeaps);
+        for _ in 0..3 {
+            assert_ne!(ctrl.step(fragmented), MemoryAction::CompactHeaps);
+        }
+        assert_eq!(ctrl.step(fragmented), MemoryAction::CompactHeaps);
+        assert_eq!(ctrl.compactions(), 2);
+    }
+
+    #[test]
+    fn paced_recovery_enforces_min_frames_between_consecutive_recoveries() {
+        let cfg = MemoryConfig {
+            raise_frames: 1,
+            min_calm_frames: 2,
+            min_frames_between_recoveries: 10,
+            base_recovery_ms: 100,
+            max_recovery_ms: 1_000,
+            ..MemoryConfig::default()
+        };
+        let mut ctrl = MemoryPolicyController::new(cfg);
+        assert_eq!(
+            ctrl.step(rtx_3050_sample(5_100, 50)),
+            MemoryAction::DegradeZone { zone: ResidencyZone::DistantStreaming, target_drop: 3 }
+        );
+        assert_eq!(
+            ctrl.step(rtx_3050_sample(5_100, 50)),
+            MemoryAction::DegradeZone { zone: ResidencyZone::Midground, target_drop: 2 }
+        );
+
+        let calm = rtx_3050_sample(2_500, 100);
+        // First recovery fires after 2 calm frames (frames_since_recovery starts at u32::MAX).
+        assert_eq!(ctrl.step(calm), MemoryAction::Hold);
+        assert_eq!(
+            ctrl.step(calm),
+            MemoryAction::RecoverZone { zone: ResidencyZone::Midground, new_drop: 1 }
+        );
+        // Next 9 calm frames are held even though calm time and calm frame count are satisfied.
+        for _ in 0..9 {
+            assert_eq!(ctrl.step(calm), MemoryAction::Hold);
+        }
+        assert_eq!(
+            ctrl.step(calm),
+            MemoryAction::RecoverZone { zone: ResidencyZone::Midground, new_drop: 0 }
+        );
+        assert_eq!(ctrl.recoveries(), 2);
     }
 }

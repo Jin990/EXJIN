@@ -77,7 +77,18 @@ pub(crate) fn parse(value: &str) -> Mode {
 /// The mode configured by `LARP_MIP_BIAS` at startup.
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v)))
+    *MODE.get_or_init(|| {
+        let parsed = std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v));
+        if let Mode::Offset(v) = parsed
+            && v != 0.0
+        {
+            tracing::warn!(
+                offset = v,
+                "LARP_MIP_BIAS is a numeric offset; packaged road bias-undo replacement is skipped for safety (use 0, auto, or auto-soft to keep it active)"
+            );
+        }
+        parsed
+    })
 }
 
 /// Whether `LARP_MIP_BIAS` is a number that moves every sampler. `auto` and

@@ -129,6 +129,20 @@ pub fn plan_worker_budget(topo: CpuTopology, current_subrender_workers: u32) -> 
     }
 }
 
+/// Conservative default `LARP_DEFER_LISTS` recommendation derived from CPU
+/// topology and measured hybrid Intel RTX 3050 diagnostics.
+///
+/// Always defaults to `"0"` (direct translation) on hybrid and <= 12 logical
+/// core hosts to avoid `thin_sleep_ms` / `thin_inline_ms` contention, while
+/// recommending `"auto"` as the opt-in A/B candidate on larger homogeneous CPUs.
+pub fn default_defer_recommendation(topo: CpuTopology) -> &'static str {
+    if topo.is_hybrid() || topo.logical_cores <= 12 {
+        "0"
+    } else {
+        "auto"
+    }
+}
+
 /// Bounded scheduling recommendation produced by [`PacingController`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleAdvice {
@@ -477,5 +491,21 @@ mod tests {
         assert_eq!(ctrl.observe(&inline), ScheduleAdvice::KeepDefault);
         assert_eq!(ctrl.confirmed(), Bottleneck::Balanced);
         assert_eq!(ctrl.transitions(), 0);
+    }
+
+    #[test]
+    fn default_defer_recommendation_prefers_direct_on_hybrid_cpus() {
+        assert_eq!(
+            default_defer_recommendation(CpuTopology { logical_cores: 12, p_cores: 4, e_cores: 8 }),
+            "0"
+        );
+        assert_eq!(
+            default_defer_recommendation(CpuTopology { logical_cores: 12, p_cores: 0, e_cores: 0 }),
+            "0"
+        );
+        assert_eq!(
+            default_defer_recommendation(CpuTopology { logical_cores: 32, p_cores: 0, e_cores: 0 }),
+            "auto"
+        );
     }
 }

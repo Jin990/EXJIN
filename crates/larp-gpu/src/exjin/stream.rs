@@ -65,6 +65,10 @@ pub struct StreamConfig {
     pub eviction_cooldown_frames: u64,
     /// Hard queue bound to prevent unbounded memory growth during fast movement.
     pub max_queue_len: usize,
+    /// Frames after which lower-priority requests promote one tier to prevent starvation.
+    pub aging_frames: u64,
+    /// Optional per-frame residency/streaming processing time slice (microseconds).
+    pub max_frame_work_us: u64,
 }
 
 impl Default for StreamConfig {
@@ -77,6 +81,8 @@ impl Default for StreamConfig {
             max_bytes_per_frame: 32 << 20,
             eviction_cooldown_frames: 90,
             max_queue_len: 512,
+            aging_frames: 120,
+            max_frame_work_us: 3_000,
         }
     }
 }
@@ -215,22 +221,51 @@ impl StreamController {
         }
     }
 
+    fn effective_priority(&self, req: &StreamRequest, now_frame: u64) -> StreamPriority {
+        let age = now_frame.saturating_sub(req.queued_frame);
+        if self.cfg.aging_frames == 0 || age < self.cfg.aging_frames {
+            return req.priority;
+        }
+        let steps = (age / self.cfg.aging_frames).min(4) as u8;
+        match (req.priority as u8).saturating_sub(steps) {
+            0 => StreamPriority::UrgentVisible,
+            1 => StreamPriority::Nearby,
+            2 => StreamPriority::Midground,
+            3 => StreamPriority::Distant,
+            _ => StreamPriority::Prefetch,
+        }
+    }
+
     /// Selects the highest-priority requests fitting within `budget`.
     pub fn drain_next_batch(&mut self, budget: FrameBudget) -> Vec<StreamRequest> {
+        self.drain_within_budget_us(budget, 0, || 0)
+    }
+
+    /// Bounded residency/streaming drain honoring upload count, byte budget,
+    /// starvation aging at `now_frame`, and a per-frame processing time slice
+    /// (`max_frame_work_us`, LMB-inspired bounded processing).
+    pub fn drain_within_budget_us(
+        &mut self,
+        budget: FrameBudget,
+        now_frame: u64,
+        mut elapsed_us: impl FnMut() -> u64,
+    ) -> Vec<StreamRequest> {
         if self.queue.is_empty() || budget.max_uploads == 0 {
             return Vec::new();
         }
         let mut items: Vec<StreamRequest> = self.queue.drain(..).collect();
-        items.sort_by_key(|r| (r.priority, r.queued_frame));
+        items.sort_by_key(|r| (self.effective_priority(r, now_frame), r.queued_frame));
 
         let mut selected = Vec::new();
         let mut bytes_used = 0u64;
         let mut remaining = VecDeque::new();
+        let limit_us = self.cfg.max_frame_work_us;
 
         for item in items {
+            let over_time = !selected.is_empty() && limit_us > 0 && elapsed_us() >= limit_us;
             let fits_count = selected.len() < budget.max_uploads;
             let fits_bytes = selected.is_empty() || bytes_used.saturating_add(item.size_bytes) <= budget.max_bytes;
-            if fits_count && fits_bytes {
+            if !over_time && fits_count && fits_bytes {
                 bytes_used = bytes_used.saturating_add(item.size_bytes);
                 selected.push(item);
             } else {
@@ -313,5 +348,26 @@ mod tests {
         let ids: Vec<u64> = sc.drain_next_batch(FrameBudget { max_uploads: 5, max_bytes: 64 << 20 }).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![4, 2]);
         assert_eq!(sc.dropped_overflow(), 2);
+    }
+
+    #[test]
+    fn aging_prevents_starvation_and_time_slice_stops_drain() {
+        let mut sc = StreamController::new(StreamConfig { aging_frames: 100, max_frame_work_us: 3_000, ..Default::default() });
+        let mut old_distant = req(1, StreamPriority::Distant, 2, true, true);
+        old_distant.queued_frame = 0; // age 400 -> promoted to UrgentVisible
+        let mut fresh_urgent = req(2, StreamPriority::UrgentVisible, 2, true, true);
+        fresh_urgent.queued_frame = 395;
+        assert!(sc.enqueue(fresh_urgent, 400));
+        assert!(sc.enqueue(old_distant, 400));
+
+        // Time slice cuts off after first item when elapsed hits 3_500 us.
+        let mut clock = 0u64;
+        let batch = sc.drain_within_budget_us(FrameBudget { max_uploads: 4, max_bytes: 64 << 20 }, 400, || {
+            clock += 3_500;
+            clock
+        });
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 1);
+        assert_eq!(sc.queued_len(), 1);
     }
 }

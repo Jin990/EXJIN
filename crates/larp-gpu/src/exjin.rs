@@ -249,6 +249,29 @@ static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
 static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
 static LAST_FG_MULT: AtomicU32 = AtomicU32::new(1);
 static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
+static DEMAND_PSO_STALLS: AtomicU64 = AtomicU64::new(0);
+static DEMAND_PSO_MAX_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Records a demand pipeline creation/wait stall (`>= 50 ms`) off the lock path.
+///
+/// Called from `pipeline/make.rs` outside all cache-key sections so telemetry
+/// and diagnostics track severe live PSO stalls without altering cache identity
+/// or the physical RAM preload safety floor.
+pub fn note_demand_pso_stall(stall_ms: u64) {
+    if stall_ms < 50 {
+        return;
+    }
+    DEMAND_PSO_STALLS.fetch_add(1, Ordering::Relaxed);
+    DEMAND_PSO_MAX_MS.fetch_max(stall_ms, Ordering::Relaxed);
+}
+
+/// Returns `(stall_count, max_stall_ms)` observed for demand PSO stalls (`>= 50 ms`).
+pub fn demand_pso_stall_stats() -> (u64, u64) {
+    (
+        DEMAND_PSO_STALLS.load(Ordering::Relaxed),
+        DEMAND_PSO_MAX_MS.load(Ordering::Relaxed),
+    )
+}
 
 fn backend_name(b: FgBackend) -> &'static str {
     match b {
@@ -443,8 +466,11 @@ fn pulse_producer() -> &'static PulseProducer {
                             pulse_overhead_us: LAST_PULSE_OVERHEAD_US.load(Ordering::Relaxed),
                             applied_actions: actions,
                         };
+                        let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         tracing::info!(
                             advice = ?report.advice,
+                            demand_pso_stalls,
+                            demand_pso_max_ms,
                             telemetry = %snapshot.to_log_line(),
                             "exjin-pulse: session telemetry snapshot"
                         );
@@ -516,5 +542,20 @@ mod tests {
         assert!(!shader_preload_allowed(Some(3_000), false));
         assert!(shader_preload_allowed(Some(6_000), false));
         assert!(shader_preload_allowed(None, false));
+    }
+
+    #[test]
+    fn demand_pso_stall_tracking_ignores_short_waits_and_keeps_max() {
+        let (before_count, before_max) = demand_pso_stall_stats();
+        note_demand_pso_stall(10);
+        note_demand_pso_stall(49);
+        assert_eq!(demand_pso_stall_stats(), (before_count, before_max));
+
+        note_demand_pso_stall(50);
+        note_demand_pso_stall(918);
+        note_demand_pso_stall(250);
+        let (after_count, after_max) = demand_pso_stall_stats();
+        assert_eq!(after_count, before_count + 3);
+        assert_eq!(after_max, before_max.max(918));
     }
 }

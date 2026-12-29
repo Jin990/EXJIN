@@ -1273,6 +1273,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     let waited = started.elapsed();
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
+        crate::exjin::note_demand_pso_stall(waited.as_millis() as u64);
         let kind = if p.computes() {
             "compute"
         } else if p.lasting() {
