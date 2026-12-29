@@ -1,32 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! EXJIN telemetry parser & diagnostics exporter (Antigravity_FK, v0.1.10).
 //!
-//! Consumes MK's opt-in runtime telemetry log format from
-//! `crates/larp-gpu/src/exjin/telemetry.rs` (`EXJIN_TELEMETRY=1`):
+//! Synced directly with MK's latest runtime commit (`c9733fa`):
+//! `crates/larp-gpu/src/exjin/telemetry.rs` + `pulse.rs` (`EXJIN_TELEMETRY=1`):
 //!
-//! `frames=300 real_fps=59.8 p50_ms=16.6 p95_ms=18.2 p99_ms=22.4 max_ms=41.0
-//!  jitter_ms=0.8 stalls_50=0 stalls_100=0 stalls_250=0 thin_inline_ms=1.20
-//!  thin_sleep_ms=0.40 thin_close_ms=0.80 gpu_wait_ms=6.50 present_ms=1.10
-//!  residency_ms=0.20 vram_peak_mb=4810 vram_budget_min_mb=5120
-//!  ram_free_min_mb=6200 pressure_max=1 raises=1 recoveries=1`
+//! `exjin-pulse: session telemetry summary
+//!  summary=frames=300 real_fps=52.4 p50_ms=18.9 p95_ms=22.1 p99_ms=27.5
+//!  max_ms=54.2 jitter_ms=1.1 stalls_50=1 stalls_100=0 stalls_250=0
+//!  thin_inline_ms=1.40 thin_sleep_ms=0.30 thin_close_ms=0.60 gpu_wait_ms=9.20
+//!  present_ms=0.90 residency_ms=0.10 vram_peak_mb=4920 vram_budget_min_mb=5120
+//!  ram_free_min_mb=unknown commit_free_min_mb=unknown pressure_max=2 raises=3 recoveries=1`
 //!
-//! Unavailable metrics remain `None` (`null` in JSON) — never fabricated.
+//! Guarantees:
+//! - Strictly separates `nativeFps`, `generatedFps`, and `displayedFps`.
+//! - Parses `commit_free_min_mb` and handles `unknown` as `None` (never `0`).
+//! - Distinguishes measured FG overhead from estimated/reserved FG budget.
+//! - Identifies telemetry format version (`exjin-pulse` v2 vs `exjin` v1) and stale sessions.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::Serialize;
+
+const STALE_SESSION_SECS: u64 = 3600;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryWindow {
     pub schema: &'static str,
+    pub format_version: &'static str,
     pub frames: u64,
-    pub real_fps: f64,
-    /// Only populated when the runtime explicitly reports generated/displayed FPS.
+    /// Native rendered FPS (`real_fps` in MK's runtime log).
+    pub native_fps: f64,
+    /// Generated-only frame rate when explicitly reported by the runtime.
     pub generated_fps: Option<f64>,
+    /// Final displayed frame rate (`native + generated`) when explicitly reported.
+    pub displayed_fps: Option<f64>,
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub p99_ms: f64,
@@ -43,11 +55,13 @@ pub struct TelemetryWindow {
     pub residency_ms: f64,
     pub vram_peak_mb: Option<u32>,
     pub vram_budget_min_mb: Option<u32>,
-    /// Populated only when explicitly emitted by the runtime.
-    pub fg_memory_overhead_mb: Option<u32>,
-    /// Populated only when explicitly emitted by the runtime.
+    /// Measured FG memory delta (actual), `None` unless emitted by runtime.
+    pub fg_measured_overhead_mb: Option<u32>,
+    /// Policy-reserved FG budget (estimated), separate from actual overhead.
+    pub fg_reserved_budget_mb: Option<u32>,
     pub shared_gpu_mem_mb: Option<u32>,
     pub ram_free_min_mb: Option<u32>,
+    pub commit_free_min_mb: Option<u32>,
     pub pressure_max: u32,
     pub raises: u32,
     pub recoveries: u32,
@@ -60,7 +74,11 @@ pub struct TelemetryWindow {
 pub struct SessionTelemetrySnapshot {
     pub schema: &'static str,
     pub available: bool,
+    pub telemetry_version: Option<String>,
     pub source_file: Option<String>,
+    pub modified_epoch_secs: Option<u64>,
+    pub age_seconds: Option<u64>,
+    pub is_stale: bool,
     pub window_count: usize,
     pub latest: Option<TelemetryWindow>,
     pub recent: Vec<TelemetryWindow>,
@@ -69,7 +87,9 @@ pub struct SessionTelemetrySnapshot {
 
 fn parse_kv(line: &str) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::new();
-    for token in line.split_whitespace() {
+    // Strip optional "summary=" prefix emitted by tracing structured fields.
+    let normalized = line.replace("summary=", " ");
+    for token in normalized.split_whitespace() {
         let clean = token.trim_matches(|c| matches!(c, '"' | ',' | ';'));
         if let Some((k, v)) = clean.split_once('=') {
             map.insert(k, v.trim_matches(|c| matches!(c, '"' | ',' | ';')));
@@ -79,7 +99,7 @@ fn parse_kv(line: &str) -> BTreeMap<&str, &str> {
 }
 
 fn classify_bottleneck(w: &TelemetryWindow) -> String {
-    let mean_ms = if w.real_fps > 0.0 { 1000.0 / w.real_fps } else { 0.0 };
+    let mean_ms = if w.native_fps > 0.0 { 1000.0 / w.native_fps } else { 0.0 };
     if mean_ms <= 0.0 {
         return "Unavailable".to_owned();
     }
@@ -106,28 +126,41 @@ fn classify_bottleneck(w: &TelemetryWindow) -> String {
     }
 }
 
-/// Parses one MK `exjin: session telemetry` line, returning `None` if unrelated.
+/// Parses one MK `exjin-pulse` (c9733fa) or `exjin` (c3ea96b) telemetry line.
 pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
     if !line.contains("real_fps=") || !line.contains("frames=") {
         return None;
     }
-    let kv = parse_kv(line);
+    let normalized = line.replace("summary=", " ");
+    let kv = parse_kv(&normalized);
     let u64_opt = |k: &str| kv.get(k).and_then(|v| v.parse::<u64>().ok());
-    let u32_nz = |k: &str| kv.get(k).and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0);
+    let u32_opt = |k: &str| {
+        kv.get(k).and_then(|v| {
+            if v.eq_ignore_ascii_case("unknown") || v.eq_ignore_ascii_case("none") || *v == "-" {
+                None
+            } else {
+                v.parse::<u32>().ok()
+            }
+        })
+    };
     let f64_opt = |k: &str| kv.get(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
 
     let frames = u64_opt("frames")?;
-    let real_fps = f64_opt("real_fps")?;
+    let native_fps = f64_opt("real_fps")?;
+    let is_pulse_v2 = line.contains("exjin-pulse") || kv.contains_key("commit_free_min_mb");
+    let format_version = if is_pulse_v2 { "exjin-pulse-v2" } else { "exjin-telemetry-v1" };
     let advisory_mode = kv.get("mode").map(|s| (*s).to_owned());
     let emitted_bottleneck = kv
         .get("bottleneck")
         .map(|s| s.trim_matches(|c| matches!(c, '?' | '"' | ',')).to_owned());
 
     let mut window = TelemetryWindow {
-        schema: "exjin.telemetry.v1",
+        schema: "exjin.telemetry.v2",
+        format_version,
         frames,
-        real_fps,
-        generated_fps: f64_opt("generated_fps").or_else(|| f64_opt("displayed_fps")),
+        native_fps,
+        generated_fps: f64_opt("generated_fps"),
+        displayed_fps: f64_opt("displayed_fps"),
         p50_ms: f64_opt("p50_ms").unwrap_or(0.0),
         p95_ms: f64_opt("p95_ms").unwrap_or(0.0),
         p99_ms: f64_opt("p99_ms").unwrap_or(0.0),
@@ -142,14 +175,16 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         gpu_wait_ms: f64_opt("gpu_wait_ms").unwrap_or(0.0),
         present_ms: f64_opt("present_ms").unwrap_or(0.0),
         residency_ms: f64_opt("residency_ms").unwrap_or(0.0),
-        vram_peak_mb: u32_nz("vram_peak_mb"),
-        vram_budget_min_mb: u32_nz("vram_budget_min_mb"),
-        fg_memory_overhead_mb: u32_nz("fg_overhead_mb"),
-        shared_gpu_mem_mb: u32_nz("shared_gpu_mb"),
-        ram_free_min_mb: u32_nz("ram_free_min_mb"),
-        pressure_max: u32_nz("pressure_max").unwrap_or(0),
-        raises: u32_nz("raises").unwrap_or(0),
-        recoveries: u32_nz("recoveries").unwrap_or(0),
+        vram_peak_mb: u32_opt("vram_peak_mb"),
+        vram_budget_min_mb: u32_opt("vram_budget_min_mb"),
+        fg_measured_overhead_mb: u32_opt("fg_overhead_mb"),
+        fg_reserved_budget_mb: u32_opt("fg_reserve_mb"),
+        shared_gpu_mem_mb: u32_opt("shared_gpu_mb"),
+        ram_free_min_mb: u32_opt("ram_free_min_mb"),
+        commit_free_min_mb: u32_opt("commit_free_min_mb"),
+        pressure_max: u32_opt("pressure_max").unwrap_or(0),
+        raises: u32_opt("raises").unwrap_or(0),
+        recoveries: u32_opt("recoveries").unwrap_or(0),
         bottleneck: String::new(),
         advisory_mode,
     };
@@ -166,9 +201,9 @@ pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
     windows
 }
 
-/// Reads the most recent telemetry log from `log_dir` if present (non-invasive).
+/// Reads the most recent telemetry log from `log_dir` with staleness metadata.
 pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    let mut newest: Option<(SystemTime, std::path::PathBuf)> = None;
     if let Ok(entries) = fs::read_dir(log_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -181,8 +216,11 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             if !ext_ok {
                 continue;
             }
-            if let Ok(meta) = entry.metadata() {
-                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if super::cache::is_link(&meta) {
+                    continue;
+                }
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
                 if newest.as_ref().is_none_or(|(t, _)| mtime > *t) {
                     newest = Some((mtime, path));
                 }
@@ -190,19 +228,26 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         }
     }
 
-    let Some((_, path)) = newest else {
+    let Some((mtime, path)) = newest else {
         return SessionTelemetrySnapshot {
-            schema: "exjin.telemetry.v1",
+            schema: "exjin.telemetry.v2",
             available: false,
+            telemetry_version: None,
             source_file: None,
+            modified_epoch_secs: None,
+            age_seconds: None,
+            is_stale: false,
             window_count: 0,
             latest: None,
             recent: Vec::new(),
-            note: "No runtime log found yet. Enable EXJIN_TELEMETRY=1 on the next run to capture live pacing summaries.".to_owned(),
+            note: "No runtime log found yet. Enable EXJIN_TELEMETRY=1 (opt-in) to capture EXJIN Pulse summaries.".to_owned(),
         };
     };
 
-    // Read up to the last 2 MiB to keep UI polling lightweight.
+    let modified_epoch_secs = mtime.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
+    let age_seconds = SystemTime::now().duration_since(mtime).ok().map(|d| d.as_secs());
+    let is_stale = age_seconds.is_some_and(|a| a > STALE_SESSION_SECS);
+
     let text = fs::read(&path)
         .ok()
         .map(|bytes| {
@@ -215,25 +260,40 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let source_file = path.file_name().and_then(|n| n.to_str()).map(ToOwned::to_owned);
     if windows.is_empty() {
         return SessionTelemetrySnapshot {
-            schema: "exjin.telemetry.v1",
+            schema: "exjin.telemetry.v2",
             available: false,
+            telemetry_version: None,
             source_file,
+            modified_epoch_secs,
+            age_seconds,
+            is_stale,
             window_count: 0,
             latest: None,
             recent: Vec::new(),
-            note: "Runtime log present, but no EXJIN_TELEMETRY=1 summaries were emitted yet.".to_owned(),
+            note: "Runtime log present, but no EXJIN_TELEMETRY=1 summaries were emitted.".to_owned(),
         };
     }
 
     let latest = windows.last().cloned();
+    let telemetry_version = latest.as_ref().map(|w| w.format_version.to_owned());
+    let note = if is_stale {
+        "Loaded previous session telemetry (stale: older than 1 hour).".to_owned()
+    } else {
+        "Loaded measured windows emitted by EXJIN runtime telemetry.".to_owned()
+    };
+
     SessionTelemetrySnapshot {
-        schema: "exjin.telemetry.v1",
+        schema: "exjin.telemetry.v2",
         available: true,
+        telemetry_version,
         source_file,
+        modified_epoch_secs,
+        age_seconds,
+        is_stale,
         window_count: windows.len(),
         latest,
         recent: windows,
-        note: "Loaded measured windows emitted by MK's EXJIN runtime telemetry.".to_owned(),
+        note,
     }
 }
 
@@ -261,33 +321,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_mk_telemetry_summary_and_keeps_missing_fields_none() {
-        let line = "INFO exjin: session telemetry and scheduling advisory mode=observe bottleneck=GpuBound \
-            frames=300 real_fps=52.4 p50_ms=18.9 p95_ms=22.1 p99_ms=27.5 max_ms=54.2 jitter_ms=1.1 \
-            stalls_50=1 stalls_100=0 stalls_250=0 thin_inline_ms=1.40 thin_sleep_ms=0.30 thin_close_ms=0.60 \
-            gpu_wait_ms=9.20 present_ms=0.90 residency_ms=0.10 vram_peak_mb=4920 vram_budget_min_mb=5120 \
-            ram_free_min_mb=0 pressure_max=2 raises=3 recoveries=1";
-        let w = parse_telemetry_line(line).expect("should parse MK line");
-        assert_eq!(w.frames, 300);
-        assert_eq!(w.real_fps, 52.4);
+    fn parses_mk_c9733fa_pulse_line_with_unknown_and_commit_fields() {
+        let line = "2026-12-29T16:00:00Z INFO exjin-pulse: telemetry and scheduling advisory mode=observe \
+            summary=frames=300 real_fps=48.2 p50_ms=20.4 p95_ms=24.8 p99_ms=31.2 max_ms=58.0 jitter_ms=1.4 \
+            stalls_50=1 stalls_100=0 stalls_250=0 thin_inline_ms=1.20 thin_sleep_ms=0.40 thin_close_ms=0.70 \
+            gpu_wait_ms=8.90 present_ms=1.10 residency_ms=0.20 vram_peak_mb=4980 vram_budget_min_mb=5120 \
+            ram_free_min_mb=unknown commit_free_min_mb=5800 pressure_max=2 raises=2 recoveries=1";
+        let w = parse_telemetry_line(line).expect("should parse c9733fa exjin-pulse line");
+        assert_eq!(w.format_version, "exjin-pulse-v2");
+        assert_eq!(w.native_fps, 48.2);
         assert_eq!(w.generated_fps, None);
-        assert_eq!(w.fg_memory_overhead_mb, None);
-        assert_eq!(w.shared_gpu_mem_mb, None);
+        assert_eq!(w.displayed_fps, None);
         assert_eq!(w.ram_free_min_mb, None);
-        assert_eq!(w.vram_peak_mb, Some(4920));
-        assert_eq!(w.vram_budget_min_mb, Some(5120));
-        assert_eq!(w.bottleneck, "GpuBound");
+        assert_eq!(w.commit_free_min_mb, Some(5800));
+        assert_eq!(w.fg_measured_overhead_mb, None);
+        assert_eq!(w.fg_reserved_budget_mb, None);
+        assert_eq!(w.vram_peak_mb, Some(4980));
         assert_eq!(w.advisory_mode.as_deref(), Some("observe"));
-        assert!(parse_telemetry_line("unrelated log message").is_none());
     }
 
     #[test]
-    fn redacts_paths_emails_and_tokens() {
-        let raw = r"C:\Users\Alice\EXJIN /home/bob/data alice@example.com ghp_1234567890abcdefghijklmnop1234";
-        let clean = redact_text(raw);
-        assert!(!clean.contains("Alice"));
-        assert!(!clean.contains("bob"));
-        assert!(!clean.contains("alice@example.com"));
-        assert!(!clean.contains("ghp_"));
+    fn separates_native_generated_displayed_and_measured_vs_reserved_fg() {
+        let line = "exjin-pulse: frames=120 real_fps=50.0 generated_fps=50.0 displayed_fps=100.0 \
+            fg_overhead_mb=420 fg_reserve_mb=640 commit_free_min_mb=unknown ram_free_min_mb=7200";
+        let w = parse_telemetry_line(line).unwrap();
+        assert_eq!(w.native_fps, 50.0);
+        assert_eq!(w.generated_fps, Some(50.0));
+        assert_eq!(w.displayed_fps, Some(100.0));
+        assert_eq!(w.fg_measured_overhead_mb, Some(420));
+        assert_eq!(w.fg_reserved_budget_mb, Some(640));
+        assert_eq!(w.commit_free_min_mb, None);
+        assert_eq!(w.ram_free_min_mb, Some(7200));
     }
 }

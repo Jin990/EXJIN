@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! EXJIN original native launcher backend subsystems (Antigravity_FK, v0.1.10).
 //!
-//! Exposes Tauri IPC commands backed by real native Rust logic without
-//! loosening `capabilities/main.json` or duplicating MK's `crates/larp-gpu` code.
+//! Security & reliability guarantees:
+//! - Resolves cache and mod roots exclusively from validated backend configuration
+//!   (`config::Config::load(&state.base)`), never trusting arbitrary frontend paths.
+//! - Rejects symlinks, junctions, reparse points (including ancestors), and `..`
+//!   traversal across all filesystem operations.
+//! - Blocks destructive cache cleanup while game, shader prep, benchmark, or
+//!   updater operations are active.
+//! - Persists opt-in runtime telemetry/advisory preferences strictly OFF by
+//!   default in `<base>/exjin-prefs.json` using atomic exclusive writes.
 
 pub mod advisor;
 pub mod cache;
@@ -10,18 +17,134 @@ pub mod mod_import;
 pub mod telemetry;
 pub mod update_policy;
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
-use crate::{begin_operation, config::Config, hardware, settings, Launcher, Reply};
+use crate::{begin_operation, config, hardware, mods, settings, updater, Launcher, Reply};
+
+const PREFS_FILE: &str = "exjin-prefs.json";
+const DEFAULT_TELEMETRY_WINDOW: u64 = 300;
+const MIN_TELEMETRY_WINDOW: u64 = 30;
+const MAX_TELEMETRY_WINDOW: u64 = 3_600;
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExjinRuntimePrefs {
+    /// Opt-in `EXJIN_TELEMETRY=1` (strictly `false` by default).
+    #[serde(default)]
+    pub telemetry_enabled: bool,
+    /// Opt-in `EXJIN_ADAPTIVE_POLICY` (`"off" | "observe" | "advisory"`, default `"off"`).
+    #[serde(default = "default_policy_mode")]
+    pub adaptive_policy: String,
+    /// Opt-in `EXJIN_TELEMETRY_WINDOW` (clamped `30..=3600`, default `300`).
+    #[serde(default = "default_window")]
+    pub telemetry_window: u64,
+}
+
+fn default_policy_mode() -> String {
+    "off".to_owned()
+}
+
+fn default_window() -> u64 {
+    DEFAULT_TELEMETRY_WINDOW
+}
+
+impl Default for ExjinRuntimePrefs {
+    fn default() -> Self {
+        Self {
+            telemetry_enabled: false,
+            adaptive_policy: default_policy_mode(),
+            telemetry_window: DEFAULT_TELEMETRY_WINDOW,
+        }
+    }
+}
+
+pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
+    prefs.adaptive_policy = match prefs.adaptive_policy.trim().to_ascii_lowercase().as_str() {
+        "observe" => "observe".to_owned(),
+        "advisory" => "advisory".to_owned(),
+        _ => "off".to_owned(),
+    };
+    prefs.telemetry_window = prefs
+        .telemetry_window
+        .clamp(MIN_TELEMETRY_WINDOW, MAX_TELEMETRY_WINDOW);
+    prefs
+}
+
+pub fn load_runtime_prefs(base: &Path) -> ExjinRuntimePrefs {
+    let path = base.join(PREFS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return ExjinRuntimePrefs::default();
+    };
+    serde_json::from_slice::<ExjinRuntimePrefs>(&bytes)
+        .map(sanitize_prefs)
+        .unwrap_or_default()
+}
+
+/// Applies opt-in `EXJIN_*` environment variables when explicitly enabled by
+/// the user. When preferences remain at defaults, nothing is injected.
+#[allow(dead_code)]
+pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
+    let prefs = load_runtime_prefs(base);
+    if prefs.telemetry_enabled {
+        cmd.env("EXJIN_TELEMETRY", "1");
+        cmd.env("EXJIN_TELEMETRY_WINDOW", prefs.telemetry_window.to_string());
+    }
+    if prefs.adaptive_policy != "off" {
+        cmd.env("EXJIN_ADAPTIVE_POLICY", &prefs.adaptive_policy);
+    }
+}
+
+fn load_trusted_config(base: &Path) -> Reply<config::Config> {
+    config::Config::load(base).map_err(|e| format!("Cannot load validated backend configuration: {e}"))
+}
+
+fn resolve_trusted_cache_dir(base: &Path) -> Reply<PathBuf> {
+    let cfg = load_trusted_config(base)?;
+    if cfg.paths.cache_dir.as_os_str().is_empty() {
+        return Err("No cache folder is configured yet.".into());
+    }
+    cache::validate_safe_absolute_dir(&cfg.paths.cache_dir, false)?;
+    Ok(cfg.paths.cache_dir)
+}
+
+fn resolve_trusted_mods_dir(base: &Path, use_extra: bool) -> Reply<PathBuf> {
+    let cfg = load_trusted_config(base)?;
+    let target = if use_extra {
+        if cfg.paths.mods_dir.as_os_str().is_empty() {
+            return Err("No extra mods folder is configured.".into());
+        }
+        mods::validate_extra_dir(&cfg, &cfg.paths.mods_dir).map_err(|e| e.to_string())?
+    } else {
+        let runner_dir = cfg
+            .paths
+            .larp_exe
+            .parent()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| "Configure the EXJIN/VODKA runtime executable path first.".to_owned())?;
+        runner_dir.join("mods")
+    };
+    cache::validate_safe_absolute_dir(&target, false)?;
+    Ok(target)
+}
 
 #[tauri::command]
-pub async fn exjin_system_snapshot(config: Config) -> Reply<advisor::SystemAdvisorSnapshot> {
+pub async fn exjin_system_snapshot(state: State<'_, Launcher>) -> Reply<advisor::SystemAdvisorSnapshot> {
+    let base = state.base.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let cfg = load_trusted_config(&base)?;
         let hw = hardware::detect();
         let dedicated = hw.vram_bytes.map(|b| b as u64);
         let (tier_hint, evidence) = advisor::classify_tier(dedicated);
-        let cache_dir = config.paths.cache_dir.clone();
-        let game_dir = config.paths.game_dir.clone();
+        let cache_storage = (!cfg.paths.cache_dir.as_os_str().is_empty())
+            .then(|| advisor::detect_storage(&cfg.paths.cache_dir))
+            .flatten();
+        let game_storage = (!cfg.paths.game_dir.as_os_str().is_empty())
+            .then(|| advisor::detect_storage(&cfg.paths.game_dir))
+            .flatten();
 
         Ok(advisor::SystemAdvisorSnapshot {
             schema: "exjin.advisor.v1",
@@ -36,8 +159,8 @@ pub async fn exjin_system_snapshot(config: Config) -> Reply<advisor::SystemAdvis
             driver_reported_budget_bytes: None,
             cpu: advisor::detect_cpu_topology(hw.logical_cores),
             memory: advisor::detect_system_memory(),
-            cache_storage: advisor::detect_storage(&cache_dir),
-            game_storage: advisor::detect_storage(&game_dir),
+            cache_storage,
+            game_storage,
             tier_hint,
             evidence,
         })
@@ -47,9 +170,11 @@ pub async fn exjin_system_snapshot(config: Config) -> Reply<advisor::SystemAdvis
 }
 
 #[tauri::command]
-pub async fn exjin_scan_caches(config: Config) -> Reply<cache::CacheScanReport> {
+pub async fn exjin_scan_caches(state: State<'_, Launcher>) -> Reply<cache::CacheScanReport> {
+    let base = state.base.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(cache::scan_cache_dir(&config.paths.cache_dir))
+        let cache_dir = resolve_trusted_cache_dir(&base)?;
+        Ok(cache::scan_cache_dir(&cache_dir, Some(env!("CARGO_PKG_VERSION"))))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -58,7 +183,6 @@ pub async fn exjin_scan_caches(config: Config) -> Reply<cache::CacheScanReport> 
 #[tauri::command]
 pub async fn exjin_clean_caches(
     state: State<'_, Launcher>,
-    config: Config,
     bucket_ids: Vec<String>,
     confirmed: bool,
     allow_compatible: bool,
@@ -69,7 +193,20 @@ pub async fn exjin_clean_caches(
         if state.runner.busy() {
             return Err("Stop the game or shader preparation before cleaning cache files.".into());
         }
-        cache::clean_selected(&config.paths.cache_dir, &bucket_ids, confirmed, allow_compatible)
+        if state.benchmark.active.load(Ordering::Acquire) {
+            return Err("Stop the active benchmark before cleaning cache files.".into());
+        }
+        if updater::busy() {
+            return Err("Wait for the active update to finish before cleaning cache files.".into());
+        }
+        let cache_dir = resolve_trusted_cache_dir(&state.base)?;
+        cache::clean_selected(
+            &cache_dir,
+            &bucket_ids,
+            confirmed,
+            allow_compatible,
+            Some(env!("CARGO_PKG_VERSION")),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -86,7 +223,11 @@ pub async fn exjin_import_local_mod(
         if state.runner.busy() {
             return Err("Close the game before importing local mods.".into());
         }
-        mod_import::import_local_mod(&request)
+        if updater::busy() {
+            return Err("Wait for the active update to finish before importing local mods.".into());
+        }
+        let trusted_dst = resolve_trusted_mods_dir(&state.base, request.use_extra_mods_dir)?;
+        mod_import::import_local_mod_into(&request, &trusted_dst)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -98,6 +239,30 @@ pub async fn exjin_read_session_telemetry(state: State<'_, Launcher>) -> Reply<t
     tauri::async_runtime::spawn_blocking(move || {
         let logs = base.join("logs");
         Ok(telemetry::read_latest_from_dir(&logs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn exjin_get_runtime_prefs(state: State<'_, Launcher>) -> Reply<ExjinRuntimePrefs> {
+    let base = state.base.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(load_runtime_prefs(&base)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn exjin_set_runtime_prefs(
+    state: State<'_, Launcher>,
+    prefs: ExjinRuntimePrefs,
+) -> Reply<ExjinRuntimePrefs> {
+    let base = state.base.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean = sanitize_prefs(prefs);
+        let bytes = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
+        settings::atomic_write(&base.join(PREFS_FILE), &bytes).map_err(|e| e.to_string())?;
+        Ok(clean)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -146,4 +311,25 @@ pub async fn exjin_export_diagnostics_bundle(
 #[tauri::command]
 pub fn exjin_update_policy() -> update_policy::UpdatePolicySnapshot {
     update_policy::snapshot()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_prefs_default_off_and_sanitize_inputs() {
+        let def = ExjinRuntimePrefs::default();
+        assert!(!def.telemetry_enabled);
+        assert_eq!(def.adaptive_policy, "off");
+        assert_eq!(def.telemetry_window, 300);
+
+        let weird = sanitize_prefs(ExjinRuntimePrefs {
+            telemetry_enabled: true,
+            adaptive_policy: "UNKNOWN_MODE".into(),
+            telemetry_window: 5,
+        });
+        assert_eq!(weird.adaptive_policy, "off");
+        assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
+    }
 }

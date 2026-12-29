@@ -1150,6 +1150,8 @@ fn main() {
             exjin::exjin_clean_caches,
             exjin::exjin_import_local_mod,
             exjin::exjin_read_session_telemetry,
+            exjin::exjin_get_runtime_prefs,
+            exjin::exjin_set_runtime_prefs,
             exjin::exjin_export_diagnostics_bundle,
             exjin::exjin_update_policy,
         ])

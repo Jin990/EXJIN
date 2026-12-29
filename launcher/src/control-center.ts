@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Original EXJIN Control Center drawer (Antigravity_FK, v0.1.10).
-// Connects the 6 original EXJIN TypeScript modules to the 7 native Rust Tauri
-// IPC commands without altering existing navigation tabs, themes, or presets.
+// Connects the 6 original EXJIN TypeScript modules to the 9 native Rust Tauri
+// IPC commands. Backend resolves all filesystem roots from validated config —
+// this drawer never supplies arbitrary cache or mod destination paths.
 
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -14,6 +15,7 @@ import {
   validateConfiguration,
 } from './exjin'
 import { setNotice } from './feedback'
+import { t } from './i18n'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
@@ -51,9 +53,11 @@ interface SystemAdvisorSnapshot {
 
 interface TelemetryWindow {
   schema: string
+  formatVersion: string
   frames: number
-  realFps: number
+  nativeFps: number
   generatedFps: number | null
+  displayedFps: number | null
   p50Ms: number
   p95Ms: number
   p99Ms: number
@@ -70,9 +74,11 @@ interface TelemetryWindow {
   residencyMs: number
   vramPeakMb: number | null
   vramBudgetMinMb: number | null
-  fgMemoryOverheadMb: number | null
+  fgMeasuredOverheadMb: number | null
+  fgReservedBudgetMb: number | null
   sharedGpuMemMb: number | null
   ramFreeMinMb: number | null
+  commitFreeMinMb: number | null
   pressureMax: number
   raises: number
   recoveries: number
@@ -83,11 +89,21 @@ interface TelemetryWindow {
 interface SessionTelemetrySnapshot {
   schema: string
   available: boolean
+  telemetryVersion: string | null
   sourceFile: string | null
+  modifiedEpochSecs: number | null
+  ageSeconds: number | null
+  isStale: boolean
   windowCount: number
   latest: TelemetryWindow | null
   recent: TelemetryWindow[]
   note: string
+}
+
+interface ExjinRuntimePrefs {
+  telemetryEnabled: boolean
+  adaptivePolicy: 'off' | 'observe' | 'advisory'
+  telemetryWindow: number
 }
 
 interface CacheBucketInfo {
@@ -97,9 +113,9 @@ interface CacheBucketInfo {
   path: string
   bytes: number
   fileCount: number
-  compatibleWithCurrentBuild: boolean
+  compatibility: 'compatible' | 'incompatible' | 'unknown'
+  compatibilitySource: string
   protection: 'protected' | 'rebuildable' | 'temporary'
-  obsoleteHint: string | null
 }
 
 interface CacheScanReport {
@@ -108,6 +124,8 @@ interface CacheScanReport {
   totalBytes: number
   shaderBytes: number
   pipelineBytes: number
+  directStorageBytes: number
+  imageBytes: number
   streamingBytes: number
   temporaryBytes: number
   protectedBytes: number
@@ -139,16 +157,20 @@ interface UpdatePolicySnapshot {
 interface LocalModImportResult {
   installedPath: string
   fileName: string
+  modKind: 'executable' | 'script' | 'archive'
   sizeBytes: number
   sha256: string
   executable: boolean
+  scripted: boolean
   autoExecuted: boolean
+  activationNote: string
   conflictOverwritten: boolean
 }
 
 let activeTab: ControlCenterTab = 'advisor'
 let snapshot: SystemAdvisorSnapshot | null = null
 let telemetrySnap: SessionTelemetrySnapshot | null = null
+let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300 }
 let cacheReport: CacheScanReport | null = null
 let policySnap: UpdatePolicySnapshot | null = null
 let loading = false
@@ -159,16 +181,26 @@ let cleanConfirmed = false
 let allowCompatibleDelete = false
 let modPath = ''
 let modExpectedHash = ''
+let modUseExtra = false
 let modConsent = false
 let modOverwrite = false
 let betaOptInNotice = false
 
-function na(value: string | null | undefined): string {
-  return value && value.trim() ? esc(value) : '<span class="cc-na">Unavailable</span>'
+function na(): string {
+  return `<span class="cc-na">${esc(t('Unavailable'))}</span>`
+}
+
+function textOrNa(value: string | null | undefined): string {
+  return value && value.trim() ? esc(value) : na()
 }
 
 function bytesOrNa(bytes: number | null | undefined): string {
-  return bytes != null && bytes >= 0 ? esc(formatBytes(bytes)) : '<span class="cc-na">Unavailable</span>'
+  return bytes != null && bytes >= 0 ? esc(formatBytes(bytes)) : na()
+}
+
+function taggedMb(val: number | null | undefined, source: 'measured' | 'estimated'): string {
+  if (val == null) return na()
+  return `${val} MiB <small class="cc-src-tag">${esc(t(source === 'measured' ? 'Measured' : 'Estimated'))}</small>`
 }
 
 function metricRow(label: string, valueHtml: string): string {
@@ -192,28 +224,28 @@ function renderAdvisorBody(): string {
   return `
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>Hardware &amp; Topology</h3>
-        <button type="button" class="btn sm ghost" data-cc-action="refresh">Refresh</button>
+        <h3>${tx('Hardware & Topology')}</h3>
+        <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Refresh')}</button>
       </div>
       <div class="cc-grid">
-        ${metricRow('GPU', na(snapshot?.gpuName ?? state.hardware?.gpu))}
-        ${metricRow('Architecture', na(snapshot?.gpuArch ?? state.hardware?.arch))}
-        ${metricRow('Dedicated VRAM', bytesOrNa(snapshot?.dedicatedVramBytes ?? state.hardware?.vramBytes ?? null))}
-        ${metricRow('Shared GPU Memory', bytesOrNa(snapshot?.sharedGpuMemoryBytes))}
-        ${metricRow('Driver GPU Budget', bytesOrNa(snapshot?.driverReportedBudgetBytes))}
-        ${metricRow('CPU Topology', na(cpuInfo))}
-        ${metricRow('RAM Available / Total', snapshot?.memory.ramTotalBytes != null
+        ${metricRow('GPU', textOrNa(snapshot?.gpuName ?? state.hardware?.gpu))}
+        ${metricRow(t('Architecture'), textOrNa(snapshot?.gpuArch ?? state.hardware?.arch))}
+        ${metricRow(t('Dedicated VRAM'), bytesOrNa(snapshot?.dedicatedVramBytes ?? state.hardware?.vramBytes ?? null))}
+        ${metricRow(t('Shared GPU Memory'), bytesOrNa(snapshot?.sharedGpuMemoryBytes))}
+        ${metricRow(t('Driver GPU Budget'), bytesOrNa(snapshot?.driverReportedBudgetBytes))}
+        ${metricRow(t('CPU Topology'), textOrNa(cpuInfo))}
+        ${metricRow(t('RAM Available / Total'), snapshot?.memory.ramTotalBytes != null
           ? `${bytesOrNa(snapshot.memory.ramAvailableBytes)} / ${bytesOrNa(snapshot.memory.ramTotalBytes)}`
-          : '<span class="cc-na">Unavailable</span>')}
-        ${metricRow('Commit Pressure', na(commitPct))}
-        ${metricRow('Cache Drive Free', bytesOrNa(snapshot?.cacheStorage?.freeBytes))}
-        ${metricRow('Game Drive Free', bytesOrNa(snapshot?.gameStorage?.freeBytes))}
+          : na())}
+        ${metricRow(t('Commit Pressure'), textOrNa(commitPct))}
+        ${metricRow(t('Cache Drive Free'), bytesOrNa(snapshot?.cacheStorage?.freeBytes))}
+        ${metricRow(t('Game Drive Free'), bytesOrNa(snapshot?.gameStorage?.freeBytes))}
       </div>
     </div>
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>Adaptive Recommendation</h3>
-        ${rec ? `<span class="cc-badge ${rec.evidence === 'owner-control-baseline' ? 'ok' : 'warn'}">${esc(rec.tier)} · ${esc(rec.evidence)}</span>` : '<span class="cc-badge">Unavailable</span>'}
+        <h3>${tx('Adaptive Recommendation')}</h3>
+        ${rec ? `<span class="cc-badge ${rec.evidence === 'owner-control-baseline' ? 'ok' : 'warn'}">${esc(rec.tier)} · ${esc(rec.evidence)}</span>` : `<span class="cc-badge">${tx('Unavailable')}</span>`}
       </div>
       ${rec ? `
         <p class="cc-copy">${esc(rec.summary)}</p>
@@ -226,7 +258,7 @@ function renderAdvisorBody(): string {
             </div>`).join('')}
           </div>
           <div class="cc-actions">
-            <button type="button" class="btn sm primary" data-cc-action="apply-advisor" ${isBusyProcess() ? 'disabled' : ''}>Apply recommendation</button>
+            <button type="button" class="btn sm primary" data-cc-action="apply-advisor" ${isBusyProcess() ? 'disabled' : ''}>${tx('Apply recommendation')}</button>
           </div>` : `<p class="cc-muted">Current settings already match this tier baseline. Frame generation and console profile are never changed silently.</p>`}
       ` : `<p class="cc-muted">GPU VRAM metadata is unavailable. No recommendation can be computed safely.</p>`}
     </div>`
@@ -234,34 +266,57 @@ function renderAdvisorBody(): string {
 
 function renderTelemetryBody(): string {
   const w = telemetrySnap?.latest
+  const busy = isBusyProcess()
   const rows = w ? [
-    metricRow('Native Rendered FPS', esc(w.realFps.toFixed(1))),
-    metricRow('Generated / Displayed FPS', w.generatedFps != null ? esc(w.generatedFps.toFixed(1)) : '<span class="cc-na">Unavailable</span>'),
-    metricRow('Frame Time (p50 / p95 / p99)', `${w.p50Ms.toFixed(1)} / ${w.p95Ms.toFixed(1)} / ${w.p99Ms.toFixed(1)} ms`),
-    metricRow('Max / Jitter', `${w.maxMs.toFixed(1)} ms / ${w.jitterMs.toFixed(1)} ms`),
-    metricRow('Hitches (>50 / >100 / >250 ms)', `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
-    metricRow('Bottleneck Class', esc(w.bottleneck)),
-    metricRow('VRAM Peak / Budget Min', w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : '<span class="cc-na">Unavailable</span>'),
-    metricRow('FG Memory Overhead', w.fgMemoryOverheadMb != null ? `${w.fgMemoryOverheadMb} MiB` : '<span class="cc-na">Unavailable</span>'),
-    metricRow('Shared GPU Memory', w.sharedGpuMemMb != null ? `${w.sharedGpuMemMb} MiB` : '<span class="cc-na">Unavailable</span>'),
-    metricRow('RAM Free Min', w.ramFreeMinMb != null ? `${w.ramFreeMinMb} MiB` : '<span class="cc-na">Unavailable</span>'),
-    metricRow('GPU Wait / Present / Residency', `${w.gpuWaitMs.toFixed(2)} / ${w.presentMs.toFixed(2)} / ${w.residencyMs.toFixed(2)} ms`),
-    metricRow('Pressure Max / Raises / Recoveries', `${w.pressureMax} / ${w.raises} / ${w.recoveries}`),
+    metricRow(t('Native FPS'), `${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`),
+    metricRow(t('Generated FPS'), w.generatedFps != null ? `${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow(t('Displayed FPS'), w.displayedFps != null ? `${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow(t('Frame Time (p50 / p95 / p99)'), `${w.p50Ms.toFixed(1)} / ${w.p95Ms.toFixed(1)} / ${w.p99Ms.toFixed(1)} ms`),
+    metricRow(t('Max / Jitter'), `${w.maxMs.toFixed(1)} ms / ${w.jitterMs.toFixed(1)} ms`),
+    metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
+    metricRow(t('Bottleneck'), esc(w.bottleneck)),
+    metricRow(t('VRAM Peak / Budget Min'), w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : na()),
+    metricRow(t('FG Overhead (Actual)'), taggedMb(w.fgMeasuredOverheadMb, 'measured')),
+    metricRow(t('FG Reserve (Budget)'), taggedMb(w.fgReservedBudgetMb, 'estimated')),
+    metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
+    metricRow(t('RAM Free Min'), taggedMb(w.ramFreeMinMb, 'measured')),
+    metricRow(t('Commit Free Min'), taggedMb(w.commitFreeMinMb, 'measured')),
+    metricRow(t('Pressure Max / Raises / Recoveries'), `${w.pressureMax} / ${w.raises} / ${w.recoveries}`),
   ].join('') : ''
 
   return `
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>EXJIN Session Telemetry</h3>
+        <h3>${tx('Telemetry')}</h3>
         <div class="cc-btn-row">
-          <button type="button" class="btn sm ghost" data-cc-action="refresh">Refresh</button>
-          <button type="button" class="btn sm" data-cc-action="export-diag">Export diagnostics</button>
+          <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Refresh')}</button>
+          <button type="button" class="btn sm" data-cc-action="export-diag" ${busy ? 'disabled' : ''}>${tx('Export diagnostics')}</button>
         </div>
       </div>
+      ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
+      ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code> · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
-      ${w ? `<div class="cc-grid">${rows}</div>
-        <p class="cc-muted">Source: ${esc(telemetrySnap?.sourceFile ?? 'unknown')} · ${telemetrySnap?.windowCount ?? 0} window(s) · ${w.frames} frames</p>`
-        : `<div class="cc-empty">Native FPS, FG overhead, and live hitch counts show as Unavailable until the runtime emits measured <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
+      ${w ? `<div class="cc-grid">${rows}</div>` : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
+      ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
+    </div>
+    <div class="cc-card">
+      <h3>${tx('Runtime Telemetry Opt-In')}</h3>
+      <p class="cc-muted">Experimental flags stay strictly off by default and apply on the next game launch.</p>
+      <label class="cc-check">
+        <input type="checkbox" id="cc-pref-telemetry" ${runtimePrefs.telemetryEnabled ? 'checked' : ''}>
+        <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries)</span>
+      </label>
+      <div class="cc-field">
+        <label for="cc-pref-policy"><code>EXJIN_ADAPTIVE_POLICY</code></label>
+        <select class="input" id="cc-pref-policy">
+          <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Off (default)</option>
+          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Observe (log-only advisory)</option>
+          <option value="advisory"${runtimePrefs.adaptivePolicy === 'advisory' ? ' selected' : ''}>Advisory (experimental)</option>
+        </select>
+      </div>
+      <div class="cc-actions">
+        <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
+      </div>
     </div>`
 }
 
@@ -275,7 +330,7 @@ function renderValidatorBody(): string {
   return `
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>Configuration Validator</h3>
+        <h3>${tx('Validator')}</h3>
         <span class="cc-badge ${report.findings.some(f => f.severity === 'error') ? 'bad' : report.findings.length ? 'warn' : 'ok'}">
           ${report.findings.length} finding(s)
         </span>
@@ -294,7 +349,7 @@ function renderValidatorBody(): string {
         </div>` : `<p class="cc-ok">No conflicts or unsupported overrides detected in the active configuration.</p>`}
     </div>
     <div class="cc-card">
-      <h3>Config Readback &amp; Timing</h3>
+      <h3>${tx('Config Readback')}</h3>
       <div class="cc-readback">
         ${report.readback.slice(0, 12).map(r => `
           <div class="cc-change-row">
@@ -310,17 +365,19 @@ function renderCachesBody(): string {
   return `
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>Shader &amp; Cache Center</h3>
-        <button type="button" class="btn sm ghost" data-cc-action="refresh">Scan caches</button>
+        <h3>${tx('Shader & Cache Center')}</h3>
+        <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Scan caches')}</button>
       </div>
       ${cacheReport ? `
         <div class="cc-grid">
-          ${metricRow('Total', esc(formatCacheSize(cacheReport.totalBytes)))}
-          ${metricRow('Shader Cache', esc(formatCacheSize(cacheReport.shaderBytes)))}
-          ${metricRow('Pipeline Cache', esc(formatCacheSize(cacheReport.pipelineBytes)))}
-          ${metricRow('Streaming Cache', esc(formatCacheSize(cacheReport.streamingBytes)))}
-          ${metricRow('Temporary', esc(formatCacheSize(cacheReport.temporaryBytes)))}
-          ${metricRow('Protected', esc(formatCacheSize(cacheReport.protectedBytes)))}
+          ${metricRow(t('Total'), esc(formatCacheSize(cacheReport.totalBytes)))}
+          ${metricRow(t('Shader Cache'), esc(formatCacheSize(cacheReport.shaderBytes)))}
+          ${metricRow(t('Pipeline Cache'), esc(formatCacheSize(cacheReport.pipelineBytes)))}
+          ${metricRow('DirectStorage', esc(formatCacheSize(cacheReport.directStorageBytes)))}
+          ${metricRow(t('Image Cache'), esc(formatCacheSize(cacheReport.imageBytes)))}
+          ${metricRow(t('Streaming Cache'), esc(formatCacheSize(cacheReport.streamingBytes)))}
+          ${metricRow(t('Temporary'), esc(formatCacheSize(cacheReport.temporaryBytes)))}
+          ${metricRow(t('Protected'), esc(formatCacheSize(cacheReport.protectedBytes)))}
         </div>
         ${cacheReport.buckets.length ? `
           <div class="cc-buckets">
@@ -329,7 +386,7 @@ function renderCachesBody(): string {
                 <input type="checkbox" data-cc-bucket="${esc(b.id)}" ${selectedBuckets.has(b.id) ? 'checked' : ''} ${busy ? 'disabled' : ''}>
                 <span class="cc-bucket-main">
                   <strong>${esc(b.label)}</strong>
-                  <small>${esc(b.category)} · ${b.fileCount} files · ${esc(b.protection)}</small>
+                  <small>${esc(b.category)} · ${b.fileCount} files · ${esc(b.protection)} · ${esc(b.compatibility)} (${esc(b.compatibilitySource)})</small>
                 </span>
                 <span class="cc-bucket-size">${esc(formatCacheSize(b.bytes))}</span>
               </label>`).join('')}
@@ -340,12 +397,12 @@ function renderCachesBody(): string {
           </label>
           <label class="cc-check">
             <input type="checkbox" id="cc-cache-compat" ${allowCompatibleDelete ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-            <span>Allow deleting compatible protected caches (forces rebuild on next launch).</span>
+            <span>Allow deleting protected/unknown caches (may force full shader or DirectStorage rebuild).</span>
           </label>
           <div class="cc-actions">
-            <button type="button" class="btn sm primary" data-cc-action="clean-caches" ${busy || !cleanConfirmed || !selectedBuckets.size ? 'disabled' : ''}>Clean selected</button>
+            <button type="button" class="btn sm primary" data-cc-action="clean-caches" ${busy || !cleanConfirmed || !selectedBuckets.size ? 'disabled' : ''}>${tx('Clean selected')}</button>
           </div>` : `<p class="cc-muted">No cache files found inside ${esc(cacheReport.root)}.</p>`}
-      ` : `<p class="cc-muted">Scan caches to inspect shader, pipeline, streaming, and temporary disk usage.</p>`}
+      ` : `<p class="cc-muted">Scan caches to inspect shader, pipeline, DirectStorage, image, streaming, and temporary usage.</p>`}
     </div>`
 }
 
@@ -354,33 +411,37 @@ function renderModsBody(): string {
   const busy = isBusyProcess() || state.modsBusy
   return `
     <div class="cc-card">
-      <h3>Authorized Local Mod Import</h3>
-      <p class="cc-muted">Validates filename safety, symlinks/reparse points, 128 MiB limit, and optional SHA-256. Never executes imported files automatically.</p>
+      <h3>${tx('Authorized Local Mod Import')}</h3>
+      <p class="cc-muted">Backend resolves the destination strictly from validated config. Rejects symlinks, junctions, ancestor links, reserved names, and executes nothing automatically.</p>
       <div class="cc-field">
         <label>Source file (.dll, .asi, .luau, .zip)</label>
         <div class="cc-btn-row">
           <input class="input" id="cc-mod-path" type="text" value="${esc(modPath)}" placeholder="Choose a local mod file…" readonly>
-          <button type="button" class="btn sm" data-cc-action="pick-mod" ${busy ? 'disabled' : ''}>Browse</button>
+          <button type="button" class="btn sm" data-cc-action="pick-mod" ${busy ? 'disabled' : ''}>${tx('Browse')}</button>
         </div>
       </div>
+      <label class="cc-check">
+        <input type="checkbox" id="cc-mod-extra" ${modUseExtra ? 'checked' : ''} ${busy ? 'disabled' : ''}>
+        <span>Install into configured extra mods folder instead of default runner <code>mods/</code></span>
+      </label>
       <div class="cc-field">
         <label for="cc-mod-hash">Expected SHA-256 (optional)</label>
         <input class="input" id="cc-mod-hash" type="text" value="${esc(modExpectedHash)}" placeholder="64-character hex digest">
       </div>
       <label class="cc-check">
         <input type="checkbox" id="cc-mod-consent" ${modConsent ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span>I trust this file and authorize copying it into my mods folder (no automatic execution).</span>
+        <span>I trust this file and authorize importing this executable/scripted mod (never auto-executed).</span>
       </label>
       <label class="cc-check">
         <input type="checkbox" id="cc-mod-overwrite" ${modOverwrite ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span>Allow replacing an existing mod with the same filename.</span>
+        <span>Allow replacing an existing regular file with the same filename.</span>
       </label>
       <div class="cc-actions">
-        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !modConsent ? 'disabled' : ''}>Import local mod</button>
+        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !modConsent ? 'disabled' : ''}>${tx('Import local mod')}</button>
       </div>
     </div>
     <div class="cc-card">
-      <h3>PortWatch Integration</h3>
+      <h3>PortWatch</h3>
       <span class="cc-badge warn">Read-only · Awaiting verified API</span>
       <p class="cc-muted">${esc(pw.reason)}</p>
     </div>`
@@ -390,8 +451,8 @@ function renderUpdatesBody(): string {
   return `
     <div class="cc-card">
       <div class="cc-card-head">
-        <h3>Native Rust Update Security Policy</h3>
-        <button type="button" class="btn sm ghost" data-cc-action="refresh">Refresh</button>
+        <h3>${tx('Update Security Policy')}</h3>
+        <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Refresh')}</button>
       </div>
       ${policySnap ? `
         <div class="cc-grid">
@@ -406,19 +467,19 @@ function renderUpdatesBody(): string {
         <p class="cc-muted">Attestation prefix: <code>${esc(policySnap.attestationPrefix)}</code></p>` : `<p class="cc-muted">Loading policy snapshot…</p>`}
       <label class="cc-check">
         <input type="checkbox" id="cc-beta-optin" ${betaOptInNotice ? 'checked' : ''}>
-        <span>Beta channel opt-in (informational only; backend updater stays Stable until beta releases are published on Jin990/EXJIN).</span>
+        <span>Beta channel opt-in (informational only; backend updater stays Stable until prereleases are published on Jin990/EXJIN).</span>
       </label>
     </div>`
 }
 
 function renderControlCenterBody(): string {
   const tabs: [ControlCenterTab, string][] = [
-    ['advisor', 'Advisor'],
-    ['telemetry', 'Telemetry'],
-    ['validator', 'Validator'],
-    ['caches', 'Caches'],
-    ['mods', 'Mods'],
-    ['updates', 'Updates'],
+    ['advisor', t('Advisor')],
+    ['telemetry', t('Telemetry')],
+    ['validator', t('Validator')],
+    ['caches', t('Caches')],
+    ['mods', t('Mods')],
+    ['updates', t('Updates')],
   ]
   const body = activeTab === 'advisor' ? renderAdvisorBody()
     : activeTab === 'telemetry' ? renderTelemetryBody()
@@ -428,10 +489,10 @@ function renderControlCenterBody(): string {
             : renderUpdatesBody()
 
   return `
-    <div class="cc-tabs" role="tablist" aria-label="EXJIN Control Center">
+    <div class="cc-tabs" role="tablist" aria-label="${tx('EXJIN Control Center')}">
       ${tabs.map(([id, label]) => `
         <button type="button" role="tab" class="cc-tab${activeTab === id ? ' is-active' : ''}"
-          aria-selected="${activeTab === id}" data-cc-tab="${id}">${label}</button>`).join('')}
+          aria-selected="${activeTab === id}" data-cc-tab="${id}">${esc(label)}</button>`).join('')}
     </div>
     ${lastError ? `<div class="cc-banner error" role="alert">${esc(lastError)}</div>` : ''}
     ${statusLine ? `<div class="cc-banner ok" role="status">${esc(statusLine)}</div>` : ''}
@@ -452,11 +513,16 @@ async function refreshActive(): Promise<void> {
   paintControlCenter()
   try {
     if (activeTab === 'advisor') {
-      snapshot = await invoke<SystemAdvisorSnapshot>('exjin_system_snapshot', { config: state.config })
+      snapshot = await invoke<SystemAdvisorSnapshot>('exjin_system_snapshot')
     } else if (activeTab === 'telemetry') {
-      telemetrySnap = await invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry')
+      const [tel, prefs] = await Promise.all([
+        invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry'),
+        invoke<ExjinRuntimePrefs>('exjin_get_runtime_prefs'),
+      ])
+      telemetrySnap = tel
+      runtimePrefs = prefs
     } else if (activeTab === 'caches') {
-      cacheReport = await invoke<CacheScanReport>('exjin_scan_caches', { config: state.config })
+      cacheReport = await invoke<CacheScanReport>('exjin_scan_caches')
     } else if (activeTab === 'updates') {
       policySnap = await invoke<UpdatePolicySnapshot>('exjin_update_policy')
     }
@@ -490,13 +556,24 @@ async function runControlCenterAction(action: string): Promise<void> {
     paintControlCenter()
     return
   }
+  if (action === 'save-prefs') {
+    try {
+      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', { prefs: runtimePrefs })
+      statusLine = `Saved runtime opt-in prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, policy=${runtimePrefs.adaptivePolicy}). Applies next launch.`
+    } catch (err) {
+      lastError = String(err)
+    }
+    paintControlCenter()
+    return
+  }
   if (action === 'export-diag') {
     const payload = JSON.stringify({
-      schema: 'exjin.diagnostics.v1',
+      schema: 'exjin.diagnostics.v2',
       appVersion: state.boot.appVersion,
       consoleProfile: state.config.launch.console,
       resolution: state.config.launch.resolution,
       hardware: snapshot,
+      runtimePrefs,
       telemetry: telemetrySnap,
       settings: state.values,
     }, null, 2)
@@ -515,7 +592,6 @@ async function runControlCenterAction(action: string): Promise<void> {
   if (action === 'clean-caches') {
     try {
       const res = await invoke<CacheCleanResult>('exjin_clean_caches', {
-        config: state.config,
         bucketIds: [...selectedBuckets],
         confirmed: cleanConfirmed,
         allowCompatible: allowCompatibleDelete,
@@ -543,23 +619,17 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'import-mod') {
-    const targetDir = state.mods?.folders.find(f => f.default)?.path ?? state.config.paths.modsDir
-    if (!targetDir) {
-      lastError = 'No mods folder configured yet. Set your game/runtime path first.'
-      paintControlCenter()
-      return
-    }
     try {
       const res = await invoke<LocalModImportResult>('exjin_import_local_mod', {
         request: {
           sourcePath: modPath,
-          targetDir,
+          useExtraModsDir: modUseExtra,
           expectedSha256: modExpectedHash.trim() || null,
           userConfirmed: modConsent,
           overwriteConfirmed: modOverwrite,
         },
       })
-      statusLine = `Imported ${res.fileName} (${formatCacheSize(res.sizeBytes)}, SHA-256 ${res.sha256.slice(0, 12)}…). Not executed automatically.`
+      statusLine = `Imported ${res.fileName} (${res.modKind}, ${formatCacheSize(res.sizeBytes)}, SHA-256 ${res.sha256.slice(0, 12)}…). ${res.activationNote}`
       modPath = ''
       modExpectedHash = ''
       modConsent = false
@@ -595,6 +665,12 @@ function wireControls(host: HTMLElement): void {
   if (ccConfirm) ccConfirm.onchange = () => { cleanConfirmed = ccConfirm.checked; paintControlCenter() }
   const ccCompat = el<HTMLInputElement>('cc-cache-compat')
   if (ccCompat) ccCompat.onchange = () => { allowCompatibleDelete = ccCompat.checked; paintControlCenter() }
+  const prefTel = el<HTMLInputElement>('cc-pref-telemetry')
+  if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
+  const prefPol = el<HTMLSelectElement>('cc-pref-policy')
+  if (prefPol) prefPol.onchange = () => { runtimePrefs = { ...runtimePrefs, adaptivePolicy: prefPol.value as ExjinRuntimePrefs['adaptivePolicy'] } }
+  const modExtra = el<HTMLInputElement>('cc-mod-extra')
+  if (modExtra) modExtra.onchange = () => { modUseExtra = modExtra.checked }
   const hashInput = el<HTMLInputElement>('cc-mod-hash')
   if (hashInput) hashInput.oninput = () => { modExpectedHash = hashInput.value }
   const modCons = el<HTMLInputElement>('cc-mod-consent')

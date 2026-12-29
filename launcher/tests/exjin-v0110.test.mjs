@@ -366,9 +366,56 @@ test('Control Center drawer and all 7 native Rust EXJIN IPC commands are wired e
     'vram_peak_mb',
     'vram_budget_min_mb',
     'ram_free_min_mb',
+    'commit_free_min_mb',
     'pressure_max',
+    'exjin-pulse-v2',
+    'generated_fps',
+    'displayed_fps',
+    'fg_overhead_mb',
+    'fg_reserve_mb',
+    'is_stale',
   ]) {
-    assert.match(telRs, new RegExp(field), `telemetry.rs missing MK field ${field}`)
+    assert.match(telRs, new RegExp(field), `telemetry.rs missing MK c9733fa field ${field}`)
   }
 })
+
+test('filesystem security regressions: backend-resolved roots, ancestor link checks, NamedTempFile, and cache preservation', () => {
+  const exjinRs = read('../src-tauri/src/exjin.rs')
+  assert.match(exjinRs, /config::Config::load\(base\)/)
+  assert.match(exjinRs, /mods::validate_extra_dir/)
+  assert.match(exjinRs, /state\.runner\.busy\(\)/)
+  assert.match(exjinRs, /state\.benchmark\.active\.load/)
+  assert.match(exjinRs, /updater::busy\(\)/)
+  assert.match(exjinRs, /exjin_get_runtime_prefs/)
+  assert.match(exjinRs, /exjin_set_runtime_prefs/)
+  assert.match(exjinRs, /telemetry_enabled:\s*false/)
+  assert.match(exjinRs, /adaptive_policy:\s*default_policy_mode\(\)/)
+  // No arbitrary frontend-supplied config or target_dir root parameters in mutating commands.
+  assert.doesNotMatch(exjinRs, /pub async fn exjin_clean_caches\([^)]*config:\s*Config/)
+  assert.doesNotMatch(exjinRs, /pub target_dir:\s*String/)
+
+  const cacheRs = read('../src-tauri/src/exjin/cache.rs')
+  assert.match(cacheRs, /path\.ancestors\(\)/)
+  assert.match(cacheRs, /Component::ParentDir/)
+  assert.match(cacheRs, /DirectStorageCache/)
+  assert.match(cacheRs, /ImageCache/)
+  assert.match(cacheRs, /PipelineCache/)
+  assert.match(cacheRs, /ShaderCache/)
+  assert.match(cacheRs, /canonicalize\(\)/)
+  // Never infer incompatibility merely from .old/.bak/obsolete filename substrings.
+  assert.doesNotMatch(cacheRs, /lower\.contains\("\.old"\)|lower\.contains\("\.bak"\)|lower\.contains\("obsolete"\)/)
+
+  const modRs = read('../src-tauri/src/exjin/mod_import.rs')
+  assert.match(modRs, /NamedTempFile::new_in/)
+  assert.match(modRs, /persist_noclobber/)
+  assert.doesNotMatch(modRs, /exjin-tmp-\{\}/)
+  assert.match(modRs, /COM|LPT/)
+  assert.match(modRs, /"¹"/)
+  assert.match(modRs, /Explicit user consent is required before importing scripted mods/)
+  assert.match(modRs, /auto_executed:\s*false/)
+
+  const runnerRs = read('../src-tauri/src/process/runner.rs')
+  assert.match(runnerRs, /apply_runtime_prefs_env/)
+})
+
 
