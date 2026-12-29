@@ -1489,6 +1489,11 @@ impl Lanes {
     // returns the legacy yield switch. The reader guard never enables shedding.
     fn publish_pressure(&self) -> (usize, bool) {
         let (waiting, oldest, urgent) = self.queued_pressure();
+        if larp_gpu::exjin::telemetry_enabled() {
+            let running: usize = self.lanes.values().map(|l| l.running.len()).sum();
+            let oldest_ms = oldest.map_or(0, |at| at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+            larp_gpu::exjin::note_storage_queue(waiting as u64, running as u64, oldest_ms);
+        }
         score::publish(oldest);
         let enabled = larp_gpu::list::update_dstorage_pressure(waiting, oldest, urgent);
         (waiting, enabled)

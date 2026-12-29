@@ -3651,7 +3651,11 @@ impl LoadedJob {
     fn register(handle: u64, detile: LoadedDetile) -> Arc<Self> {
         let hosted = detile.hosted.clone();
         let job = Arc::new(Self { handle, landing: detile.landing.clone(), cell: Mutex::new(Some(detile)) });
-        PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(&hosted) as usize, job.clone());
+        {
+            let mut pending = PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+            pending.insert(Arc::as_ptr(&hosted) as usize, job.clone());
+            crate::exjin::note_pending_texture_loaded(pending.len() as u64);
+        }
         hosted.set_unlanded(true);
         job
     }
@@ -3675,7 +3679,9 @@ fn remove_pending(hosted: &Arc<Hosted>, landing: &Arc<Landing>) -> Option<Arc<Lo
         return None;
     }
     hosted.set_unlanded(false);
-    pending.remove(&key)
+    let removed = pending.remove(&key);
+    crate::exjin::note_pending_texture_loaded(pending.len() as u64);
+    removed
 }
 
 /// A view or object can now read this texture. Deduplicate repeated views

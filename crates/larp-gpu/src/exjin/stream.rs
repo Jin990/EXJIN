@@ -182,9 +182,14 @@ impl StreamController {
         true
     }
 
-    /// Computes a frame-time-adaptive streaming budget (slow frames throttle
-    /// speculative burst without starving urgent visible work).
-    pub fn adapt_budget(&self, last_frame_us: u32, moving_fast: bool) -> FrameBudget {
+    /// Computes a frame-time-adaptive streaming budget.
+    ///
+    /// Slow frames throttle total speculative burst while preserving the
+    /// minimum upload floor. High-speed driving (`moving_fast`) no longer
+    /// shrinks urgent/nearby road, terrain, and building budgets — callers
+    /// should use [`Self::prefetch_uploads_for`] to trim speculative prefetch
+    /// separately so foreground world streaming keeps up.
+    pub fn adapt_budget(&self, last_frame_us: u32, _moving_fast: bool) -> FrameBudget {
         let target = self.cfg.target_frame_us.max(1);
         let ratio = f64::from(last_frame_us) / f64::from(target);
         let scale = if ratio >= 2.0 {
@@ -196,14 +201,39 @@ impl StreamController {
         } else {
             1.0
         };
-        let speed_scale = if moving_fast { 0.85 } else { 1.0 };
-        let f = scale * speed_scale;
 
         let span_u = self.cfg.max_uploads_per_frame.saturating_sub(self.cfg.min_uploads_per_frame) as f64;
-        let max_uploads = self.cfg.min_uploads_per_frame + (span_u * f).round() as usize;
+        let max_uploads = self.cfg.min_uploads_per_frame + (span_u * scale).round() as usize;
         let span_b = self.cfg.max_bytes_per_frame.saturating_sub(self.cfg.min_bytes_per_frame) as f64;
-        let max_bytes = self.cfg.min_bytes_per_frame + (span_b * f).round() as u64;
+        let max_bytes = self.cfg.min_bytes_per_frame + (span_b * scale).round() as u64;
         FrameBudget { max_uploads, max_bytes }
+    }
+
+    /// Separate cap for speculative `Prefetch` work so fast driving and slow
+    /// frames shed look-ahead prefetch before starving visible world geometry.
+    pub fn prefetch_uploads_for(&self, budget: FrameBudget, last_frame_us: u32, moving_fast: bool) -> usize {
+        let target = self.cfg.target_frame_us.max(1);
+        let ratio = f64::from(last_frame_us) / f64::from(target);
+        if ratio >= 1.4 {
+            0
+        } else if moving_fast {
+            budget.max_uploads / 2
+        } else {
+            budget.max_uploads
+        }
+    }
+
+    /// Age in frames of the oldest queued request, if any.
+    pub fn oldest_age_frames(&self, now_frame: u64) -> Option<u64> {
+        self.queue.iter().map(|r| now_frame.saturating_sub(r.queued_frame)).max()
+    }
+
+    /// Number of queued requests waiting at least `threshold_frames`.
+    pub fn starvation_count(&self, now_frame: u64, threshold_frames: u64) -> usize {
+        self.queue
+            .iter()
+            .filter(|r| now_frame.saturating_sub(r.queued_frame) >= threshold_frames)
+            .count()
     }
 
     /// Checks whether a request may legally replace a resident resource.
@@ -369,5 +399,51 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, 1);
         assert_eq!(sc.queued_len(), 1);
+    }
+
+    #[test]
+    fn high_speed_traversal_protects_urgent_and_reports_starvation() {
+        let profiles = [
+            ("6gb_hybrid_slow_frame", 64_000u32, 0usize),
+            ("8gb_6c12t_30fps", 33_000u32, 6usize),
+            ("16gb_desktop_60fps", 16_000u32, 6usize),
+        ];
+        for (name, frame_us, expect_prefetch_cap) in profiles {
+            let mut sc = StreamController::new(StreamConfig {
+                aging_frames: 60,
+                max_frame_work_us: 0,
+                ..Default::default()
+            });
+            let budget = sc.adapt_budget(frame_us, true);
+            let same_urgent = sc.adapt_budget(frame_us, false);
+            assert_eq!(
+                budget.max_uploads, same_urgent.max_uploads,
+                "{name}: moving_fast must not shrink urgent upload budget"
+            );
+            assert_eq!(
+                sc.prefetch_uploads_for(budget, frame_us, true),
+                expect_prefetch_cap,
+                "{name}: prefetch cap mismatch"
+            );
+
+            // Flood queue with speculative prefetch + urgent road/building requests.
+            for id in 1..=20 {
+                let mut r = req(id, StreamPriority::Prefetch, 2, true, true);
+                r.queued_frame = 0;
+                assert!(sc.enqueue(r, 10));
+            }
+            for id in 100..=103 {
+                let mut r = req(id, StreamPriority::UrgentVisible, 2, true, true);
+                r.queued_frame = 10;
+                assert!(sc.enqueue(r, 10));
+            }
+            let batch = sc.drain_within_budget_us(budget, 10, || 0);
+            assert!(
+                batch.iter().take(budget.max_uploads.min(4)).all(|r| r.priority == StreamPriority::UrgentVisible),
+                "{name}: urgent visible requests must run ahead of prefetch"
+            );
+            assert_eq!(sc.oldest_age_frames(130), Some(130));
+            assert!(sc.starvation_count(130, 60) > 0);
+        }
     }
 }

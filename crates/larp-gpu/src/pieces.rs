@@ -1284,7 +1284,10 @@ fn try_settle(table: &Mutex<Option<State>>) {
 /// Take every copy published before the swap, even if maintenance had
 /// to skip a busy piece table. The caller returns empty scratch vectors.
 pub(crate) fn take_into(copies: &mut Vec<crate::host::CopyUp>, holds: &mut Vec<Arc<crate::sparse::Span>>) {
-    drain_into(&STATE, &PENDING, &DRAINED, copies, holds);
+    let bytes = drain_into(&STATE, &PENDING, &DRAINED, copies, holds);
+    if !copies.is_empty() || bytes != 0 {
+        crate::exjin::note_geometry_uploads(copies.len() as u64, bytes);
+    }
 }
 
 fn drain_into<R, S>(
@@ -1293,7 +1296,7 @@ fn drain_into<R, S>(
     drained: &Condvar,
     copies: &mut Vec<crate::host::CopyUp<R>>,
     holds: &mut Vec<Arc<S>>,
-) {
+) -> u64 {
     debug_assert!(copies.is_empty() && holds.is_empty());
     try_settle(table);
     let bytes = {
@@ -1305,6 +1308,7 @@ fn drain_into<R, S>(
     if bytes != 0 {
         drained.notify_all();
     }
+    bytes
 }
 
 #[cfg(test)]

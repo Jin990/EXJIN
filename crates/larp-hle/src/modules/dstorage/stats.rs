@@ -57,15 +57,39 @@ mod off {
         }
     }
 
-    pub(crate) fn timed<T>(_: Phase, f: impl FnOnce() -> T) -> T {
-        f()
+    fn record_phase(phase: Phase, us: u64) {
+        match phase {
+            Phase::Read => larp_gpu::exjin::note_storage_read_us(us),
+            Phase::Inflate => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::Inflate, us),
+            Phase::Unpack => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::BcPack, us),
+            Phase::Store => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::Store, us),
+            Phase::Write => {}
+        }
+    }
+
+    pub(crate) fn timed<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
+        if !larp_gpu::exjin::telemetry_enabled() || matches!(phase, Phase::Write) {
+            return f();
+        }
+        let start = std::time::Instant::now();
+        let out = f();
+        record_phase(phase, start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
+        out
     }
     pub(crate) fn started(_: Stamp) {}
     pub(crate) fn finished(_: &super::super::Request, _: Served) {}
     pub(crate) fn status_written(_: Stamp) {}
     pub(crate) fn depth(_: usize) {}
-    pub(crate) fn refused() {}
-    pub(crate) fn bypassed(_: usize) {}
+    pub(crate) fn refused() {
+        if larp_gpu::exjin::telemetry_enabled() {
+            larp_gpu::exjin::note_staging_refusal();
+        }
+    }
+    pub(crate) fn bypassed(count: usize) {
+        if larp_gpu::exjin::telemetry_enabled() {
+            larp_gpu::exjin::note_head_bypass(count as u64);
+        }
+    }
     pub(crate) fn capped_start() {}
     pub(crate) fn capped_probe() {}
 }
@@ -155,7 +179,19 @@ mod on {
     /// Runs `f` in `phase`; a phase inside it takes its own stretch.
     pub(crate) fn timed<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
         let outer = boundary(Some(phase));
+        let track_exjin = larp_gpu::exjin::telemetry_enabled() && !matches!(phase, Phase::Write);
+        let started = track_exjin.then(Instant::now);
         let result = f();
+        if let Some(started) = started {
+            let us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            match phase {
+                Phase::Read => larp_gpu::exjin::note_storage_read_us(us),
+                Phase::Inflate => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::Inflate, us),
+                Phase::Unpack => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::BcPack, us),
+                Phase::Store => larp_gpu::exjin::note_decompress_us(larp_gpu::exjin::DecompressKind::Store, us),
+                Phase::Write => {}
+            }
+        }
         boundary(outer);
         result
     }
@@ -221,6 +257,9 @@ mod on {
     /// A start waited for staging space.
     pub(crate) fn refused() {
         REFUSED.fetch_add(1, Relaxed);
+        if larp_gpu::exjin::telemetry_enabled() {
+            larp_gpu::exjin::note_staging_refusal();
+        }
     }
 
     struct HeadStats {
@@ -240,6 +279,9 @@ mod on {
 
         fn bypassed(&self, count: usize) {
             self.max_head_bypasses.fetch_max(count as u64, Relaxed);
+            if larp_gpu::exjin::telemetry_enabled() {
+                larp_gpu::exjin::note_head_bypass(count as u64);
+            }
         }
 
         fn drain(&self) -> (u64, u64, u64) {

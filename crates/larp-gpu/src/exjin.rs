@@ -38,6 +38,7 @@ pub mod reserve;
 pub mod schema;
 pub mod shader_mgr;
 pub mod stream;
+pub mod stream_diag;
 pub mod telemetry;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -55,6 +56,7 @@ pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDeci
 pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
 pub use stream::{FrameBudget, PromoteDecision, StreamConfig, StreamController, StreamPriority, StreamRequest};
+pub use stream_diag::{DecompressKind, StreamingDiagnostics, StreamingSnapshot};
 pub use telemetry::{FrameRing, FrameSample, Summary};
 
 const DEFAULT_REPORT_FRAMES: u64 = 300;
@@ -273,6 +275,40 @@ pub fn demand_pso_stall_stats() -> (u64, u64) {
     )
 }
 
+static STREAM_DIAG: StreamingDiagnostics = StreamingDiagnostics::new();
+
+pub fn note_storage_read_us(us: u64) {
+    STREAM_DIAG.note_storage_read_us(us);
+}
+
+pub fn note_decompress_us(kind: DecompressKind, us: u64) {
+    STREAM_DIAG.note_decompress_us(kind, us);
+}
+
+pub fn note_storage_queue(waiting: u64, running: u64, oldest_wait_ms: u64) {
+    STREAM_DIAG.note_storage_queue(waiting, running, oldest_wait_ms);
+}
+
+pub fn note_staging_refusal() {
+    STREAM_DIAG.note_staging_refusal();
+}
+
+pub fn note_head_bypass(cumulative: u64) {
+    STREAM_DIAG.note_head_bypass(cumulative);
+}
+
+pub fn note_pending_texture_loaded(count: u64) {
+    STREAM_DIAG.note_pending_texture_loaded(count);
+}
+
+pub fn note_geometry_uploads(copies: u64, bytes: u64) {
+    STREAM_DIAG.note_geometry_uploads(copies, bytes);
+}
+
+pub fn streaming_snapshot() -> StreamingSnapshot {
+    STREAM_DIAG.snapshot()
+}
+
 fn backend_name(b: FgBackend) -> &'static str {
     match b {
         FgBackend::None => "none",
@@ -467,11 +503,13 @@ fn pulse_producer() -> &'static PulseProducer {
                             applied_actions: actions,
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
+                        let streaming = streaming_snapshot().to_log_line();
                         tracing::info!(
                             advice = ?report.advice,
                             demand_pso_stalls,
                             demand_pso_max_ms,
                             telemetry = %snapshot.to_log_line(),
+                            streaming = %streaming,
                             "exjin-pulse: session telemetry snapshot"
                         );
                     }
