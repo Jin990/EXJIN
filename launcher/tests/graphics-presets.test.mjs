@@ -869,6 +869,7 @@ test('customized v0.1.8 RTX 6GB profile preserves manual Engine Overrides and pe
   Object.assign(app.values, legacy, {
     reflection_quality: 'ultra',
     water_reflection_ssr: 'on',
+    manual_mip_bias: '-0.5',
     frame_generation: 'off',
     draw_scale: '60%',
   })
@@ -877,12 +878,17 @@ test('customized v0.1.8 RTX 6GB profile preserves manual Engine Overrides and pe
 
   const report = app.detectLegacyPresetOverrides()
   assert.equal(report.matchedTier, 'rtx-6gb')
-  assert.deepEqual([...report.manualKeys].sort(), ['reflection_quality', 'water_reflection_ssr'])
-  assert.match(app.renderGraphicsTop({}), /2 customized override\(s\) will be kept\./)
+  assert.deepEqual([...report.manualKeys].sort(), ['manual_mip_bias', 'reflection_quality', 'water_reflection_ssr'])
+  const html = app.renderGraphicsTop({})
+  assert.match(html, /id="legacy-override-banner"/)
+  assert.match(html, /3 customized override\(s\) will be kept\./)
+  assert.match(html, /id="setting-conflict-banner"/)
+  assert.match(html, /Manual mip bias \(-0\.5\)/)
 
   assert.equal(await app.resetLegacyPresetOverrides(), true)
   assert.equal(app.values.reflection_quality, 'ultra', 'manual reflection_quality must stay')
   assert.equal(app.values.water_reflection_ssr, 'on', 'manual water_reflection_ssr must stay')
+  assert.equal(app.values.manual_mip_bias, '-0.5', 'manual mip bias must stay')
   assert.equal(app.values.vrs_enabled, undefined)
   assert.equal(app.values.async_compute_enabled, undefined)
   assert.equal(app.values.texture_quality, undefined)

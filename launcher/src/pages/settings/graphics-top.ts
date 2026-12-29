@@ -41,8 +41,13 @@ function renderLegacyOverrideBanner(): string {
         <button type="button" class="btn sm primary" id="reset-legacy-overrides" data-action="reset-legacy-overrides">${tx('Reset legacy overrides')}</button>
       </div>
     </div>`)
-  } else if (conflicts.length) {
-    const messages = conflicts.map(item =>
+  }
+  const exactSet = new Set(report.exactKeys)
+  const manualConflicts = conflicts
+    .map(item => ({ ...item, keys: item.keys.filter(key => !exactSet.has(key)) }))
+    .filter(item => item.keys.length > 0)
+  if (manualConflicts.length) {
+    const messages = manualConflicts.map(item =>
       item.id === 'draw-scale-pinned'
         ? t(item.message, item.keys.join(', '))
         : t(item.message, settingValue('manual_mip_bias')))
