@@ -65,6 +65,12 @@ pub struct TelemetryWindow {
     pub pressure_max: u32,
     pub raises: u32,
     pub recoveries: u32,
+    pub schema_version: Option<u32>,
+    pub dropped_samples: Option<u64>,
+    pub pulse_overhead_us: Option<u64>,
+    pub fg_backend: Option<String>,
+    pub fg_mult: Option<u32>,
+    pub applied_actions: Vec<String>,
     pub bottleneck: String,
     pub advisory_mode: Option<String>,
 }
@@ -154,6 +160,20 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         .get("bottleneck")
         .map(|s| s.trim_matches(|c| matches!(c, '?' | '"' | ',')).to_owned());
 
+    let schema_version = u32_opt("schema_version");
+    let dropped_samples = u64_opt("dropped_samples");
+    let pulse_overhead_us = u64_opt("pulse_overhead_us");
+    let fg_backend = kv
+        .get("fg_backend")
+        .filter(|v| !v.eq_ignore_ascii_case("unknown") && !v.eq_ignore_ascii_case("none"))
+        .map(|s| (*s).to_owned());
+    let fg_mult = u32_opt("fg_mult");
+    let applied_actions = kv
+        .get("applied_actions")
+        .filter(|v| !v.eq_ignore_ascii_case("none") && !v.is_empty())
+        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect())
+        .unwrap_or_default();
+
     let mut window = TelemetryWindow {
         schema: "exjin.telemetry.v2",
         format_version,
@@ -185,6 +205,12 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         pressure_max: u32_opt("pressure_max").unwrap_or(0),
         raises: u32_opt("raises").unwrap_or(0),
         recoveries: u32_opt("recoveries").unwrap_or(0),
+        schema_version,
+        dropped_samples,
+        pulse_overhead_us,
+        fg_backend,
+        fg_mult,
+        applied_actions,
         bottleneck: String::new(),
         advisory_mode,
     };
@@ -365,4 +391,28 @@ mod tests {
         assert_eq!(w.commit_free_min_mb, None);
         assert_eq!(w.ram_free_min_mb, Some(7200));
     }
+
+    #[test]
+    fn parses_mk_7b0e969_schema_v1_full_line() {
+        let line = "INFO exjin-pulse: schema_version=1 controller_mode=observe frames=300 real_fps=45.5 \
+            generated_fps=45.5 displayed_fps=91.0 p50_ms=21.8 p95_ms=26.4 p99_ms=32.1 max_ms=49.0 jitter_ms=1.2 \
+            stalls_50=0 stalls_100=0 stalls_250=0 thin_inline_ms=1.30 thin_sleep_ms=0.25 thin_close_ms=0.55 \
+            gpu_wait_ms=9.80 present_ms=0.85 residency_ms=0.15 vram_peak_mb=4920 vram_budget_min_mb=5120 \
+            shared_gpu_mem_mb=128 fg_backend=dlss fg_mult=2 fg_reserve_mb=320 fg_memory_overhead_mb=unknown \
+            ram_free_min_mb=8192 commit_free_min_mb=9216 pressure_max=1 raises=1 recoveries=1 \
+            dropped_samples=3 pulse_overhead_us=42 applied_actions=observe_only,reserve_headroom";
+        let w = parse_telemetry_line(line).expect("should parse MK 7b0e969 schema_version=1 line");
+        assert_eq!(w.schema_version, Some(1));
+        assert_eq!(w.advisory_mode.as_deref(), Some("observe"));
+        assert_eq!(w.dropped_samples, Some(3));
+        assert_eq!(w.pulse_overhead_us, Some(42));
+        assert_eq!(w.fg_backend.as_deref(), Some("dlss"));
+        assert_eq!(w.fg_mult, Some(2));
+        assert_eq!(w.fg_reserved_budget_mb, Some(320));
+        assert_eq!(w.fg_measured_overhead_mb, None);
+        assert_eq!(w.shared_gpu_mem_mb, Some(128));
+        assert_eq!(w.commit_free_min_mb, Some(9216));
+        assert_eq!(w.applied_actions, vec!["observe_only", "reserve_headroom"]);
+    }
 }
+

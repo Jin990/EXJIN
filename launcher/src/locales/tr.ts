@@ -2392,4 +2392,7 @@ export default {
   "VRAM Peak / Budget Min": "VRAM Tepe / Min Bütçe",
   "Validator": "Doğrulayıcı",
   "Estimated": "Tahmini",
+  "Default (auto)": "Varsayılan (otomatik)",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "Varsayılan (otomatik) için boş bırakın. Negatif sayısal değerler (-0,5 ile -1,0 arası) titreşime neden olabilir ve paketlenmiş yol düzeltmesini devre dışı bırakabilir.",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "Varsayılan (otomatik) için boş bırakın. Aşırı negatif değerler titreşime/görüntü bozulmalarına neden olabilir ve paketlenmiş yol düzeltmesini devre dışı bırakabilir.",
 } satisfies Record<string, string>

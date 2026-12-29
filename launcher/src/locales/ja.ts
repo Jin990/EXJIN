@@ -2548,4 +2548,7 @@ export default {
   "VRAM Peak / Budget Min": "VRAM ピーク / 最小予算",
   "Validator": "検証ツール",
   "Estimated": "推定",
+  "Default (auto)": "既定（自動）",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "空欄にすると既定（自動）になります。負の数値（-0.5 〜 -1.0）はちらつきを起こし、同梱の道路補正を無効にする場合があります。",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "空欄にすると既定（自動）になります。極端な負の値はちらつきや表示乱れを起こし、同梱の道路補正を無効にする場合があります。",
 } satisfies Record<string, string>

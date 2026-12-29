@@ -2392,4 +2392,7 @@ export default {
   "VRAM Peak / Budget Min": "ذروة VRAM / أدنى ميزانية",
   "Validator": "المدقق",
   "Estimated": "تقديري",
+  "Default (auto)": "الافتراضي (تلقائي)",
+  "Leave blank for Default (auto). Negative numeric values (-0.5 to -1.0) can cause flickering/shimmering and disable the packaged road correction.": "اتركه فارغًا للوضع الافتراضي (تلقائي). قد تسبّب القيم الرقمية السالبة (من ‎-0.5 إلى ‎-1.0) وميضًا وتعطّل تصحيح الطرق المضمّن.",
+  "Leave blank for Default (auto). Aggressive negative values may cause flickering/artifacts and disable the packaged road correction.": "اتركه فارغًا للوضع الافتراضي (تلقائي). قد تسبّب القيم السالبة الحادة وميضًا أو عيوبًا بصرية وتعطّل تصحيح الطرق المضمّن.",
 } satisfies Record<string, string>

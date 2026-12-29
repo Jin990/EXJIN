@@ -92,6 +92,18 @@ export function validateConfiguration(input: {
     })
   }
 
+  if (launch.mipBias != null && Number.isFinite(launch.mipBias) && launch.mipBias !== 0) {
+    findings.push({
+      id: 'launch-mip-bias-disables-road-fix',
+      severity: 'warning',
+      category: 'conflict',
+      keys: ['mipBias', 'texture_sharpness'],
+      summary: 'Numeric Texture LOD bias disables packaged road correction',
+      explanation: `launch.mipBias (${launch.mipBias}) overrides the automatic upscaler bias, prevents the packaged road shader correction from activating, and may cause flickering or shimmering.`,
+      suggestedFix: 'Reset Texture LOD bias to Default (auto) to remove the numeric override completely.',
+    })
+  }
+
   const upscaler = get('upscaler')
   const rr = get('ray_reconstruction')
   if (get('raw_reflections') === 'on' && (!['default', 'dlss'].includes(upscaler) || rr !== 'on')) {

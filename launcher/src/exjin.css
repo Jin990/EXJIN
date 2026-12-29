@@ -1831,8 +1831,12 @@ progress,
   border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-border));
   background: var(--surface-hover);
 }
+#cc-backdrop {
+  z-index: 45;
+}
 .cc-drawer {
   width: min(560px, 95vw);
+  z-index: 55;
 }
 .cc-body {
   display: flex;
@@ -1970,4 +1974,14 @@ progress,
   .cc-grid { grid-template-columns: 1fr; }
 }
 
-
+/* EXJIN v0.1.11 — Default (auto) reset button alongside numeric mipBias input */
+.num-wrap:has(.mip-auto-btn) {
+  gap: 6px;
+}
+.num-wrap:has(.mip-auto-btn) .input {
+  flex: 1 1 auto;
+}
+.mip-auto-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
