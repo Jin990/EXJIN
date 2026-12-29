@@ -2526,6 +2526,7 @@ fn advance_until(
                         || missing_pieces(shape, c.new, &c.done) != 0)
                 {
                     r.changes.pop_front();
+                    target_the_shown_base(r);
                     continue;
                 }
             }
@@ -2558,6 +2559,16 @@ fn retained_levels(first: u32, end: u32, new: (u32, u32)) -> std::iter::Peekable
 /// holds every piece of its levels; the texture shown before is let go
 /// ([`Store::release`]). A change found in the store shows its texture with
 /// no copy (module comment, "Kept textures": the order).
+/// Adapted from Suspect v3.1.1 (`engine/crates/suspect-gpu/src/mips.rs`,
+/// originally Larp More Better v0.9.0 "Moonshot", GPL-3.0-or-later).
+fn target_the_shown_base(r: &mut Record) {
+    if r.changes.is_empty()
+        && let Some((base, ..)) = &r.shown
+    {
+        r.target = *base;
+    }
+}
+
 fn complete(
     store: &mut Store,
     handle: u64,
@@ -2570,6 +2581,7 @@ fn complete(
         if c.found && let Some(name) = c.name {
             store.release(name, &hosted);
         }
+        target_the_shown_base(r);
         return;
     }
     if c.found {
@@ -2645,6 +2657,7 @@ fn complete(
     // must not displace the complete source for later retained copies.
     // Preserve the initial 2D fallback when only some pieces are present.
     if (three_d || r.shown_whole) && (!whole || c.first >= layout.desc.mips) {
+        target_the_shown_base(r);
         return;
     }
     let mut ops = Vec::new();
