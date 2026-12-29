@@ -42,7 +42,9 @@ test('Control Center exposes MK 7b0e969 EXJIN_MODE options, frame-unit report in
   assert.match(cc, /fgBackend/)
   assert.match(cc, /fgMult/)
   assert.match(cc, /appliedActions/)
-  assert.match(cc, /w\.fgBackend\.toLowerCase\(\) !== 'off'/)
+  assert.ok(cc.includes("['off', 'none'].includes(w.fgBackend.toLowerCase())"))
+  assert.ok(cc.includes('w.fgBackend == null ? na()'))
+  assert.ok(cc.includes('w.fgMult != null'))
 
   const telRs = read('../src-tauri/src/exjin/telemetry.rs')
   for (const field of [
@@ -157,4 +159,21 @@ test('Control Center exposes runtime streaming metrics and keeps missing values 
   }
   assert.ok(parser.includes('strip_prefix("streaming=")'))
   assert.ok(parser.includes('LongFrameUnattributed'))
+})
+
+test('Command-list translation selection is explicit and persisted to the launch environment', () => {
+  const cc = read('../src/control-center.ts')
+  const core = read('../src-tauri/src/exjin.rs')
+  const runner = read('../src-tauri/src/process/runner.rs')
+  assert.ok(cc.includes('id="cc-pref-translation"'))
+  for (const choice of ['inherit', 'direct', 'deferred', 'auto']) {
+    assert.ok(cc.includes('value="' + choice + '"'))
+    assert.ok(core.includes('"' + choice + '"'))
+  }
+  assert.ok(cc.includes('translationMode: prefTranslation.value'))
+  assert.ok(cc.includes('prefs: { ...runtimePrefs, telemetryWindow: clampedWindow }'))
+  assert.ok(core.includes('cmd.env("LARP_DEFER_LISTS", mode)'))
+  assert.ok(core.includes('translation_env_value(&prefs.translation_mode)'))
+  assert.ok(core.includes('translation_choice_defaults_to_inherit_and_only_sets_known_values'))
+  assert.ok(runner.includes('crate::exjin::apply_runtime_prefs_env'))
 })

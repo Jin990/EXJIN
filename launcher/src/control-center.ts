@@ -119,6 +119,7 @@ interface SessionTelemetrySnapshot {
 interface ExjinRuntimePrefs {
   telemetryEnabled: boolean
   adaptivePolicy: 'off' | 'observe' | 'experimental'
+  translationMode?: 'inherit' | 'direct' | 'deferred' | 'auto'
   telemetryWindow: number // Measured in frames (30–3600), NOT seconds.
 }
 
@@ -186,7 +187,7 @@ interface LocalModImportResult {
 let activeTab: ControlCenterTab = 'advisor'
 let snapshot: SystemAdvisorSnapshot | null = null
 let telemetrySnap: SessionTelemetrySnapshot | null = null
-let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300 }
+let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit' }
 let cacheReport: CacheScanReport | null = null
 let policySnap: UpdatePolicySnapshot | null = null
 let loading = false
@@ -305,7 +306,7 @@ function renderTelemetryBody(): string {
     metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
     metricRow('Pending texture uploads', w.pendingTextureUpgrades != null ? String(w.pendingTextureUpgrades) : na()),
     metricRow('Geometry uploads (session)', w.geometryUploadedMb != null ? `${w.geometryUploadedMb.toFixed(2)} MiB` : na()),
-    metricRow('FG Backend / Mode', `${w.fgBackend && w.fgBackend.toLowerCase() !== 'off' ? `${esc(w.fgBackend)} ${w.fgMult ?? 1}×` : 'Off'} · ${esc(w.advisoryMode ?? 'off')}`),
+    metricRow('FG Backend / Mode', `${w.fgBackend == null ? na() : ['off', 'none'].includes(w.fgBackend.toLowerCase()) ? 'Off' : `${esc(w.fgBackend)} ${w.fgMult != null ? `${w.fgMult}×` : na()}`} · ${w.advisoryMode ? esc(w.advisoryMode) : na()}`),
   ].join('') : ''
 
   return `
@@ -337,8 +338,18 @@ function renderTelemetryBody(): string {
         <select class="input" id="cc-pref-policy">
           <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
           <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (read-only logging)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (bounded adaptive reserve/caps)</option>
+          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve; streaming caps not yet applied)</option>
         </select>
+      </div>
+      <div class="cc-field">
+        <label for="cc-pref-translation">Command-list translation (A/B testing)</label>
+        <select class="input" id="cc-pref-translation">
+          <option value="inherit"${(runtimePrefs.translationMode ?? 'inherit') === 'inherit' ? ' selected' : ''}>Runtime default (direct unless externally overridden)</option>
+          <option value="direct"${runtimePrefs.translationMode === 'direct' ? ' selected' : ''}>Direct</option>
+          <option value="deferred"${runtimePrefs.translationMode === 'deferred' ? ' selected' : ''}>Deferred (experimental comparison)</option>
+          <option value="auto"${runtimePrefs.translationMode === 'auto' ? ' selected' : ''}>Auto (experimental comparison)</option>
+        </select>
+        <p class="cc-muted">Applies next game launch. Keep graphics settings identical when comparing modes.</p>
       </div>
       <div class="cc-field">
         <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds)</label>
@@ -635,7 +646,7 @@ async function runControlCenterAction(action: string): Promise<void> {
       runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
         prefs: { ...runtimePrefs, telemetryWindow: clampedWindow },
       })
-      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
+      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, translation=${runtimePrefs.translationMode ?? 'inherit'}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
     } catch (err) {
       lastError = String(err)
     }
@@ -745,6 +756,10 @@ function wireControls(host: HTMLElement): void {
   if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
   const prefPol = el<HTMLSelectElement>('cc-pref-policy')
   if (prefPol) prefPol.onchange = () => { runtimePrefs = { ...runtimePrefs, adaptivePolicy: prefPol.value as ExjinRuntimePrefs['adaptivePolicy'] } }
+  const prefTranslation = el<HTMLSelectElement>('cc-pref-translation')
+  if (prefTranslation) prefTranslation.onchange = () => {
+    runtimePrefs = { ...runtimePrefs, translationMode: prefTranslation.value as ExjinRuntimePrefs['translationMode'] }
+  }
   const prefWin = el<HTMLInputElement>('cc-pref-window')
   if (prefWin) prefWin.oninput = () => { runtimePrefs = { ...runtimePrefs, telemetryWindow: Number(prefWin.value) } }
   const modExtra = el<HTMLInputElement>('cc-mod-extra')

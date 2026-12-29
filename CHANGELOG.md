@@ -3,6 +3,7 @@
 ## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Candidate
 
 - Test direct command-list translation as the default, with deferred/auto explicitly opt-in; performance and visual qualification pending.
+- Add a persisted, validated command-list translation selector (inherit/direct/deferred/auto) for controlled comparisons; distinguish unavailable FG telemetry from explicitly disabled frame generation.
 - Add optional storage, texture, geometry and demand-pipeline stall diagnostics; show session metrics in Control Center without substituting estimates for missing data.
 - Improve experimental memory and streaming policy models; not all policies are connected to live runtime consumers.
 - Repair Control Center, update modal stacking and automatic mip-bias reset; retain official updater origin and unchanged shader/cache identity.

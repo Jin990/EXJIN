@@ -176,7 +176,7 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
     let pulse_overhead_us = u64_opt("pulse_overhead_us");
     let fg_backend = kv
         .get("fg_backend")
-        .filter(|v| !v.eq_ignore_ascii_case("unknown") && !v.eq_ignore_ascii_case("none"))
+        .filter(|v| !v.eq_ignore_ascii_case("unknown"))
         .map(|s| (*s).to_owned());
     let fg_mult = u32_opt("fg_mult");
     let applied_actions = kv
@@ -450,6 +450,16 @@ mod tests {
         assert_eq!(old.demand_pso_stalls, None);
         assert_eq!(old.storage_read_avg_ms, None);
         assert_eq!(old.geometry_uploaded_mb, None);
+    }
+
+    #[test]
+    fn distinguishes_explicit_fg_off_from_unreported_backend() {
+        let unknown = parse_telemetry_line("exjin-pulse: frames=30 real_fps=20 fg_backend=unknown").unwrap();
+        assert_eq!(unknown.fg_backend, None);
+        let off = parse_telemetry_line("exjin-pulse: frames=30 real_fps=20 fg_backend=none").unwrap();
+        assert_eq!(off.fg_backend.as_deref(), Some("none"));
+        let missing = parse_telemetry_line("exjin-pulse: frames=30 real_fps=20").unwrap();
+        assert_eq!(missing.fg_backend, None);
     }
 
 }

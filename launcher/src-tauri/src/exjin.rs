@@ -42,10 +42,27 @@ pub struct ExjinRuntimePrefs {
     /// Opt-in `EXJIN_TELEMETRY_WINDOW` (clamped `30..=3600`, default `300`).
     #[serde(default = "default_window")]
     pub telemetry_window: u64,
+    /// Command-list translation test override. Inherit keeps the runtime's
+    /// default and any deliberate external diagnostic override.
+    #[serde(default = "default_translation_mode")]
+    pub translation_mode: String,
 }
 
 fn default_policy_mode() -> String {
     "off".to_owned()
+}
+
+fn default_translation_mode() -> String {
+    "inherit".to_owned()
+}
+
+fn translation_env_value(mode: &str) -> Option<&'static str> {
+    match mode {
+        "direct" => Some("0"),
+        "deferred" => Some("1"),
+        "auto" => Some("auto"),
+        _ => None,
+    }
 }
 
 fn default_window() -> u64 {
@@ -58,6 +75,7 @@ impl Default for ExjinRuntimePrefs {
             telemetry_enabled: false,
             adaptive_policy: default_policy_mode(),
             telemetry_window: DEFAULT_TELEMETRY_WINDOW,
+            translation_mode: default_translation_mode(),
         }
     }
 }
@@ -67,6 +85,12 @@ pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
         "observe" | "advisory" => "observe".to_owned(),
         "experimental" => "experimental".to_owned(),
         _ => "off".to_owned(),
+    };
+    prefs.translation_mode = match prefs.translation_mode.trim().to_ascii_lowercase().as_str() {
+        "direct" => "direct".to_owned(),
+        "deferred" => "deferred".to_owned(),
+        "auto" => "auto".to_owned(),
+        _ => default_translation_mode(),
     };
     prefs.telemetry_window = prefs
         .telemetry_window
@@ -84,11 +108,14 @@ pub fn load_runtime_prefs(base: &Path) -> ExjinRuntimePrefs {
         .unwrap_or_default()
 }
 
-/// Applies opt-in `EXJIN_*` environment variables when explicitly enabled by
+/// Applies validated runtime environment overrides when explicitly enabled by
 /// the user. When preferences remain at defaults, nothing is injected.
 #[allow(dead_code)]
 pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     let prefs = load_runtime_prefs(base);
+    if let Some(mode) = translation_env_value(&prefs.translation_mode) {
+        cmd.env("LARP_DEFER_LISTS", mode);
+    }
     if prefs.telemetry_enabled {
         cmd.env("EXJIN_TELEMETRY", "1");
     }
@@ -326,15 +353,47 @@ mod tests {
         assert!(!def.telemetry_enabled);
         assert_eq!(def.adaptive_policy, "off");
         assert_eq!(def.telemetry_window, 300);
+        assert_eq!(def.translation_mode, "inherit");
 
         let weird = sanitize_prefs(ExjinRuntimePrefs {
             telemetry_enabled: true,
             adaptive_policy: "UNKNOWN_MODE".into(),
             telemetry_window: 5,
+            translation_mode: "unrecognized".into(),
         });
         assert_eq!(weird.adaptive_policy, "off");
+        assert_eq!(weird.translation_mode, "inherit");
         assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..def.clone() }).adaptive_policy, "observe");
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "experimental".into(), ..def }).adaptive_policy, "experimental");
     }
+    #[test]
+    fn translation_choice_defaults_to_inherit_and_only_sets_known_values() {
+        let old: ExjinRuntimePrefs = serde_json::from_str(
+            r#"{"telemetryEnabled":true,"adaptivePolicy":"observe","telemetryWindow":300}"#,
+        ).unwrap();
+        assert_eq!(old.translation_mode, "inherit");
+        let dir = tempfile::tempdir().unwrap();
+        for (choice, expected) in [
+            ("inherit", None),
+            ("direct", Some("0")),
+            (" DEFERRED ", Some("1")),
+            ("auto", Some("auto")),
+            ("invalid", None),
+        ] {
+            let prefs = ExjinRuntimePrefs {
+                translation_mode: choice.into(),
+                ..ExjinRuntimePrefs::default()
+            };
+            std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&prefs).unwrap()).unwrap();
+            let mut cmd = std::process::Command::new("unused-test-command");
+            apply_runtime_prefs_env(&mut cmd, dir.path());
+            let actual = cmd.get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("LARP_DEFER_LISTS"))
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str());
+            assert_eq!(actual, expected, "{choice}");
+        }
+    }
+
 }
