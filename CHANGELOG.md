@@ -9,7 +9,7 @@ Published as a GitHub pre-release. The uploaded Windows assets' SHA-256 digests 
 - Align native telemetry schema and parser; report measured metrics separately from estimates and unknowns. Harden topology parsing and filesystem root checks.
 - Restrict automatic persistent NVIDIA profile writes to explicit opt-in. Tighten updater checksum and redirect handling; retain stable-channel filtering, manual pre-release downloads and read-only PortWatch status.
 - Preserve graphics defaults, cache identities and all 184 original packaged replacement shaders; no blanket cache deletion.
-- Four automated validation jobs passed; package checks verified original shaders. The WARP diagnostic still reproduced a software-renderer access violation. Physical GPU performance, visual quality and broad hardware compatibility remain unqualified for this version.
+- Four automated validation jobs passed; package checks verified original shaders. The WARP diagnostic still reproduced a software-renderer access violation. Physical gameplay was tested by the owner on an RTX 3050 Laptop 6 GB: improved visuals at full texture detail, 1080p DLSS Performance with XeSS 2×, 15–17 native FPS driving, 17–19 idle, 4.8–5.1 GB observed VRAM, and smooth perceived gameplay with no noticeable lag in latest feedback. Earlier frame-time spikes and occasional distant road/water-like artifacts remain investigation leads; wider hardware and controlled benchmark qualification are pending. See the [owner playtest](README.md#physical-gameplay-test--29-december-2026).
 
 ## 0.1.9 — EXJIN Stability & Streaming Candidate
 

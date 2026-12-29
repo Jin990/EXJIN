@@ -24,10 +24,39 @@ The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by
 - **Safer updates and local files:** stable-channel filtering, stricter checksum and redirect policy, cache safeguards and explicit opt-in before automatic persistent NVIDIA profile writes. PortWatch remains read-only pending a verified API; the beta-channel toggle is informational, so pre-releases still require manual download.
 - **Compatibility:** original replacement shaders preserved, existing cache identities retained, graphics defaults not deliberately reduced. Keep compatible caches and do not clear them simply because the version changes.
 
+### Physical gameplay test — 29 December 2026
+
+**Owner-reported result: improved graphics quality, decent playable FPS and smooth perceived gameplay, with no noticeable lag in the latest feedback.** This was achieved on a budget 6 GB laptop GPU with full texture detail rather than reduced texture quality. No widespread texture flicker was reported.
+
+| Tested hardware / settings | Configuration |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3050 Laptop, 6 GB VRAM |
+| CPU / RAM | Intel Core i5-13420H, 16 GB system RAM |
+| Console / output | Series S, 1920 × 1080 |
+| Upscaling / frame generation | DLSS Performance, XeSS 2× |
+| Latency setting | NVIDIA Reflex On + Boost |
+| Texture detail / sharpness | Full / Sharp |
+| Draw distance | 80% |
+| Pedestrian / traffic density | 10% / 10% |
+| Motion blur / depth of field | Off / Off |
+
+| Owner-reported performance sample | Observation |
+| --- | --- |
+| Native FPS (idle) | 17–19 FPS |
+| Native FPS (driving) | 15–17 FPS |
+| Frame time | 64–70 ms; occasional recorded spikes of 114–205 ms |
+| 1% low / 0.1% low | 10–11 FPS / 6–10 FPS |
+| Observed VRAM | 4.8–5.1 GB |
+| Reported RAM reading | 4.8–4.9 GB (not total system usage verified) |
+| Visual quality | Great graphics, full texture detail, no widespread flicker |
+| Perceived smoothness | Playable and no noticeable lag in latest owner feedback |
+
+The earlier samples still showed intermittent frame-time spikes and an occasional distant road/water-like rendering artifact. The latest subjective report of no noticeable lag is not a claim that all frame-time spikes were eliminated. XeSS 2× improves displayed motion; the listed FPS figures are native, not measured generated output. This is a single-laptop playtest, not a controlled benchmark against v0.1.9, a guaranteed VRAM cap, or a universal hardware result. The practical priority is to preserve the improved visuals while further reducing long-frame tails.
+
 ### Qualification and known limitations
 
 - A separate Windows WARP software-rendering diagnostic again reproduced `c0000005` in the Microsoft D3D shader compiler. This is unresolved and does not prove the same failure on physical GPUs.
-- No matched-route physical GPU results for v0.1.10 are established here. No guaranteed FPS gain, VRAM reduction, flicker fix or universal compatibility is claimed.
+- The owner has physically tested v0.1.10 on an RTX 3050 Laptop (see above). Controlled matched-route comparisons, broader GPU testing and stable qualification are still outstanding; no guaranteed FPS gain, VRAM reduction or universal compatibility is claimed.
 - Windows is the primary target. Linux build validation does not establish gameplay support, and the published v0.1.10 assets are Windows-only.
 - For conservative testing, retain console/default advanced settings, start with runtime experiments Off, and compare the same route and graphics settings against v0.1.9. [See the testing guide](docs/development/testing.md).
 
