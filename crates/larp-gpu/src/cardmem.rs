@@ -379,6 +379,8 @@ pub(crate) struct Pressure {
     /// Frames in a row under pressure, and calm.
     hot: u32,
     calm: u32,
+    /// Clamped calm wall-clock milliseconds accumulated since the last reset.
+    calm_ms: u64,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
     /// Frames since the last lowering (saturating); `u32::MAX` once it was
@@ -435,6 +437,25 @@ const BOUNCE_FRAMES: u32 = 300;
 // pressure takes SUSTAINED_FRAMES + RAISE_FRAMES - 1 frames (307).
 const EMERGENCY_BOUNCE_FRAMES: u32 = 600;
 const MOST_BOUNCES: u32 = 3;
+// Minimum calm frames and per-frame elapsed cap for opt-in wall-clock recovery
+// (`LARP_CARD_RECOVER_MAX_MS`) so a single pause or stall never drops a level.
+const MIN_TIMED_LOWER_FRAMES: u32 = 60;
+const MAX_CALM_STEP_MS: u64 = 250;
+const MIN_RECOVER_MAX_MS: u64 = 2_000;
+const MAX_RECOVER_MAX_MS: u64 = 60_000;
+
+fn parse_recover_max_ms(raw: Option<&str>) -> Option<u64> {
+    let value = raw?.trim().parse::<u64>().ok()?;
+    if value == 0 {
+        return None;
+    }
+    Some(value.clamp(MIN_RECOVER_MAX_MS, MAX_RECOVER_MAX_MS))
+}
+
+fn recover_max_ms() -> Option<u64> {
+    static MAX_MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MAX_MS.get_or_init(|| parse_recover_max_ms(std::env::var("LARP_CARD_RECOVER_MAX_MS").ok().as_deref()))
+}
 
 impl Default for Pressure {
     fn default() -> Self {
@@ -445,11 +466,23 @@ impl Default for Pressure {
 impl Pressure {
     /// At level 0, with no lowering behind it.
     const NEW: Pressure = Pressure {
-        level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX, lowered_emergency: false,
+        level: 0, hot: 0, calm: 0, calm_ms: 0, bounces: 0, since_lower: u32::MAX, lowered_emergency: false,
     };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
+        self.step_with_elapsed(s, 0, None)
+    }
+
+    /// Steps by one frame's figures with an optional wall-clock calm cap.
+    /// All memory-budget, `has_room`, and bounce guards remain enforced; a
+    /// `None` cap keeps exact `LOWER_FRAMES << bounces` frame-counted recovery.
+    pub(crate) fn step_with_elapsed(
+        &mut self,
+        s: Sample,
+        elapsed_ms: u64,
+        max_recover_ms: Option<u64>,
+    ) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
         // The first raise undoes the last lowering. Use the same window for
         // both decisions so an expired lowering cannot count on a later raise.
@@ -466,6 +499,7 @@ impl Pressure {
         };
         if self.level < floor {
             self.calm = 0;
+            self.calm_ms = 0;
             self.hot += 1;
             if self.hot >= RAISE_FRAMES {
                 self.hot = 0;
@@ -486,11 +520,19 @@ impl Pressure {
         let has_room = matches!(s.card, CardPressure::Clear | CardPressure::FgReserve);
         if self.level == floor || (needs_room && !has_room) {
             self.calm = 0;
+            self.calm_ms = 0;
             return None;
         }
         self.calm += 1;
-        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
+        if max_recover_ms.is_some() {
+            self.calm_ms = self.calm_ms.saturating_add(elapsed_ms.min(MAX_CALM_STEP_MS));
+        }
+        let frame_ready = self.calm >= LOWER_FRAMES << self.bounces;
+        let time_ready = max_recover_ms
+            .is_some_and(|cap| self.calm >= MIN_TIMED_LOWER_FRAMES && self.calm_ms >= cap);
+        if self.level > 0 && (frame_ready || time_ready) {
             self.calm = 0;
+            self.calm_ms = 0;
             self.lowered_emergency = self.level >= EMERGENCY;
             self.level -= 1;
             self.since_lower = 0;
@@ -504,9 +546,10 @@ impl Pressure {
 static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
 /// The frame the pressure was last stepped in.
 static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-/// The pressure, cumulative refusal counts and observations since the last summary.
-static PRESSURE: Mutex<(Pressure, Refusals, BudgetWindow)> =
-    Mutex::new((Pressure::NEW, Refusals { budget: 0, space: 0 }, BudgetWindow::EMPTY));
+/// The pressure, cumulative refusal counts, observations since the last summary,
+/// and last tick timestamp for optional wall-clock recovery timing.
+static PRESSURE: Mutex<(Pressure, Refusals, BudgetWindow, Option<Instant>)> =
+    Mutex::new((Pressure::NEW, Refusals { budget: 0, space: 0 }, BudgetWindow::EMPTY, None));
 
 /// A brief spike or budget cut can be gone by the next summary (#1236, #1239).
 /// Adapted from hodenbaer's VODKA #1201 (1d8e69f1).
@@ -577,7 +620,11 @@ pub(crate) fn pressure_tick(frame: u64) {
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };
     let Some((budget_total, space_total, used, budget)) = crate::pager::pressure_sample() else { return };
-    let (p, seen, window) = &mut *g;
+    let (p, seen, window, last_tick) = &mut *g;
+    let now = Instant::now();
+    let elapsed_ms = last_tick
+        .replace(now)
+        .map_or(0, |prev| now.saturating_duration_since(prev).as_millis() as u64);
     let delta = seen.sample(budget_total, space_total);
     let refused = delta.budget.saturating_add(delta.space);
     // Without a usable budget, keep the pool size and count real refusals.
@@ -590,7 +637,12 @@ pub(crate) fn pressure_tick(frame: u64) {
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
     let prev_level = p.level;
-    let changed = p.step(Sample { refused: shortage, ram_held, pool_milli, card: pressure });
+    let recover_cap_ms = recover_max_ms();
+    let changed = p.step_with_elapsed(
+        Sample { refused: shortage, ram_held, pool_milli, card: pressure },
+        elapsed_ms,
+        recover_cap_ms,
+    );
     let level = p.level;
     if changed.is_some() {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
@@ -1883,5 +1935,55 @@ mod tests {
         assert_eq!(p.bounces, 1);
         assert!(run(&mut p, PRESSED, 10_000).is_empty());
         assert_eq!(p.bounces, 1);
+    }
+
+    #[test]
+    fn parse_recover_max_ms_validates_and_clamps() {
+        assert_eq!(parse_recover_max_ms(None), None);
+        assert_eq!(parse_recover_max_ms(Some("")), None);
+        assert_eq!(parse_recover_max_ms(Some("0")), None);
+        assert_eq!(parse_recover_max_ms(Some("abc")), None);
+        assert_eq!(parse_recover_max_ms(Some("500")), Some(MIN_RECOVER_MAX_MS));
+        assert_eq!(parse_recover_max_ms(Some(" 15000 ")), Some(15_000));
+        assert_eq!(parse_recover_max_ms(Some("120000")), Some(MAX_RECOVER_MAX_MS));
+    }
+
+    #[test]
+    fn opt_in_recover_max_ms_bounds_low_fps_recovery_without_dropping_safety_guards() {
+        // Default None keeps exact frame-counted backoff (1200 frames when bounced 3 times).
+        let mut default_p = bounced();
+        assert!(run(&mut default_p, CALM, (LOWER_FRAMES << MOST_BOUNCES) - 1).is_empty());
+        assert_eq!(default_p.step(CALM), Some(3));
+
+        // At 15 FPS (66 ms/frame) with a 15 s cap, recovery triggers after 228 calm frames (~15.05 s)
+        // instead of 1200 frames (~79 s), while respecting budget guards.
+        let mut timed = bounced();
+        let mut lowered = None;
+        for frame in 1..=250 {
+            lowered = timed.step_with_elapsed(CALM, 66, Some(15_000));
+            if lowered.is_some() {
+                assert_eq!(frame, 228);
+                break;
+            }
+        }
+        assert_eq!(lowered, Some(3));
+        assert_eq!(timed.calm_ms, 0);
+
+        // Single huge stall frame is clamped to MAX_CALM_STEP_MS and cannot bypass MIN_TIMED_LOWER_FRAMES.
+        let mut stalled = bounced();
+        for _ in 0..(MIN_TIMED_LOWER_FRAMES - 1) {
+            assert_eq!(stalled.step_with_elapsed(CALM, 30_000, Some(2_000)), None);
+        }
+        assert_eq!(stalled.step_with_elapsed(CALM, 30_000, Some(2_000)), Some(3));
+
+        // Memory pressure / missing room resets calm_ms so recovery never violates budget guards.
+        let mut blocked = bounced();
+        let no_room = Sample { pool_milli: 950, card: CardPressure::Margin, ..CALM };
+        for _ in 0..80 {
+            assert_eq!(blocked.step_with_elapsed(CALM, 200, Some(20_000)), None);
+        }
+        assert!(blocked.calm_ms > 0);
+        assert_eq!(blocked.step_with_elapsed(no_room, 200, Some(20_000)), None);
+        assert_eq!(blocked.calm_ms, 0);
     }
 }

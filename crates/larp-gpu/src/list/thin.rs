@@ -1181,9 +1181,10 @@ fn streaming_boost_cap() -> bool {
     *ENABLED.get_or_init(|| default_on_flag(std::env::var("LARP_THIN_BOOST_CAP_STREAMING").ok().as_deref()))
 }
 
-/// LARP_THIN_ADAPTIVE_SHED is independent of the legacy inline/priority
-/// policy. It only limits speculative work, on any size frame pool. As with
-/// BACKGROUND_MAX, early marking is needed to distinguish submission demand.
+/// LARP_THIN_ADAPTIVE_SHED only limits speculative work, on any size frame
+/// pool. As with BACKGROUND_MAX, it requires early marking
+/// (`LARP_THIN_EARLY_PRIORITY`, which defaults on) to distinguish submission
+/// demand; setting `LARP_THIN_EARLY_PRIORITY=0` disables it.
 fn adaptive_shed() -> Option<&'static AdaptiveShed> {
     static SHED: OnceLock<Option<AdaptiveShed>> = OnceLock::new();
     SHED.get_or_init(|| {
@@ -3269,8 +3270,12 @@ fn start() {
             "LARP_THIN_BACKGROUND_MAX needs the early priority (LARP_THIN_EARLY_PRIORITY): no cap for this run"
         );
     }
-    if !early_priority() && opt_in_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref()) {
-        tracing::warn!("LARP_THIN_ADAPTIVE_SHED needs LARP_THIN_EARLY_PRIORITY: disabled for this run");
+    if opt_in_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref()) {
+        if early_priority() {
+            tracing::info!("LARP_THIN_ADAPTIVE_SHED enabled (with LARP_THIN_EARLY_PRIORITY active)");
+        } else {
+            tracing::warn!("LARP_THIN_ADAPTIVE_SHED needs LARP_THIN_EARLY_PRIORITY: disabled for this run");
+        }
     }
     for i in 0..n {
         LIVE_WORKERS.fetch_add(1, AcqRel);

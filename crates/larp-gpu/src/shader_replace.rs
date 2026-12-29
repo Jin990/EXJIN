@@ -540,6 +540,15 @@ impl Replacements {
             larp_shader::emit::heap_view_slot(),
             crate::sampler::upscaler_bias_is_whole(),
         ) {
+            static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let reason = crate::sampler::upscaler_bias_skip_reason().unwrap_or("descriptor heap layout");
+                tracing::info!(
+                    hash = %format_args!("{:016x}", key.0.0),
+                    reason,
+                    "shader_replace: skipping packaged road replacement because the whole sharp upscaler bias or heap layout is not active"
+                );
+            }
             return None;
         }
         if !self.needs_sidecar(key, use_od) {
