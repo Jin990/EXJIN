@@ -1986,4 +1986,139 @@ mod tests {
         assert_eq!(blocked.step_with_elapsed(no_room, 200, Some(20_000)), None);
         assert_eq!(blocked.calm_ms, 0);
     }
+
+    #[test]
+    fn unset_recover_max_ms_matches_legacy_step_across_all_bounce_levels() {
+        for bounces in 0..=MOST_BOUNCES {
+            let mut legacy = Pressure { level: MOST_PRESSURE, bounces, ..Pressure::default() };
+            let mut explicit_none = legacy;
+            let expected = LOWER_FRAMES << bounces;
+            for frame in 1..=expected {
+                let a = legacy.step(CALM);
+                let b = explicit_none.step_with_elapsed(CALM, 250, None);
+                assert_eq!(a, b);
+                assert_eq!(explicit_none.calm_ms, 0);
+                assert_eq!(a, (frame == expected).then_some(MOST_PRESSURE - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn timed_recovery_handles_irregular_intervals_pauses_and_zero_elapsed() {
+        // Irregular frame times accumulate accurately without exceeding the cap early.
+        let pattern = [16, 85, 42, 120, 33, 180];
+        let mut p = bounced();
+        let mut total_ms = 0u64;
+        let mut dropped_at = None;
+        for frame in 1..=400usize {
+            let dt = pattern[(frame - 1) % pattern.len()];
+            total_ms += dt;
+            if let Some(level) = p.step_with_elapsed(CALM, dt, Some(10_000)) {
+                assert_eq!(level, 3);
+                dropped_at = Some((frame, total_ms));
+                break;
+            }
+        }
+        let (frame, elapsed) = dropped_at.expect("irregular intervals should recover");
+        assert!(frame >= MIN_TIMED_LOWER_FRAMES as usize);
+        assert!(elapsed >= 10_000 && elapsed < 10_200, "elapsed={elapsed}");
+        assert_eq!(p.calm_ms, 0);
+
+        // Extreme pause / u64::MAX elapsed clamps cleanly to MAX_CALM_STEP_MS with no overflow.
+        let mut paused = bounced();
+        for _ in 0..(MIN_TIMED_LOWER_FRAMES - 1) {
+            assert_eq!(paused.step_with_elapsed(CALM, u64::MAX, Some(2_000)), None);
+        }
+        assert_eq!(paused.calm_ms, u64::from(MIN_TIMED_LOWER_FRAMES - 1) * MAX_CALM_STEP_MS);
+        assert_eq!(paused.step_with_elapsed(CALM, 5_000, Some(2_000)), Some(3));
+        assert_eq!(paused.calm_ms, 0);
+
+        // Zero elapsed falls back cleanly to exact LOWER_FRAMES << bounces.
+        let mut zero_dt = bounced();
+        for _ in 0..((LOWER_FRAMES << MOST_BOUNCES) - 1) {
+            assert_eq!(zero_dt.step_with_elapsed(CALM, 0, Some(2_000)), None);
+        }
+        assert_eq!(zero_dt.calm_ms, 0);
+        assert_eq!(zero_dt.step_with_elapsed(CALM, 0, Some(2_000)), Some(3));
+    }
+
+    #[test]
+    fn timed_recovery_respects_insufficient_memory_sustained_pressure_and_rebounds() {
+        // Sustained pressure pins at/above each floor regardless of wall-clock time.
+        for (start, card, floor) in [
+            (MOST_PRESSURE, CardPressure::OverBudget, MOST_PRESSURE),
+            (EMERGENCY, CardPressure::Sustained, EMERGENCY),
+            (CARD_OVER, CardPressure::Margin, CARD_OVER),
+            (CARD_OVER, CardPressure::FgReserve, CARD_OVER),
+        ] {
+            let mut p = Pressure { level: start, bounces: MOST_BOUNCES, ..Pressure::default() };
+            let held = Sample { card, ..CALM };
+            for _ in 0..500 {
+                assert_eq!(p.step_with_elapsed(held, 200, Some(2_000)), None);
+                assert_eq!(p.level, floor);
+                assert_eq!(p.calm_ms, 0);
+            }
+        }
+
+        // Busy pool with unknown budget or refused allocations resets calm_ms and holds at floor.
+        for (start, blocker) in [
+            (MOST_PRESSURE, Sample { pool_milli: 950, card: CardPressure::Unknown, ..CALM }),
+            (CARD_OVER, Sample { refused: 1, ram_held: true, card: CardPressure::Clear, ..CALM }),
+            (MOST_PRESSURE, Sample { refused: 1, ram_held: false, card: CardPressure::Clear, ..CALM }),
+        ] {
+            let mut p = Pressure { level: start, bounces: MOST_BOUNCES, ..Pressure::default() };
+            for _ in 0..50 {
+                assert_eq!(p.step_with_elapsed(CALM, 100, Some(8_000)), None);
+            }
+            assert!(p.calm_ms > 0);
+            assert_eq!(p.step_with_elapsed(blocker, 100, Some(8_000)), None);
+            assert_eq!(p.calm_ms, 0);
+        }
+
+        // FgReserve allows recovery down to CARD_OVER (2), then holds safely.
+        let mut fg = Pressure { level: MOST_PRESSURE, bounces: MOST_BOUNCES, ..Pressure::default() };
+        let fg_sample = Sample { pool_milli: 950, card: CardPressure::FgReserve, ..CALM };
+        let mut steps = Vec::new();
+        for _ in 0..500 {
+            if let Some(level) = fg.step_with_elapsed(fg_sample, 66, Some(4_000)) {
+                steps.push(level);
+            }
+        }
+        assert_eq!(steps, [3, CARD_OVER]);
+        assert_eq!(fg.calm_ms, 0);
+
+        // Repeated pressure rebounds clear calm_ms, increment bounces up to MOST_BOUNCES,
+        // and still recover cleanly one level at a time once calm holds.
+        let mut rebound = Pressure::default();
+        for _ in 0..(RAISE_FRAMES * MOST_PRESSURE) {
+            rebound.step_with_elapsed(PRESSED, 66, Some(4_000));
+        }
+        assert_eq!((rebound.level, rebound.bounces), (MOST_PRESSURE, 0));
+        let mut lowered = None;
+        for _ in 0..100 {
+            lowered = rebound.step_with_elapsed(CALM, 66, Some(4_000));
+            if lowered.is_some() {
+                break;
+            }
+        }
+        assert_eq!(lowered, Some(3));
+        for _ in 0..20 {
+            assert_eq!(rebound.step_with_elapsed(CALM, 66, Some(4_000)), None);
+        }
+        assert!(rebound.calm_ms > 0);
+        for _ in 0..RAISE_FRAMES {
+            rebound.step_with_elapsed(PRESSED, 66, Some(4_000));
+        }
+        assert_eq!((rebound.level, rebound.bounces, rebound.calm_ms), (4, 1, 0));
+
+        // Safe full step-down 4 -> 3 -> 2 -> 1 -> 0 happens one level per calm window.
+        let mut chain = Vec::new();
+        for _ in 0..600 {
+            if let Some(level) = rebound.step_with_elapsed(CALM, 66, Some(4_000)) {
+                chain.push(level);
+            }
+        }
+        assert_eq!(chain, [3, 2, 1, 0]);
+        assert_eq!(rebound.calm_ms, 0);
+    }
 }
