@@ -2,13 +2,77 @@
 
 [Latest stable release](https://github.com/Jin990/EXJIN/releases/latest) · [Report an issue](https://github.com/Jin990/EXJIN/issues)
 
-EXJIN (formerly EX Vodka) is an unofficial experimental fork of VODKA v0.9.2 by **skuza and the original contributors**. The goal is to improve compatibility, performance and stability without replacing your existing VODKA installation. No game files are included. This is not affiliated with the original project or the game's publisher.
+EXJIN is an independently developed, experimental open-source PC compatibility layer and launcher, originally built on VODKA v0.9.2 by **skuza and the original contributors**, with subsequent EXJIN-specific optimization, stability, rendering, memory and user-interface development. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
-## v0.1.8 Beta — Premium UI & Performance Update
+## v0.1.9 — Stability & Streaming (validated beta candidate)
 
-The current development version is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download the beta manually from [Releases](https://github.com/Jin990/EXJIN/releases) once its checked binary assets are available. The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
+EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **The source and binary publication for v0.1.9 is pending; the public v0.1.8 beta remains available until the matching v0.1.9 source and verified assets are published.**
+
+### What's improved in v0.1.9
+
+- Presets no longer overwrite experimental engine overrides, console selection, frame generation or resolution. Legacy preset override detection and explicit reset are available.
+- Fixed refused/incomplete mip growth retry behavior, heap-release accounting and VRAM fit reporting.
+- Restored pipeline cache identity compatibility; existing compatible shaders and pipelines can be reused without a mandatory cache wipe.
+- Improved process-scoped NVIDIA compiler-thread detection and frame-time diagnostics.
+- Optional memory recovery and D16_S8 depth-bias correction remain disabled by default until qualified on hardware.
+- Existing premium UI, eight themes and original 184 packaged replacement shaders are retained.
+
+### Physical gameplay test — 29 December 2026
+
+**Playable on the owner’s 6 GB RTX 3050 Laptop with console-default advanced settings, DLSS Performance and XeSS 2× frame generation.** The owner reported good gameplay at Performance and Balanced upscaling, with lower perceived smoothness when FG was disabled. This is a limited test, not a universally validated performance claim.
+
+| Hardware | Configuration |
+| --- | --- |
+| GPU / driver | NVIDIA RTX 3050 Laptop, 6001 MiB reported, driver 621.47 |
+| CPU / RAM | Intel Core i5-13420H, 16 GB DDR5-4800, 12 logical processors |
+| OS / output | Windows 11, 1680 × 1050 |
+| Recommended tested starting point | Series S, DLSS Performance, XeSS 2×, Reflex On + Boost |
+| Visual settings | Half texture detail, draw 70%, pedestrians 10%, traffic 10%, advanced settings at Console/default |
+
+The owner reported no major gameplay issue in the initial runs. The heavier manually customized quality profile was noticeably worse indoors: **approximately 11–13 real FPS and 5.8–6.2 GB observed VRAM**, with perceived input delay. It used full texture detail, 100% draw distance, 40% pedestrian and traffic densities, multiple non-default medium/high engine overrides, manual mip bias −1, and DLSS 2× FG in the final exported configuration. This is not evidence that the unmodified Quality preset alone causes the slowdown.
+
+| Final heavy-profile diagnostic | Observed result |
+| --- | --- |
+| Version | Both launcher and runtime 0.1.9, build `27480f187943-20261229114608` |
+| Recent hitch sample (20 entries near shutdown) | 89.4–112.1 ms real frame intervals; mean 98.4 ms |
+| Deferred list wait | 34.7–60.9 ms; mean 47.2 ms |
+| Inline translation / worker sleep | Mean 27.3 / 19.7 ms |
+| Pipeline wait in those hitches | 0 ms |
+| Shader cache | 24,289 hits, 0 misses, 0 store failures |
+| Pipeline cache | 6,687 loaded with blobs; 99,819 startup entries skipped with blobs |
+| RAM pressure | Graphics preload paused at 3,881 MiB headroom (4,096 MiB floor); 15,169 preloads skipped |
+| DXIL memory shed | 770.7 MB across three logged batches |
+
+The diagnostic export retains detailed runtime lines for the latest attempt only, not complete frame-by-frame statistics for all earlier runs. The FG-on/off and Performance/Balanced observations are owner-reported, and the late heavy-profile hitch sample is not a whole-session average. Exact earlier FPS and VRAM ranges are not established by this export. The software-rendering WARP issue remains separately unresolved; other physical GPUs and Linux gameplay are not yet qualified.
+
+### Recommended v0.1.9 starting settings
+
+| Setting | 6 GB tested starting point | 8 GB suggested | 12–16+ GB suggested |
+| --- | --- | --- | --- |
+| Console | Series S | Series S initially | Series X |
+| Output | 1680 × 1050 | 1920 × 1080 | 2560 × 1440 initially |
+| Upscaling | DLSS Performance; Balanced if headroom | Supported Balanced mode | Supported Quality mode |
+| Texture detail | Half / 1 level down | Full if headroom | Full |
+| Draw distance | 70% | 80% | 100% |
+| Pedestrian / traffic | 10% / 10% | 50% / 50% | 75–100% / 75–100% |
+| Engine overrides / manual mip bias | Console/default / 0 | Console/default / 0 | Console/default / 0 |
+| Frame generation | XeSS 2× optional; turn off if VRAM pressure | Supported 2× optional | Supported FG optional |
+| Ray reconstruction | Off initially | Off initially | Optional on supported hardware |
+
+Higher-end settings are suggested starting points, not tested benchmarks. Frame generation improves displayed smoothness but does not raise simulation/rendering FPS; it may add latency. Keep VRAM headroom, use default texture bias, and avoid forcing untested overrides. Keep compatible caches. No game files are distributed.
+
+### Next development priorities
+
+- Investigate deferred-list scheduling, adaptive streaming and safe heap reuse on 6 GB GPUs; benchmark with matched routes and FG on/off.
+- Fix the updater progress overlay and make the Play Control Center graphics profile display read-only.
+- Improve separate opt-in beta updates, per-attempt diagnostics, cache preparation and selective cache cleanup.
+- Research a curated mod catalogue with compatibility, origin and integrity checks; no automatic execution of untrusted downloads.
+
+## Previously published v0.1.8 Beta — Premium UI & Performance Update
+
+The previous publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download the beta manually from [Releases](https://github.com/Jin990/EXJIN/releases) once its checked binary assets are available. The stable channel remains [v0.1.4 (legacy ExVodka)](https://github.com/Jin990/EXJIN/releases/tag/v0.1.4).
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
