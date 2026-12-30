@@ -94,13 +94,15 @@ pub struct TelemetryWindow {
     pub storage_queue_oldest_ms: Option<u64>,
     pub pending_texture_upgrades: Option<u64>,
     pub geometry_uploaded_mb: Option<f64>,
-    // Reproducibility / explicit window identity & boundary metadata.
+    // Reproducibility / explicit window identity & boundary metadata (MK 0519643+).
     pub window_index: usize,
     pub window_id: Option<String>,
     pub sample_count: u64,
     pub start_frame: Option<u64>,
     pub end_frame: Option<u64>,
     pub window_kind: &'static str,
+    pub build_fingerprint: Option<String>,
+    pub session_id: Option<String>,
     pub startup_likely: bool,
     pub low_sample_count: bool,
     /// True ONLY when explicit `window_id` or `(start_frame, end_frame)` boundaries duplicate a prior window.
@@ -182,7 +184,7 @@ fn classify_bottleneck(w: &TelemetryWindow) -> String {
     }
 }
 
-/// Parses one MK `exjin-pulse` (v0.1.10–v0.1.12) or legacy `exjin` telemetry line.
+/// Parses one MK `exjin-pulse` (v0.1.10–v0.1.12+) or legacy `exjin` telemetry line.
 /// Missing or `unknown` fields always remain `None`, never fabricated zeroes.
 /// Measured zero values (e.g. `shared_gpu_mem_mb=0`) are preserved as `Some(0)`.
 pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
@@ -204,10 +206,17 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
             }
         })
     };
+    let str_opt = |k: &str| {
+        kv.get(k)
+            .filter(|v| !is_missing(v) && !v.is_empty())
+            .map(|s| (*s).to_owned())
+    };
     let bool_opt = |k: &str| kv.get(k).map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let frames = u64_opt("frames")?;
-    let sample_count = u64_opt("sample_count").unwrap_or(frames);
+    let sample_count = u64_opt("window_samples")
+        .or_else(|| u64_opt("sample_count"))
+        .unwrap_or(frames);
     let native_fps = f64_opt("real_fps")?;
     let is_pulse_v2 = line.contains("exjin-pulse") || kv.contains_key("commit_free_min_mb");
     let format_version = if is_pulse_v2 { "exjin-pulse-v2" } else { "exjin-telemetry-v1" };
@@ -230,12 +239,13 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect())
         .unwrap_or_default();
 
-    let window_id = kv
-        .get("window_id")
-        .filter(|v| !is_missing(v) && !v.is_empty())
-        .map(|s| (*s).to_owned());
-    let start_frame = u64_opt("start_frame").or_else(|| u64_opt("frame_start"));
-    let end_frame = u64_opt("end_frame").or_else(|| u64_opt("frame_end"));
+    let window_id = str_opt("window_id");
+    let start_frame = u64_opt("window_start_frame")
+        .or_else(|| u64_opt("start_frame"))
+        .or_else(|| u64_opt("frame_start"));
+    let end_frame = u64_opt("window_end_frame")
+        .or_else(|| u64_opt("end_frame"))
+        .or_else(|| u64_opt("frame_end"));
     let explicit_mode = kv.get("window_mode").or_else(|| kv.get("window_type")).map(|s| s.to_ascii_lowercase());
     let explicit_warmup = bool_opt("warmup").unwrap_or(false)
         || bool_opt("startup").unwrap_or(false)
@@ -244,6 +254,7 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         Some("startup") => "startup",
         Some("warmup") => "warmup",
         Some("rolling") => "rolling",
+        Some("disjoint") => "disjoint",
         Some("independent") => "independent",
         _ if explicit_warmup => "warmup",
         _ => "unverified-boundaries",
@@ -311,6 +322,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         start_frame,
         end_frame,
         window_kind,
+        build_fingerprint: str_opt("build_fingerprint").or_else(|| str_opt("build_id")),
+        session_id: str_opt("session_id"),
         startup_likely: explicit_warmup,
         low_sample_count: sample_count < 60,
         duplicate_window: false,
@@ -681,6 +694,36 @@ exjin-pulse: window_id=w3 start_frame=550 end_frame=849 window_mode=independent 
         assert!(!r[3].overlapping_window);
         assert!(!r[3].duplicate_window);
         assert_eq!(r[3].window_kind, "independent");
+    }
+
+    #[test]
+    fn parses_mk_0519643_disjoint_window_and_diagnostic_scenario() {
+        let line = "INFO exjin-pulse: session telemetry snapshot telemetry=\"schema_version=1 controller_mode=experimental \
+            frames=600 real_fps=16.6 generated_fps=unknown displayed_fps=unknown p50_ms=66.4 p95_ms=75.2 p99_ms=78.1 \
+            gpu_exec_ms=unknown gpu_wait_ms=18.40 present_ms=21.27 residency_ms=1.10 \
+            vram_peak_mb=4920 vram_budget_min_mb=5120 shared_gpu_mem_mb=1319 \
+            fg_backend=none fg_mult=1 fg_reserve_mb=0 fg_memory_overhead_mb=unknown \
+            ram_free_min_mb=376 commit_free_min_mb=2048 process_working_set_mb=6200 process_commit_mb=17512 \
+            applied_actions=read_pool_trimmed window_id=2 window_samples=300 \
+            window_start_frame=301 window_end_frame=600 window_mode=disjoint warmup=false \
+            build_fingerprint=0519643 session_id=sess-20261230-a\"";
+        let w = parse_telemetry_line(line).expect("should parse MK 0519643 disjoint line");
+        assert_eq!(w.window_id.as_deref(), Some("2"));
+        assert_eq!(w.sample_count, 300);
+        assert_eq!(w.start_frame, Some(301));
+        assert_eq!(w.end_frame, Some(600));
+        assert_eq!(w.window_kind, "disjoint");
+        assert!(!w.startup_likely);
+        assert_eq!(w.native_fps, 16.6);
+        assert_eq!(w.present_ms, Some(21.27));
+        assert_eq!(w.shared_gpu_mem_mb, Some(1319));
+        assert_eq!(w.ram_free_min_mb, Some(376));
+        assert_eq!(w.process_commit_mb, Some(17512));
+        assert_eq!(w.gpu_exec_ms, None);
+        assert_eq!(w.fg_measured_overhead_mb, None);
+        assert_eq!(w.applied_actions, vec!["read_pool_trimmed"]);
+        assert_eq!(w.build_fingerprint.as_deref(), Some("0519643"));
+        assert_eq!(w.session_id.as_deref(), Some("sess-20261230-a"));
     }
 }
 

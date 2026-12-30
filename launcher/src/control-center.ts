@@ -115,6 +115,8 @@ interface TelemetryWindow {
   startFrame?: number | null
   endFrame?: number | null
   windowKind?: string
+  buildFingerprint?: string | null
+  sessionId?: string | null
   startupLikely?: boolean
   lowSampleCount?: boolean
   duplicateWindow?: boolean
@@ -392,10 +394,20 @@ function renderTelemetryBody(): string {
       ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping).</div>` : ''}
       ${w?.startupLikely || w?.lowSampleCount || w?.duplicateWindow || w?.overlappingWindow ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : ''].filter(Boolean).join(', ')}.</p>` : ''}
       ${w?.repeatedMetricsOnly ? `<p class="cc-muted">Note: identical consecutive metrics without explicit window ID/bounds — not proof of a duplicate window.</p>` : ''}
-      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}</p>` : ''}
+      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>` : ''}
+      ${w && (w.nativeFps < 24 || (w.presentMs != null && w.presentMs >= 10) || (w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512) || (w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024)) ? `
+        <div class="cc-banner warn" role="status">
+          ${[
+            w.nativeFps < 24 ? `Low native FPS (${w.nativeFps.toFixed(1)}): check pacing/pressure before enabling Frame Generation.` : '',
+            w.presentMs != null && w.presentMs >= 10 ? `Elevated presentation wait (${w.presentMs.toFixed(2)} ms).` : '',
+            w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512 ? `High shared GPU memory spill (${w.sharedGpuMemMb} MiB).` : '',
+            w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024 ? `Critical physical RAM headroom (${w.ramFreeMinMb} MiB free).` : '',
+          ].filter(Boolean).join(' ')}
+        </div>` : ''}
       ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
       ${w ? `<div class="cc-grid">${rows}</div>
+        <p class="cc-muted">Adapter VRAM values reflect driver/DXGI measurements, not internal pool estimates.</p>
         ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
         : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
@@ -412,7 +424,7 @@ function renderTelemetryBody(): string {
         <select class="input" id="cc-pref-policy">
           <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
           <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (observation-only logging)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve; streaming caps not yet applied)</option>
+          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve + read_pool_trimmed under pressure; streaming caps not yet applied)</option>
         </select>
       </div>
       <div class="cc-field">
@@ -429,7 +441,7 @@ function renderTelemetryBody(): string {
         <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
         <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
-      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Streaming cap enforcement · Live GPU timestamp export awaiting runtime integration · PortWatch API.</p>
+      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (awaiting verified runtime setting; gamma is not substituted) · Streaming cap enforcement · Live GPU timestamp export · PortWatch API.</p>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
       </div>
