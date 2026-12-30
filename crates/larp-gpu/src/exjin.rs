@@ -53,9 +53,10 @@ pub use memory_policy::{
     PressureState, ResidencyZone, ResourceBudgetCoordinator, can_reclaim_after_fence,
 };
 pub use pacing::{
-    Bottleneck, CpuTopology, FramePacingMode, PacingControls, PacingController, PolicyMode,
-    ScheduleAdvice, Thresholds, WorkerBudgetPlan, dominant_spike_cause, effective_code,
-    effective_from_code, resolve_pacing_controls,
+    Bottleneck, CpuTopology, FlowScheduler, FramePacingMode, LimiterOwner, PacingControls,
+    PacingController, PolicyMode, ScheduleAdvice, Thresholds, WorkerBudgetPlan,
+    dominant_spike_cause, effective_code, effective_from_code, resolve_pacing_controls,
+    skip_drain_flips,
 };
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};

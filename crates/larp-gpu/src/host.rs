@@ -23430,7 +23430,11 @@ impl Host {
                 if let Some(arrival) = arrival {
                     arrival.finish(entry, hr.0 == 0, &mut p.meter.gate);
                 }
-                if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {
+                if held > 1
+                    && hr.0 == 0
+                    && !crate::frame::adaptive_holding()
+                    && !crate::exjin::skip_drain_flips(xefg, crate::reflex::sl_limit_active())
+                {
                     drain_flips(&p.swap_chain, held);
                 }
                 if xefg {

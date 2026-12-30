@@ -82,6 +82,129 @@ impl FramePacingMode {
     }
 }
 
+/// Single explicit owner of frame-presentation pacing/limiting.
+/// Prevents redundant stacked waits across engine flip pacer, present gate,
+/// DXGI VSync hold, Frame Generation proxy, and Reflex limiter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LimiterOwner {
+    #[default]
+    None,
+    EngineFlipPacer,
+    DxgiVsync,
+    XessFgProxy,
+    DlssFgPacer,
+    ReflexLimit,
+    AdaptiveYield,
+}
+
+impl LimiterOwner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::EngineFlipPacer => "engine_flip_pacer",
+            Self::DxgiVsync => "dxgi_vsync",
+            Self::XessFgProxy => "xess_fg_proxy",
+            Self::DlssFgPacer => "dlss_fg_pacer",
+            Self::ReflexLimit => "reflex_limit",
+            Self::AdaptiveYield => "adaptive_yield",
+        }
+    }
+}
+
+/// Active EXJIN Flow deadline-prediction and spike-recovery state machine.
+/// Tracks sustainable native frame time using EWMA + bounded absolute deviation
+/// margin without imposing any artificial lower native FPS cap.
+#[derive(Clone, Debug)]
+pub struct FlowScheduler {
+    ewma_us: Option<f64>,
+    mad_us: f64,
+    calm_streak: u32,
+    spike_active: bool,
+    recover_calm_frames: u32,
+}
+
+impl Default for FlowScheduler {
+    fn default() -> Self {
+        Self::new(6)
+    }
+}
+
+impl FlowScheduler {
+    pub fn new(recover_calm_frames: u32) -> Self {
+        Self {
+            ewma_us: None,
+            mad_us: 0.0,
+            calm_streak: 0,
+            spike_active: false,
+            recover_calm_frames: recover_calm_frames.max(1),
+        }
+    }
+
+    /// Resets learned timing after device loss, mode switch, or prolonged stall.
+    pub fn reset(&mut self) {
+        self.ewma_us = None;
+        self.mad_us = 0.0;
+        self.calm_streak = 0;
+        self.spike_active = false;
+    }
+
+    /// Observes one native frame interval (`dt_us`) and returns the sustainable
+    /// deadline estimate (microseconds, `None` on invalid `0` interval).
+    /// Strictly informational/backpressure-oriented — never lowers target FPS.
+    pub fn observe_native_frame(&mut self, dt_us: u32) -> Option<f64> {
+        if dt_us == 0 {
+            return None;
+        }
+        let sample = f64::from(dt_us);
+        // Clamp extreme pause outliers (> 500 ms) from poisoning steady-state EWMA.
+        let bounded = sample.min(500_000.0);
+        match self.ewma_us {
+            None => {
+                self.ewma_us = Some(bounded);
+                self.mad_us = 0.0;
+                self.spike_active = false;
+                self.calm_streak = 0;
+            }
+            Some(prev) => {
+                let abs_err = (bounded - prev).abs();
+                let is_spike = sample >= (prev * 1.45).max(prev + 12_000.0);
+                if is_spike {
+                    self.spike_active = true;
+                    self.calm_streak = 0;
+                } else if self.spike_active {
+                    self.calm_streak = self.calm_streak.saturating_add(1);
+                    if self.calm_streak >= self.recover_calm_frames {
+                        self.spike_active = false;
+                    }
+                }
+                // Asymmetric smoothing: react moderately to sustained slowdown,
+                // keep single spikes from permanently inflating deadlines.
+                let alpha = if is_spike { 0.05 } else { 0.15 };
+                self.ewma_us = Some(prev + alpha * (bounded - prev));
+                self.mad_us = self.mad_us + 0.12 * (abs_err.min(40_000.0) - self.mad_us);
+            }
+        }
+        self.deadline_us()
+    }
+
+    /// Sustainable frame deadline estimate (`EWMA + bounded 1.5*MAD`), never capped below native pace.
+    pub fn deadline_us(&self) -> Option<f64> {
+        let ewma = self.ewma_us?;
+        let margin = (self.mad_us * 1.5).min(12_000.0);
+        Some(ewma + margin)
+    }
+
+    pub fn spike_active(&self) -> bool {
+        self.spike_active
+    }
+}
+
+/// Returns true when secondary DXGI `WaitForVBlank` flip draining would duplicate
+/// an active Frame Generation proxy or Reflex limiter wait.
+pub fn skip_drain_flips(fg_owns_flip: bool, sl_reflex_limit: bool) -> bool {
+    fg_owns_flip || sl_reflex_limit
+}
+
 /// Effective runtime controls computed for one frame or swap-chain creation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacingControls {
@@ -90,6 +213,7 @@ pub struct PacingControls {
     /// Optional swap-chain buffer hint (`[2, 4]`), applied only when
     /// `LARP_SWAPCHAIN_BUFFERS` and Streamline do not override buffer depth.
     pub swapchain_buffers_hint: Option<u32>,
+    pub owner: LimiterOwner,
     pub effective: &'static str,
 }
 
@@ -128,7 +252,12 @@ pub fn effective_from_code(code: u8) -> &'static str {
 }
 
 /// Resolves active limiter ownership and prevents conflicting dual-limiter stacking
-/// across NVIDIA/AMD/Intel, Frame Generation backends, and `LARP_SL_REFLEX_LIMIT`.
+/// across NVIDIA/AMD/Intel, Frame Generation backends, present gate, and `LARP_SL_REFLEX_LIMIT`.
+///
+/// In `Balanced` and `Adaptive` modes, when an external FG proxy or Reflex limiter owns
+/// presentation pacing, **both** `allow_adaptive_flip` and `allow_present_gate` yield so
+/// EXJIN Flow never stacks a redundant wait ahead of `Present()` / `xell_sleep()`.
+/// `Default` preserves exact upstream baseline flags verbatim.
 pub fn resolve_pacing_controls(
     mode: FramePacingMode,
     base_adaptive: bool,
@@ -143,21 +272,32 @@ pub fn resolve_pacing_controls(
             allow_adaptive_flip: base_adaptive,
             allow_present_gate: base_gate,
             swapchain_buffers_hint: None,
+            owner: if fg_owns_flip {
+                LimiterOwner::XessFgProxy
+            } else if sl_reflex_limit {
+                LimiterOwner::ReflexLimit
+            } else if base_adaptive {
+                LimiterOwner::EngineFlipPacer
+            } else {
+                LimiterOwner::None
+            },
             effective: "baseline",
         },
         FramePacingMode::Balanced => {
             if fg_owns_flip {
                 PacingControls {
                     allow_adaptive_flip: false,
-                    allow_present_gate: base_gate,
+                    allow_present_gate: false,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::XessFgProxy,
                     effective: "yielded_to_fg",
                 }
             } else if sl_reflex_limit {
                 PacingControls {
                     allow_adaptive_flip: false,
-                    allow_present_gate: base_gate,
+                    allow_present_gate: false,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::ReflexLimit,
                     effective: "yielded_to_reflex_limit",
                 }
             } else {
@@ -165,6 +305,7 @@ pub fn resolve_pacing_controls(
                     allow_adaptive_flip: true,
                     allow_present_gate: true,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::EngineFlipPacer,
                     effective: "flip_pacer",
                 }
             }
@@ -173,6 +314,13 @@ pub fn resolve_pacing_controls(
             allow_adaptive_flip: false,
             allow_present_gate: false,
             swapchain_buffers_hint: Some(2),
+            owner: if fg_owns_flip {
+                LimiterOwner::XessFgProxy
+            } else if sl_reflex_limit {
+                LimiterOwner::ReflexLimit
+            } else {
+                LimiterOwner::None
+            },
             effective: "low_latency_direct",
         },
         FramePacingMode::Adaptive => {
@@ -181,27 +329,31 @@ pub fn resolve_pacing_controls(
                     allow_adaptive_flip: base_adaptive,
                     allow_present_gate: base_gate,
                     swapchain_buffers_hint: None,
+                    owner: if base_adaptive { LimiterOwner::EngineFlipPacer } else { LimiterOwner::None },
                     effective: "fallback_missing_telemetry",
                 }
             } else if fg_owns_flip {
                 PacingControls {
                     allow_adaptive_flip: false,
-                    allow_present_gate: base_gate,
+                    allow_present_gate: false,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::XessFgProxy,
                     effective: "yielded_to_fg",
                 }
             } else if sl_reflex_limit {
                 PacingControls {
                     allow_adaptive_flip: false,
-                    allow_present_gate: base_gate,
+                    allow_present_gate: false,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::ReflexLimit,
                     effective: "yielded_to_reflex_limit",
                 }
             } else if adaptive_suppress_hold {
                 PacingControls {
                     allow_adaptive_flip: false,
-                    allow_present_gate: base_gate,
+                    allow_present_gate: false,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::AdaptiveYield,
                     effective: "adaptive_hold_yielded",
                 }
             } else if !base_adaptive {
@@ -209,6 +361,7 @@ pub fn resolve_pacing_controls(
                     allow_adaptive_flip: false,
                     allow_present_gate: base_gate,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::None,
                     effective: "adaptive_base_off",
                 }
             } else {
@@ -216,6 +369,7 @@ pub fn resolve_pacing_controls(
                     allow_adaptive_flip: true,
                     allow_present_gate: base_gate,
                     swapchain_buffers_hint: None,
+                    owner: LimiterOwner::EngineFlipPacer,
                     effective: "adaptive_balanced",
                 }
             }
@@ -729,15 +883,22 @@ mod tests {
         assert_eq!((def.allow_adaptive_flip, def.allow_present_gate, def.swapchain_buffers_hint), (true, false, None));
         assert_eq!(def.effective, "baseline");
 
-        // Balanced enables flip pacer + gate, but yields to FG or LARP_SL_REFLEX_LIMIT.
+        // Balanced enables flip pacer + gate, but yields BOTH to FG or LARP_SL_REFLEX_LIMIT.
         let bal = resolve_pacing_controls(FramePacingMode::Balanced, false, false, false, false, false, true);
-        assert_eq!((bal.allow_adaptive_flip, bal.allow_present_gate, bal.effective), (true, true, "flip_pacer"));
+        assert_eq!((bal.allow_adaptive_flip, bal.allow_present_gate, bal.owner, bal.effective), (true, true, LimiterOwner::EngineFlipPacer, "flip_pacer"));
         let bal_fg = resolve_pacing_controls(FramePacingMode::Balanced, true, true, true, false, false, true);
         assert!(!bal_fg.allow_adaptive_flip);
+        assert!(!bal_fg.allow_present_gate);
+        assert_eq!(bal_fg.owner, LimiterOwner::XessFgProxy);
         assert_eq!(bal_fg.effective, "yielded_to_fg");
         let bal_rl = resolve_pacing_controls(FramePacingMode::Balanced, true, true, false, true, false, true);
         assert!(!bal_rl.allow_adaptive_flip);
+        assert!(!bal_rl.allow_present_gate);
+        assert_eq!(bal_rl.owner, LimiterOwner::ReflexLimit);
         assert_eq!(bal_rl.effective, "yielded_to_reflex_limit");
+        assert!(skip_drain_flips(true, false));
+        assert!(skip_drain_flips(false, true));
+        assert!(!skip_drain_flips(false, false));
 
         // LowLatency disables blocking hold and present gate and hints 2 buffers.
         let ll = resolve_pacing_controls(FramePacingMode::LowLatency, true, true, false, false, false, false);
@@ -747,16 +908,46 @@ mod tests {
         // Adaptive falls back cleanly when telemetry is disabled.
         let fb = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, true, false);
         assert_eq!((fb.allow_adaptive_flip, fb.allow_present_gate, fb.effective), (true, true, "fallback_missing_telemetry"));
-        // Adaptive actively suppresses blocking hold when PresentBound/GpuBound is confirmed.
+        // Adaptive actively suppresses BOTH blocking hold and gate when PresentBound/GpuBound is confirmed.
         let sup = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, true, true);
         assert!(!sup.allow_adaptive_flip);
+        assert!(!sup.allow_present_gate);
+        assert_eq!(sup.owner, LimiterOwner::AdaptiveYield);
         assert_eq!(sup.effective, "adaptive_hold_yielded");
         let base_off = resolve_pacing_controls(FramePacingMode::Adaptive, false, true, false, false, false, true);
         assert!(!base_off.allow_adaptive_flip);
         assert_eq!(base_off.effective, "adaptive_base_off");
         let ok = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, false, true);
         assert!(ok.allow_adaptive_flip);
+        assert_eq!(ok.owner, LimiterOwner::EngineFlipPacer);
         assert_eq!(ok.effective, "adaptive_balanced");
+    }
+
+    #[test]
+    fn flow_scheduler_handles_v0113_rtx3050_profile_and_recovers() {
+        let mut flow = FlowScheduler::new(4);
+        assert_eq!(flow.observe_native_frame(0), None);
+        // Steady v0.1.13 baseline (~17.75 FPS = 56.34 ms).
+        for _ in 0..8 {
+            let dl = flow.observe_native_frame(56_340).expect("valid deadline");
+            assert!(dl >= 56_340.0);
+        }
+        assert!(!flow.spike_active());
+        // Recurring dip to ~12 FPS (83.3 ms) triggers spike_active without poisoning deadline.
+        let dl_after_spike = flow.observe_native_frame(83_300).unwrap();
+        assert!(flow.spike_active());
+        assert!(dl_after_spike < 75_000.0);
+        // Recovery hysteresis requires 4 consecutive calm frames.
+        for _ in 0..3 {
+            flow.observe_native_frame(56_340);
+            assert!(flow.spike_active());
+        }
+        flow.observe_native_frame(56_340);
+        assert!(!flow.spike_active());
+        // Device loss / mode switch resets cleanly.
+        flow.reset();
+        assert_eq!(flow.deadline_us(), None);
+        assert!(!flow.spike_active());
     }
 
     #[test]
