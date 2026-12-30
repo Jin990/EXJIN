@@ -121,6 +121,26 @@ pub struct TelemetrySnapshotV1 {
     pub gpu_exec_coverage_pct: Option<f64>,
     pub frame_pacing_mode: &'static str,
     pub frame_pacing_effective: &'static str,
+    // v0.1.14 additive diagnostics (strictly optional; None/"unknown" when unmeasured).
+    /// Spans dropped due to per-queue cap overflow (subset of `gpu_exec_dropped_spans`).
+    pub gpu_exec_overflow_drops: u64,
+    /// Marked command lists skipped at landing because timestamps were missing/mismatched.
+    pub gpu_exec_skipped_lists: u64,
+    /// DXGI adapter-wide `LOCAL` GPU memory usage (MiB), distinct from title pool `vram_peak_mb`.
+    pub adapter_vram_used_mb: Option<u32>,
+    /// DXGI adapter-wide `LOCAL` GPU memory budget (MiB), distinct from title pool `vram_budget_min_mb`.
+    pub adapter_vram_budget_mb: Option<u32>,
+    /// Adapter physical dedicated VRAM (MiB), `Some(0)` if UMA/zero, `None` before adapter query.
+    pub adapter_vram_dedicated_mb: Option<u32>,
+    /// XeSS FG proxy presents observed in this window (`None` when inactive).
+    pub xefg_presents: Option<u64>,
+    pub xefg_untagged: Option<u64>,
+    pub xefg_pauses: Option<u64>,
+    pub xefg_failed: Option<u64>,
+    pub xefg_sleep_ms: Option<f64>,
+    pub xefg_sleep_max_ms: Option<f64>,
+    pub xefg_last_result: Option<i32>,
+    pub xefg_last_enabled: Option<bool>,
 }
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
@@ -129,6 +149,14 @@ fn fmt_opt_u32(v: Option<u32>) -> String {
 
 fn fmt_opt_u64(v: Option<u64>) -> String {
     v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
+}
+
+fn fmt_opt_i32(v: Option<i32>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
+}
+
+fn fmt_opt_bool(v: Option<bool>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |b| b.to_string())
 }
 
 fn fmt_opt_f64_2(v: Option<f64>) -> String {
@@ -141,6 +169,14 @@ fn json_opt_u32(v: Option<u32>) -> String {
 
 fn json_opt_u64(v: Option<u64>) -> String {
     v.map_or_else(|| "null".to_owned(), |n| n.to_string())
+}
+
+fn json_opt_i32(v: Option<i32>) -> String {
+    v.map_or_else(|| "null".to_owned(), |n| n.to_string())
+}
+
+fn json_opt_bool(v: Option<bool>) -> String {
+    v.map_or_else(|| "null".to_owned(), |b| b.to_string())
 }
 
 fn json_opt_f64(v: Option<f64>) -> String {
@@ -199,7 +235,11 @@ impl TelemetrySnapshotV1 {
              gpu_exec_min_frame={} gpu_exec_max_frame={} \
              process_working_set_mb={} process_commit_mb={} \
              mean_ms={:.2} low_1pct_fps={} low_01pct_fps={} prep_ms={:.2} pso_wait_ms={:.2} \
-             spike_cause={} gpu_exec_coverage_pct={} frame_pacing_mode={} frame_pacing_effective={}",
+             spike_cause={} gpu_exec_coverage_pct={} frame_pacing_mode={} frame_pacing_effective={} \
+             gpu_exec_overflow_drops={} gpu_exec_skipped_lists={} \
+             adapter_vram_used_mb={} adapter_vram_budget_mb={} adapter_vram_dedicated_mb={} \
+             xefg_presents={} xefg_untagged={} xefg_pauses={} xefg_failed={} \
+             xefg_sleep_ms={} xefg_sleep_max_ms={} xefg_last_result={} xefg_last_enabled={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -262,6 +302,19 @@ impl TelemetrySnapshotV1 {
             cov,
             fp_mode,
             fp_eff,
+            self.gpu_exec_overflow_drops,
+            self.gpu_exec_skipped_lists,
+            fmt_opt_u32(self.adapter_vram_used_mb),
+            fmt_opt_u32(self.adapter_vram_budget_mb),
+            fmt_opt_u32(self.adapter_vram_dedicated_mb),
+            fmt_opt_u64(self.xefg_presents),
+            fmt_opt_u64(self.xefg_untagged),
+            fmt_opt_u64(self.xefg_pauses),
+            fmt_opt_u64(self.xefg_failed),
+            fmt_opt_f64_2(self.xefg_sleep_ms),
+            fmt_opt_f64_2(self.xefg_sleep_max_ms),
+            fmt_opt_i32(self.xefg_last_result),
+            fmt_opt_bool(self.xefg_last_enabled),
         )
     }
 
@@ -291,12 +344,16 @@ impl TelemetrySnapshotV1 {
              \"gpu_exec_ms\":{},\"compute_exec_ms\":{},\"gpu_exec_dropped_spans\":{},\
              \"gpu_exec_mode\":\"{}\",\"gpu_exec_alignment\":\"{}\",\"gpu_exec_incomplete\":{},\
              \"gpu_exec_span_count\":{},\"gpu_exec_contention_drops\":{},\
+             \"gpu_exec_overflow_drops\":{},\"gpu_exec_skipped_lists\":{},\
              \"gpu_exec_coverage_pct\":{},\
              \"gpu_exec_min_frame\":{},\"gpu_exec_max_frame\":{},\
              \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
+             \"adapter_vram_used_mb\":{},\"adapter_vram_budget_mb\":{},\"adapter_vram_dedicated_mb\":{},\
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
+             \"xefg_presents\":{},\"xefg_untagged\":{},\"xefg_pauses\":{},\"xefg_failed\":{},\
+             \"xefg_sleep_ms\":{},\"xefg_sleep_max_ms\":{},\"xefg_last_result\":{},\"xefg_last_enabled\":{},\
              \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
              \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
@@ -339,6 +396,8 @@ impl TelemetrySnapshotV1 {
             self.gpu_exec_incomplete,
             self.gpu_exec_span_count,
             self.gpu_exec_contention_drops,
+            self.gpu_exec_overflow_drops,
+            self.gpu_exec_skipped_lists,
             json_opt_f64(self.gpu_exec_coverage_pct),
             json_opt_u64(self.gpu_exec_min_frame),
             json_opt_u64(self.gpu_exec_max_frame),
@@ -348,10 +407,21 @@ impl TelemetrySnapshotV1 {
             json_opt_u32(self.vram_peak_mb),
             json_opt_u32(self.vram_budget_min_mb),
             json_opt_u32(self.shared_gpu_mem_mb),
+            json_opt_u32(self.adapter_vram_used_mb),
+            json_opt_u32(self.adapter_vram_budget_mb),
+            json_opt_u32(self.adapter_vram_dedicated_mb),
             json_escape(self.fg_backend),
             self.fg_effective_multiplier,
             json_opt_u32(self.fg_reserve_mb),
             json_opt_u32(self.fg_memory_overhead_mb),
+            json_opt_u64(self.xefg_presents),
+            json_opt_u64(self.xefg_untagged),
+            json_opt_u64(self.xefg_pauses),
+            json_opt_u64(self.xefg_failed),
+            json_opt_f64(self.xefg_sleep_ms),
+            json_opt_f64(self.xefg_sleep_max_ms),
+            json_opt_i32(self.xefg_last_result),
+            json_opt_bool(self.xefg_last_enabled),
             json_opt_u32(self.ram_free_min_mb),
             json_opt_u32(self.commit_free_min_mb),
             json_opt_u32(self.process_working_set_mb),
@@ -496,5 +566,49 @@ mod tests {
         assert!(json.contains("\"process_working_set_mb\":0"));
         assert!(json.contains("\"process_commit_mb\":null"));
         assert!(json.contains("\"applied_actions\":[\"observe_only\"]"));
+        assert!(line.contains("gpu_exec_overflow_drops=0"));
+        assert!(line.contains("gpu_exec_skipped_lists=0"));
+        assert!(line.contains("adapter_vram_used_mb=unknown"));
+        assert!(line.contains("adapter_vram_budget_mb=unknown"));
+        assert!(line.contains("adapter_vram_dedicated_mb=unknown"));
+        assert!(line.contains("xefg_presents=unknown"));
+        assert!(line.contains("xefg_last_result=unknown"));
+        assert!(line.contains("xefg_last_enabled=unknown"));
+        assert!(json.contains("\"gpu_exec_overflow_drops\":0"));
+        assert!(json.contains("\"gpu_exec_skipped_lists\":0"));
+        assert!(json.contains("\"adapter_vram_used_mb\":null"));
+        assert!(json.contains("\"xefg_presents\":null"));
+        assert!(json.contains("\"xefg_last_enabled\":null"));
+
+        let s2 = TelemetrySnapshotV1 {
+            gpu_exec_overflow_drops: 5,
+            gpu_exec_skipped_lists: 7,
+            adapter_vram_used_mb: Some(4912),
+            adapter_vram_budget_mb: Some(5280),
+            adapter_vram_dedicated_mb: Some(6001),
+            xefg_presents: Some(300),
+            xefg_untagged: Some(2),
+            xefg_pauses: Some(1),
+            xefg_failed: Some(0),
+            xefg_sleep_ms: Some(4.25),
+            xefg_sleep_max_ms: Some(11.5),
+            xefg_last_result: Some(0),
+            xefg_last_enabled: Some(true),
+            ..s
+        };
+        let line2 = s2.to_log_line();
+        assert!(line2.contains("gpu_exec_overflow_drops=5"));
+        assert!(line2.contains("gpu_exec_skipped_lists=7"));
+        assert!(line2.contains("adapter_vram_used_mb=4912"));
+        assert!(line2.contains("adapter_vram_budget_mb=5280"));
+        assert!(line2.contains("adapter_vram_dedicated_mb=6001"));
+        assert!(line2.contains("xefg_presents=300"));
+        assert!(line2.contains("xefg_sleep_ms=4.25"));
+        assert!(line2.contains("xefg_sleep_max_ms=11.50"));
+        assert!(line2.contains("xefg_last_result=0"));
+        assert!(line2.contains("xefg_last_enabled=true"));
+        let json2 = s2.to_json();
+        assert!(json2.contains("\"adapter_vram_used_mb\":4912"));
+        assert!(json2.contains("\"xefg_last_enabled\":true"));
     }
 }

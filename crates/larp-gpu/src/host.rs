@@ -22559,6 +22559,22 @@ impl Meter {
                 crate::exjin::register_queue_freq_provider(|q| {
                     host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
                 });
+                crate::exjin::register_xefg_telemetry_provider(crate::xefg::take_telemetry_delta);
+                crate::exjin::register_adapter_vram_provider(|| {
+                    let (used_mb, budget_mb) = card_memory_seen().map_or((None, None), |[budget, used]| {
+                        (
+                            Some((used >> 20).min(u64::from(u32::MAX)) as u32),
+                            Some((budget >> 20).min(u64::from(u32::MAX)) as u32),
+                        )
+                    });
+                    let dedicated_mb = adapter_memory_seen()
+                        .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32);
+                    crate::exjin::AdapterVramSnapshot {
+                        used_mb,
+                        budget_mb,
+                        dedicated_mb,
+                    }
+                });
                 let (vram_used_mb, vram_budget_mb) = crate::pager::pressure_sample()
                     .map_or((None, None), |(_, _, used, budget)| {
                         (

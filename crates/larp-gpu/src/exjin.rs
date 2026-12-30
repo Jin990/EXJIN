@@ -409,6 +409,70 @@ fn drain_gpu_exec_window(queue: usize, frames: u64, hz: u64) -> (GpuSpanWindow, 
     q.drain_window(frames, hz)
 }
 
+static GPU_EXEC_SKIPPED_LISTS: AtomicU64 = AtomicU64::new(0);
+
+/// Records a marked command list that could not emit a GPU execution span at landing.
+pub fn note_gpu_exec_skipped_list() {
+    if gpu_exec_enabled() {
+        GPU_EXEC_SKIPPED_LISTS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Per-window XeSS FG `PresentStatus` telemetry delta drained off-lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XefgTelemetryDelta {
+    pub presents: u64,
+    pub shown: u64,
+    pub generated: u64,
+    pub untagged: u64,
+    pub pauses: u64,
+    pub failed: u64,
+    pub sleep_us_total: u64,
+    pub sleep_max_us: u64,
+    pub last_result: Option<i32>,
+    pub last_enabled: Option<bool>,
+}
+
+/// Lock-free DXGI adapter-wide VRAM snapshot (distinct from title texture pool).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdapterVramSnapshot {
+    pub used_mb: Option<u32>,
+    pub budget_mb: Option<u32>,
+    pub dedicated_mb: Option<u32>,
+}
+
+pub type XefgTelemetryFn = fn() -> Option<XefgTelemetryDelta>;
+pub type AdapterVramFn = fn() -> AdapterVramSnapshot;
+
+static XEFG_TELEMETRY_FN: OnceLock<XefgTelemetryFn> = OnceLock::new();
+static ADAPTER_VRAM_FN: OnceLock<AdapterVramFn> = OnceLock::new();
+
+pub fn register_xefg_telemetry_provider(provider: XefgTelemetryFn) {
+    let _ = XEFG_TELEMETRY_FN.set(provider);
+}
+
+pub fn register_adapter_vram_provider(provider: AdapterVramFn) {
+    let _ = ADAPTER_VRAM_FN.set(provider);
+}
+
+/// Derives `(generated_fps, displayed_fps)` strictly from real measured
+/// `PresentStatus` counts relative to `native_fps`. Returns `(None, None)`
+/// whenever no frames were actually generated in the window.
+pub(crate) fn compute_fg_fps(
+    native_fps: f64,
+    presents: u64,
+    shown: u64,
+    generated: u64,
+) -> (Option<f64>, Option<f64>) {
+    if !native_fps.is_finite() || native_fps <= 0.0 || presents == 0 || generated == 0 {
+        return (None, None);
+    }
+    let denom = presents as f64;
+    let gen_fps = native_fps * (generated as f64 / denom);
+    let disp_fps = native_fps * (shown.max(presents) as f64 / denom);
+    (Some(gen_fps), Some(disp_fps))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostMemorySnapshot {
     pub ram_free_mb: Option<u32>,
@@ -781,11 +845,13 @@ fn pulse_producer() -> &'static PulseProducer {
                         let window_frames = report.summary.frames as u64;
                         let (gfx_win, gfx_contention) = drain_gpu_exec_window(0, window_frames, queue_hz[0]);
                         let (cmp_win, cmp_contention) = drain_gpu_exec_window(1, window_frames, queue_hz[1]);
-                        let gpu_exec_contention_drops = gfx_contention.saturating_add(cmp_contention);
-                        let gpu_exec_dropped_spans = gfx_win
+                        let gpu_exec_overflow_drops = gfx_win
                             .overflow_drops
-                            .saturating_add(cmp_win.overflow_drops)
+                            .saturating_add(cmp_win.overflow_drops);
+                        let gpu_exec_contention_drops = gfx_contention.saturating_add(cmp_contention);
+                        let gpu_exec_dropped_spans = gpu_exec_overflow_drops
                             .saturating_add(gpu_exec_contention_drops);
+                        let gpu_exec_skipped_lists = GPU_EXEC_SKIPPED_LISTS.swap(0, Ordering::Relaxed);
                         let gpu_exec_span_count = gfx_win.span_count.saturating_add(cmp_win.span_count);
                         let gpu_exec_min_frame = match (gfx_win.min_frame, cmp_win.min_frame) {
                             (Some(a), Some(b)) => Some(a.min(b)),
@@ -797,15 +863,35 @@ fn pulse_producer() -> &'static PulseProducer {
                         };
                         let gpu_on = gpu_exec_enabled();
                         let gpu_exec_mode = if gpu_on { "list_span_approx" } else { "disabled" };
-                        let gpu_exec_alignment = if gpu_on { "landed_window" } else { "none" };
-                        let gpu_exec_incomplete = gfx_win.incomplete || cmp_win.incomplete;
+                        let gpu_exec_alignment = if gpu_on { "recorded_frame_landed_window" } else { "none" };
+                        let gpu_exec_incomplete = gfx_win.incomplete || cmp_win.incomplete || gpu_exec_skipped_lists > 0;
+                        let adapter_vram = ADAPTER_VRAM_FN
+                            .get()
+                            .map(|f| f())
+                            .unwrap_or_default();
+                        let xefg_delta = XEFG_TELEMETRY_FN.get().and_then(|f| f());
+                        let (generated_fps, displayed_fps) = xefg_delta
+                            .map(|d| compute_fg_fps(report.summary.real_fps, d.presents, d.shown, d.generated))
+                            .unwrap_or((None, None));
+                        let (xefg_sleep_ms, xefg_sleep_max_ms) = xefg_delta.map_or((None, None), |d| {
+                            if d.presents > 0 {
+                                (
+                                    Some((d.sleep_us_total as f64 / d.presents as f64) / 1_000.0),
+                                    Some(d.sleep_max_us as f64 / 1_000.0),
+                                )
+                            } else {
+                                (None, None)
+                            }
+                        });
                         let res = RESERVE_CTRL
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
                             .unwrap_or_default();
                         let mem_action = mem_ctrl.step(MemorySample {
-                            vram_used_mb: report.summary.vram_used_mb_peak.unwrap_or(0),
-                            vram_effective_budget_mb: report.summary.vram_budget_mb_min.unwrap_or(0),
+                            // Prefer true DXGI adapter-wide usage/budget when available; do not
+                            // substitute the title's smaller internal pool for adapter VRAM.
+                            vram_used_mb: adapter_vram.used_mb.unwrap_or(0),
+                            vram_effective_budget_mb: adapter_vram.budget_mb.unwrap_or(0),
                             vram_shared_spill_mb: res.shared_used_mb.unwrap_or(0),
                             fg_reserve_mb: res.decision.net_reserve_mb,
                             ram_free_mb: report.summary.ram_free_mb_min,
@@ -814,8 +900,8 @@ fn pulse_producer() -> &'static PulseProducer {
                             ..MemorySample::default()
                         });
                         let budget_plan = budget_coord.plan(BudgetInput {
-                            vram_budget_mb: report.summary.vram_budget_mb_min,
-                            vram_used_mb: report.summary.vram_used_mb_peak,
+                            vram_budget_mb: adapter_vram.budget_mb,
+                            vram_used_mb: adapter_vram.used_mb,
                             shared_budget_mb: None,
                             shared_used_mb: res.shared_used_mb,
                             fg_net_reserve_mb: res.decision.net_reserve_mb,
@@ -881,8 +967,8 @@ fn pulse_producer() -> &'static PulseProducer {
                             window_mode: report.window_mode,
                             warmup: report.warmup,
                             native_fps: report.summary.real_fps,
-                            generated_fps: None, // No independent generated/presented frame counter yet.
-                            displayed_fps: None,
+                            generated_fps,
+                            displayed_fps,
                             p50_ms: f64::from(report.summary.p50_us) / 1e3,
                             p95_ms: f64::from(report.summary.p95_us) / 1e3,
                             p99_ms: f64::from(report.summary.p99_us) / 1e3,
@@ -907,6 +993,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             gpu_wait_ms: report.summary.avg_gpu_wait_us / 1e3,
                             present_ms: report.summary.avg_present_us / 1e3,
                             residency_ms: report.summary.avg_residency_us / 1e3,
+                            // Legacy keys retained for FK parser compatibility: reflect title texture pool.
                             vram_peak_mb: report.summary.vram_used_mb_peak,
                             vram_budget_min_mb: report.summary.vram_budget_mb_min,
                             shared_gpu_mem_mb: res.shared_used_mb,
@@ -934,6 +1021,19 @@ fn pulse_producer() -> &'static PulseProducer {
                             gpu_exec_coverage_pct,
                             frame_pacing_mode: fp_mode.as_str(),
                             frame_pacing_effective: fp_effective,
+                            gpu_exec_overflow_drops,
+                            gpu_exec_skipped_lists,
+                            adapter_vram_used_mb: adapter_vram.used_mb,
+                            adapter_vram_budget_mb: adapter_vram.budget_mb,
+                            adapter_vram_dedicated_mb: adapter_vram.dedicated_mb,
+                            xefg_presents: xefg_delta.map(|d| d.presents),
+                            xefg_untagged: xefg_delta.map(|d| d.untagged),
+                            xefg_pauses: xefg_delta.map(|d| d.pauses),
+                            xefg_failed: xefg_delta.map(|d| d.failed),
+                            xefg_sleep_ms,
+                            xefg_sleep_max_ms,
+                            xefg_last_result: xefg_delta.and_then(|d| d.last_result),
+                            xefg_last_enabled: xefg_delta.and_then(|d| d.last_enabled),
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
@@ -1228,5 +1328,21 @@ mod tests {
         assert_eq!(stale_hold_timeout_ms(300, f64::NAN), MIN_STALE_HOLD_TIMEOUT_MS);
         assert_eq!(stale_hold_timeout_ms(0, 15.0), MIN_STALE_HOLD_TIMEOUT_MS);
         assert_eq!(stale_hold_timeout_ms(3_600, 10.0), MAX_STALE_HOLD_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn compute_fg_fps_separates_native_and_never_fabricates_when_inactive() {
+        assert_eq!(compute_fg_fps(18.0, 0, 0, 0), (None, None));
+        assert_eq!(compute_fg_fps(18.0, 100, 100, 0), (None, None));
+        assert_eq!(compute_fg_fps(0.0, 100, 200, 100), (None, None));
+        assert_eq!(compute_fg_fps(f64::NAN, 100, 200, 100), (None, None));
+        // Full 2x generation.
+        let (gen_fps, disp) = compute_fg_fps(18.0, 100, 200, 100);
+        assert!((gen_fps.unwrap() - 18.0).abs() < 1e-6);
+        assert!((disp.unwrap() - 36.0).abs() < 1e-6);
+        // Partial generation (e.g. 50 of 100 frames generated 2x).
+        let (gen_p, disp_p) = compute_fg_fps(20.0, 100, 150, 50);
+        assert!((gen_p.unwrap() - 10.0).abs() < 1e-6);
+        assert!((disp_p.unwrap() - 30.0).abs() < 1e-6);
     }
 }

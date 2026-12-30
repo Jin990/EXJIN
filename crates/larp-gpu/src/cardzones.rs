@@ -220,6 +220,9 @@ struct Marks {
     /// The close measured its read-back ([`PROBE_EVERY`]): one more
     /// timestamp is behind those, taken after a read-back.
     probed: bool,
+    /// Engine frame number captured at recording/close time (`0` = unknown).
+    /// Avoids tagging landed spans with the relay thread's later frame counter.
+    frame: u64,
 }
 
 // SAFETY: the pointer is into a mapped buffer the struct owns.
@@ -246,7 +249,7 @@ impl OnList {
         self.key.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
-        (m.on, m.closed, m.probed) = (false, 0, false);
+        (m.on, m.closed, m.probed, m.frame) = (false, 0, false, 0);
     }
 }
 
@@ -338,6 +341,9 @@ fn marked(
             m.stamps = stamps(count);
             m.on = m.stamps.is_some();
         }
+        if m.on && m.frame == 0 {
+            m.frame = crate::frame::current();
+        }
     }
     if !m.on {
         return;
@@ -373,6 +379,9 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     let Some(stamps) = &m.stamps else {
         return;
     };
+    if m.frame == 0 {
+        m.frame = crate::frame::current();
+    }
     // One close in so many measures what the read-back takes: the same
     // read-back first, into the buffer's second half, and a timestamp
     // behind it. The read-back that counts then takes that timestamp too.
@@ -704,13 +713,20 @@ pub(crate) fn landed(queue: usize, list: &HostList, sent: Sending) {
 fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     let m = zones.marks();
     let Some(stamps) = m.stamps.as_ref().filter(|_| m.closed == m.marks.len() + 1) else {
+        if crate::exjin::gpu_exec_enabled() && !m.marks.is_empty() {
+            crate::exjin::note_gpu_exec_skipped_list();
+        }
         return;
     };
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
-    if crate::exjin::gpu_exec_enabled() && m.closed >= 2 {
-        crate::exjin::record_gpu_exec_span(queue, t[0], t[m.closed - 1], crate::frame::current());
+    if crate::exjin::gpu_exec_enabled() {
+        if m.closed >= 2 {
+            crate::exjin::record_gpu_exec_span(queue, t[0], t[m.closed - 1], m.frame);
+        } else if !m.marks.is_empty() {
+            crate::exjin::note_gpu_exec_skipped_list();
+        }
     }
     if times() {
         sum(queue, &m.marks, t);

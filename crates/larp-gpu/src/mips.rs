@@ -3949,6 +3949,7 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
             });
         }
         let Some((_, _, hosted)) = r.shown.clone() else {
+            crate::exjin::note_missing_resource();
             premise(PLACE, || format!("a resource object asked for at loaded handle {handle:#x}, which has no texture: refused"));
             return Err(AtHandle::Refused);
         };
@@ -3983,6 +3984,7 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
             AtHandle::Loaded(texture.clone(), hosted.rest().0 as u32)
         }
         None => {
+            crate::exjin::note_missing_resource();
             premise(PLACE, || format!("a resource object asked for at loaded handle {handle:#x}, whose texture the host did not make: refused"));
             object_gone(handle);
             AtHandle::Refused
