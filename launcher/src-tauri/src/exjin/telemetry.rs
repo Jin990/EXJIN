@@ -39,6 +39,11 @@ pub struct TelemetryWindow {
     pub generated_fps: Option<f64>,
     /// Final displayed frame rate (`native + generated`) when explicitly reported.
     pub displayed_fps: Option<f64>,
+    /// Optional 1% / 0.1% low FPS when explicitly emitted by the runtime.
+    pub low_1_fps: Option<f64>,
+    pub low_0_1_fps: Option<f64>,
+    /// Optional average real frame time (ms) when explicitly emitted by the runtime.
+    pub avg_ms: Option<f64>,
     pub p50_ms: Option<f64>,
     pub p95_ms: Option<f64>,
     pub p99_ms: Option<f64>,
@@ -148,6 +153,9 @@ pub struct SessionTelemetrySnapshot {
     pub window_count: usize,
     pub reproducible_window_count: usize,
     pub flagged_window_count: usize,
+    /// True when the runtime log reports a previously distrusted translation profile (MK 09fd44f deduplicates repeated warnings, never repairs distrust).
+    pub translation_profile_distrusted: bool,
+    pub translation_distrust_signature: Option<String>,
     pub latest: Option<TelemetryWindow>,
     pub recent: Vec<TelemetryWindow>,
     pub note: String,
@@ -287,6 +295,9 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         native_fps,
         generated_fps: f64_opt("generated_fps"),
         displayed_fps: f64_opt("displayed_fps"),
+        low_1_fps: f64_opt("low_1_fps").or_else(|| f64_opt("one_pct_low_fps")),
+        low_0_1_fps: f64_opt("low_0_1_fps").or_else(|| f64_opt("point_one_pct_low_fps")),
+        avg_ms: f64_opt("avg_ms").or_else(|| f64_opt("mean_ms")),
         p50_ms: f64_opt("p50_ms"),
         p95_ms: f64_opt("p95_ms"),
         p99_ms: f64_opt("p99_ms"),
@@ -448,6 +459,19 @@ pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
     windows
 }
 
+fn detect_translation_distrust(text: &str) -> (bool, Option<String>) {
+    for line in text.lines() {
+        if line.contains("shader cache: previously distrusted translation profile") {
+            let sig = line
+                .split_whitespace()
+                .find_map(|tok| tok.strip_prefix("signature="))
+                .map(|s| s.trim_matches(|c| matches!(c, '"' | ',' | ';')).to_owned());
+            return (true, sig);
+        }
+    }
+    (false, None)
+}
+
 /// Reads the most recent telemetry log from `log_dir` with staleness metadata.
 pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let mut newest: Option<(SystemTime, std::path::PathBuf)> = None;
@@ -487,6 +511,8 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             window_count: 0,
             reproducible_window_count: 0,
             flagged_window_count: 0,
+            translation_profile_distrusted: false,
+            translation_distrust_signature: None,
             latest: None,
             recent: Vec::new(),
             note: "No runtime log found yet. Enable EXJIN_TELEMETRY=1 (opt-in) to capture EXJIN Pulse summaries.".to_owned(),
@@ -505,6 +531,7 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         })
         .unwrap_or_default();
 
+    let (translation_profile_distrusted, translation_distrust_signature) = detect_translation_distrust(&text);
     let windows = parse_telemetry_log(&text, 24);
     let source_file = path.file_name().and_then(|n| n.to_str()).map(ToOwned::to_owned);
     if windows.is_empty() {
@@ -519,9 +546,15 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             window_count: 0,
             reproducible_window_count: 0,
             flagged_window_count: 0,
+            translation_profile_distrusted,
+            translation_distrust_signature,
             latest: None,
             recent: Vec::new(),
-            note: "Runtime log present, but no EXJIN_TELEMETRY=1 summaries were emitted.".to_owned(),
+            note: if translation_profile_distrusted {
+                "Runtime log reports a previously distrusted translation profile (source-bound cache keys active; warning deduplication does NOT repair distrust).".to_owned()
+            } else {
+                "Runtime log present, but no EXJIN_TELEMETRY=1 summaries were emitted.".to_owned()
+            },
         };
     }
 
@@ -562,6 +595,8 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         window_count: windows.len(),
         reproducible_window_count,
         flagged_window_count,
+        translation_profile_distrusted,
+        translation_distrust_signature,
         latest,
         recent: windows,
         note,
@@ -831,6 +866,20 @@ exjin-pulse: window_id=2 window_samples=1200 window_start_frame=1201 window_end_
         assert_eq!(windows[1].start_frame, Some(1201));
         assert_eq!(windows[1].end_frame, Some(2400));
         assert!(!windows[1].overlapping_window);
+    }
+
+    #[test]
+    fn detects_translation_distrust_and_parses_optional_low_fps() {
+        let log = "WARN shader cache: previously distrusted translation profile; using source-bound cache keys signature=deadbeef\n\
+INFO exjin-pulse: frames=300 real_fps=45.0 avg_ms=22.2 low_1_fps=31.5 low_0_1_fps=24.0 window_mode=disjoint window_id=1 window_samples=300";
+        let (distrusted, sig) = detect_translation_distrust(log);
+        assert!(distrusted);
+        assert_eq!(sig.as_deref(), Some("deadbeef"));
+        let w = parse_telemetry_line(log.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(w.avg_ms, Some(22.2));
+        assert_eq!(w.low_1_fps, Some(31.5));
+        assert_eq!(w.low_0_1_fps, Some(24.0));
+        assert_eq!(detect_translation_distrust("clean log"), (false, None));
     }
 }
 

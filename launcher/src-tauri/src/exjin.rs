@@ -46,6 +46,10 @@ pub struct ExjinRuntimePrefs {
     /// default and any deliberate external diagnostic override.
     #[serde(default = "default_translation_mode")]
     pub translation_mode: String,
+    /// Verified MK 09fd44f `EXJIN_PC_HEAP_MB` override (`"auto" | "32" | "64" | "128"`).
+    /// `"auto"` leaves the env var unset so adaptive sizing runs automatically.
+    #[serde(default = "default_pc_heap_mb")]
+    pub pc_heap_mb: String,
 }
 
 fn default_policy_mode() -> String {
@@ -56,11 +60,24 @@ fn default_translation_mode() -> String {
     "inherit".to_owned()
 }
 
+fn default_pc_heap_mb() -> String {
+    "auto".to_owned()
+}
+
 fn translation_env_value(mode: &str) -> Option<&'static str> {
     match mode {
         "direct" => Some("0"),
         "deferred" => Some("1"),
         "auto" => Some("auto"),
+        _ => None,
+    }
+}
+
+fn pc_heap_env_value(mode: &str) -> Option<&'static str> {
+    match mode {
+        "32" => Some("32"),
+        "64" => Some("64"),
+        "128" => Some("128"),
         _ => None,
     }
 }
@@ -76,6 +93,7 @@ impl Default for ExjinRuntimePrefs {
             adaptive_policy: default_policy_mode(),
             telemetry_window: DEFAULT_TELEMETRY_WINDOW,
             translation_mode: default_translation_mode(),
+            pc_heap_mb: default_pc_heap_mb(),
         }
     }
 }
@@ -91,6 +109,12 @@ pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
         "deferred" => "deferred".to_owned(),
         "auto" => "auto".to_owned(),
         _ => default_translation_mode(),
+    };
+    prefs.pc_heap_mb = match prefs.pc_heap_mb.trim() {
+        "32" => "32".to_owned(),
+        "64" => "64".to_owned(),
+        "128" => "128".to_owned(),
+        _ => default_pc_heap_mb(),
     };
     prefs.telemetry_window = prefs
         .telemetry_window
@@ -115,6 +139,9 @@ pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     let prefs = load_runtime_prefs(base);
     if let Some(mode) = translation_env_value(&prefs.translation_mode) {
         cmd.env("LARP_DEFER_LISTS", mode);
+    }
+    if let Some(heap) = pc_heap_env_value(&prefs.pc_heap_mb) {
+        cmd.env("EXJIN_PC_HEAP_MB", heap);
     }
     if prefs.telemetry_enabled {
         cmd.env("EXJIN_TELEMETRY", "1");
@@ -141,24 +168,36 @@ fn resolve_trusted_cache_dir(base: &Path) -> Reply<PathBuf> {
     Ok(cfg.paths.cache_dir)
 }
 
-fn resolve_trusted_mods_dir(base: &Path, use_extra: bool) -> Reply<PathBuf> {
+fn resolve_trusted_mod_destination(
+    base: &Path,
+    dest_kind: mod_import::ModDestinationKind,
+) -> Reply<(config::Config, PathBuf)> {
     let cfg = load_trusted_config(base)?;
-    let target = if use_extra {
-        if cfg.paths.mods_dir.as_os_str().is_empty() {
-            return Err("No extra mods folder is configured.".into());
+    let target = match dest_kind {
+        mod_import::ModDestinationKind::Extra => {
+            if cfg.paths.mods_dir.as_os_str().is_empty() {
+                return Err("No extra mods folder is configured.".into());
+            }
+            mods::validate_extra_dir(&cfg, &cfg.paths.mods_dir).map_err(|e| e.to_string())?
         }
-        mods::validate_extra_dir(&cfg, &cfg.paths.mods_dir).map_err(|e| e.to_string())?
-    } else {
-        let runner_dir = cfg
-            .paths
-            .larp_exe
-            .parent()
-            .filter(|p| p.is_absolute())
-            .ok_or_else(|| "Configure the EXJIN/VODKA runtime executable path first.".to_owned())?;
-        runner_dir.join("mods")
+        mod_import::ModDestinationKind::Default => {
+            let runner_dir = cfg
+                .paths
+                .larp_exe
+                .parent()
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| "Configure the EXJIN/VODKA runtime executable path first.".to_owned())?;
+            runner_dir.join("mods")
+        }
+        mod_import::ModDestinationKind::VisePlugin => {
+            mods::open_target(&cfg, "plugins").map_err(|e| e.to_string())?
+        }
+        mod_import::ModDestinationKind::ViseScript => {
+            mods::open_target(&cfg, "scripts").map_err(|e| e.to_string())?
+        }
     };
     cache::validate_safe_absolute_dir(&target, false)?;
-    Ok(target)
+    Ok((cfg, target))
 }
 
 #[tauri::command]
@@ -256,8 +295,15 @@ pub async fn exjin_import_local_mod(
         if updater::busy() {
             return Err("Wait for the active update to finish before importing local mods.".into());
         }
-        let trusted_dst = resolve_trusted_mods_dir(&state.base, request.use_extra_mods_dir)?;
-        mod_import::import_local_mod_into(&request, &trusted_dst)
+        let dest_kind = if request.destination_kind == mod_import::ModDestinationKind::Default && request.use_extra_mods_dir {
+            mod_import::ModDestinationKind::Extra
+        } else {
+            request.destination_kind
+        };
+        let (_cfg, trusted_dst) = resolve_trusted_mod_destination(&state.base, dest_kind)?;
+        let mut req = request;
+        req.destination_kind = dest_kind;
+        mod_import::import_local_mod_into(&req, &trusted_dst)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -267,12 +313,20 @@ pub async fn exjin_import_local_mod(
 pub async fn exjin_preview_local_mod(
     state: State<'_, Launcher>,
     source_path: String,
-    use_extra_mods_dir: bool,
+    destination_kind: Option<mod_import::ModDestinationKind>,
+    use_extra_mods_dir: Option<bool>,
 ) -> Reply<mod_import::LocalModPreview> {
     let base = state.base.clone();
+    let dest_kind = destination_kind.unwrap_or_else(|| {
+        if use_extra_mods_dir.unwrap_or(false) {
+            mod_import::ModDestinationKind::Extra
+        } else {
+            mod_import::ModDestinationKind::Default
+        }
+    });
     tauri::async_runtime::spawn_blocking(move || {
-        let trusted_dst = resolve_trusted_mods_dir(&base, use_extra_mods_dir)?;
-        mod_import::preview_local_mod_into(&source_path, &trusted_dst)
+        let (_cfg, trusted_dst) = resolve_trusted_mod_destination(&base, dest_kind)?;
+        mod_import::preview_local_mod_into(&source_path, &trusted_dst, dest_kind)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -281,8 +335,8 @@ pub async fn exjin_preview_local_mod(
 #[tauri::command]
 pub async fn exjin_uninstall_local_mod(
     state: State<'_, Launcher>,
-    file_name: String,
-    use_extra_mods_dir: bool,
+    target_path: String,
+    folder_kind: mod_import::ModDestinationKind,
     confirmed: bool,
 ) -> Reply<mod_import::LocalModUninstallResult> {
     let state = state.inner().clone();
@@ -294,8 +348,27 @@ pub async fn exjin_uninstall_local_mod(
         if updater::busy() {
             return Err("Wait for the active update to finish before uninstalling mods.".into());
         }
-        let trusted_dst = resolve_trusted_mods_dir(&state.base, use_extra_mods_dir)?;
-        mod_import::uninstall_local_mod_in(&trusted_dst, &file_name, confirmed)
+        let (cfg, trusted_root) = resolve_trusted_mod_destination(&state.base, folder_kind)?;
+        let candidate = PathBuf::from(target_path.trim());
+        // Bind uninstall strictly to an exact live entry returned by mods::list(&cfg).
+        let listing = mods::list(&cfg);
+        let matched = match folder_kind {
+            mod_import::ModDestinationKind::Default | mod_import::ModDestinationKind::Extra => {
+                listing.mods.iter().any(|m| m.path == candidate)
+            }
+            mod_import::ModDestinationKind::VisePlugin => listing
+                .vise
+                .as_ref()
+                .is_some_and(|v| v.plugins.iter().any(|p| p.path == candidate)),
+            mod_import::ModDestinationKind::ViseScript => listing
+                .vise
+                .as_ref()
+                .is_some_and(|v| v.scripts.iter().any(|s| s.path == candidate)),
+        };
+        if !matched {
+            return Err("Selected mod entry no longer exists in that loader directory. Refresh and try again.".into());
+        }
+        mod_import::uninstall_exact_mod_file(&trusted_root, &candidate, folder_kind, confirmed)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -392,15 +465,18 @@ mod tests {
         assert_eq!(def.adaptive_policy, "off");
         assert_eq!(def.telemetry_window, 300);
         assert_eq!(def.translation_mode, "inherit");
+        assert_eq!(def.pc_heap_mb, "auto");
 
         let weird = sanitize_prefs(ExjinRuntimePrefs {
             telemetry_enabled: true,
             adaptive_policy: "UNKNOWN_MODE".into(),
             telemetry_window: 5,
             translation_mode: "unrecognized".into(),
+            pc_heap_mb: "16".into(),
         });
         assert_eq!(weird.adaptive_policy, "off");
         assert_eq!(weird.translation_mode, "inherit");
+        assert_eq!(weird.pc_heap_mb, "auto");
         assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..def.clone() }).adaptive_policy, "observe");
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "experimental".into(), ..def }).adaptive_policy, "experimental");
@@ -411,6 +487,7 @@ mod tests {
             r#"{"telemetryEnabled":true,"adaptivePolicy":"observe","telemetryWindow":300}"#,
         ).unwrap();
         assert_eq!(old.translation_mode, "inherit");
+        assert_eq!(old.pc_heap_mb, "auto");
         let dir = tempfile::tempdir().unwrap();
         for (choice, expected) in [
             ("inherit", None),
@@ -431,6 +508,26 @@ mod tests {
                 .and_then(|(_, value)| value)
                 .and_then(|value| value.to_str());
             assert_eq!(actual, expected, "{choice}");
+        }
+        for (heap, expected) in [
+            ("auto", None),
+            ("32", Some("32")),
+            ("64", Some("64")),
+            ("128", Some("128")),
+            ("99", None),
+        ] {
+            let prefs = ExjinRuntimePrefs {
+                pc_heap_mb: heap.into(),
+                ..ExjinRuntimePrefs::default()
+            };
+            std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&prefs).unwrap()).unwrap();
+            let mut cmd = std::process::Command::new("unused-test-command");
+            apply_runtime_prefs_env(&mut cmd, dir.path());
+            let actual = cmd.get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("EXJIN_PC_HEAP_MB"))
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str());
+            assert_eq!(actual, expected, "heap={heap}");
         }
     }
 

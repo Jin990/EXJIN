@@ -232,6 +232,17 @@ function setUpdateEditingLocked(locked: boolean): void {
       el('cc-backdrop')?.classList.remove('open')
       el('control-center-trigger')?.setAttribute('aria-expanded', 'false')
     }
+    const palDrawer = el('palette-drawer')
+    if (palDrawer?.classList.contains('open')) {
+      palDrawer.classList.remove('open')
+      palDrawer.setAttribute('aria-hidden', 'true')
+      el('drawer-backdrop')?.classList.remove('open')
+      state.paletteOpen = false
+    }
+    // Abort any unrelated open modal dialog so it cannot commit edits during update swap.
+    for (const dlg of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
+      if (typeof dlg.close === 'function') dlg.close('cancel')
+    }
     state.updateRevision++
     state.cacheEdit = undefined
     const cache = el<HTMLInputElement>('path-cacheDir')
