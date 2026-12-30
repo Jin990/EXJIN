@@ -50,8 +50,28 @@ pub struct TelemetryWindow {
     pub thin_inline_ms: Option<f64>,
     pub thin_sleep_ms: Option<f64>,
     pub thin_close_ms: Option<f64>,
-    /// Asynchronous GPU execution duration (from signaled timestamp queries), strictly separate from fence wait.
+    /// Approximate graphics-queue command-list duration (ms/frame, merged non-overlapping), not a per-pass timer.
     pub gpu_exec_ms: Option<f64>,
+    /// Approximate compute-queue command-list duration (ms/frame, merged non-overlapping), emitted by MK 2c726f8+.
+    pub compute_exec_ms: Option<f64>,
+    /// `"disabled"` or `"list_span_approx"` (MK 4fd5737+).
+    pub gpu_exec_mode: Option<String>,
+    /// `"none"` or `"landed_window"` — spans grouped by landing window, not submission frame (MK 4fd5737+).
+    pub gpu_exec_alignment: Option<String>,
+    /// Runtime flag indicating overflow, contention drops, failed drain lock, or stale-window discard (MK 4fd5737+).
+    pub gpu_exec_incomplete: Option<bool>,
+    /// Valid command-list timestamp spans collected across queues in this window (MK 4fd5737+).
+    pub gpu_exec_span_count: Option<u64>,
+    /// Timestamp spans dropped due to lock contention (MK 4fd5737+).
+    pub gpu_exec_contention_drops: Option<u64>,
+    /// GPU timestamp spans dropped due to cap overflow or contention in this window (MK 2c726f8+).
+    pub gpu_exec_dropped_spans: Option<u64>,
+    /// Lowest engine frame counter observed among landed spans in this window (MK 4fd5737+).
+    pub gpu_exec_min_frame: Option<u64>,
+    /// Highest engine frame counter observed among landed spans in this window (MK 4fd5737+).
+    pub gpu_exec_max_frame: Option<u64>,
+    /// True when runtime marks spans incomplete, spans/samples dropped, startup/warmup, or low sample count.
+    pub timing_incomplete: bool,
     /// CPU time spent waiting on GPU fences (`gpu_wait_ms`).
     pub gpu_wait_ms: Option<f64>,
     /// Presentation wait duration (`present_ms`).
@@ -279,6 +299,21 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         thin_sleep_ms: f64_opt("thin_sleep_ms"),
         thin_close_ms: f64_opt("thin_close_ms"),
         gpu_exec_ms: f64_opt("gpu_exec_ms").or_else(|| f64_opt("gpu_time_ms")),
+        compute_exec_ms: f64_opt("compute_exec_ms"),
+        gpu_exec_mode: str_opt("gpu_exec_mode"),
+        gpu_exec_alignment: str_opt("gpu_exec_alignment"),
+        gpu_exec_incomplete: bool_opt("gpu_exec_incomplete"),
+        gpu_exec_span_count: u64_opt("gpu_exec_span_count"),
+        gpu_exec_contention_drops: u64_opt("gpu_exec_contention_drops"),
+        gpu_exec_dropped_spans: u64_opt("gpu_exec_dropped_spans"),
+        gpu_exec_min_frame: u64_opt("gpu_exec_min_frame"),
+        gpu_exec_max_frame: u64_opt("gpu_exec_max_frame"),
+        timing_incomplete: bool_opt("gpu_exec_incomplete").unwrap_or(false)
+            || u64_opt("gpu_exec_contention_drops").unwrap_or(0) > 0
+            || u64_opt("gpu_exec_dropped_spans").unwrap_or(0) > 0
+            || dropped_samples.unwrap_or(0) > 0
+            || explicit_warmup
+            || sample_count < 60,
         gpu_wait_ms: f64_opt("gpu_wait_ms"),
         present_ms: f64_opt("present_ms"),
         residency_ms: f64_opt("residency_ms"),
@@ -345,19 +380,30 @@ fn same_window_signature(a: &TelemetryWindow, b: &TelemetryWindow) -> bool {
         && a.max_ms == b.max_ms
 }
 
-/// Scans a log text buffer for MK telemetry windows, distinguishing confirmed duplicates
-/// (explicit ID or identical frame bounds), overlapping ranges, rolling windows, startup/warmup
+/// Scans a log text buffer for MK telemetry windows, resetting identity tracking on
+/// runtime hub restarts (`exjin-pulse: async runtime hub started`, per integration b916921)
+/// and distinguishing confirmed duplicates, overlapping ranges, rolling windows, startup/warmup
 /// windows, and mere identical consecutive metrics without explicit identity.
 pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
     let mut windows: Vec<TelemetryWindow> = Vec::new();
     let mut seen_ids = std::collections::BTreeSet::new();
-    for (idx, mut w) in text.lines().filter_map(parse_telemetry_line).enumerate() {
-        w.window_index = idx + 1;
+    for line in text.lines() {
+        // Window IDs restart per runtime hub; do not compare across sessions.
+        if line.contains("exjin-pulse: async runtime hub started") {
+            windows.clear();
+            seen_ids.clear();
+            continue;
+        }
+        let Some(mut w) = parse_telemetry_line(line) else { continue; };
+        w.window_index = windows.len() + 1;
         if !w.startup_likely && w.window_index == 1 {
             w.startup_likely = w.low_sample_count
                 || w.demand_pso_stalls.unwrap_or(0) > 0
                 || w.residency_ms.unwrap_or(0.0) > 5.0
                 || w.stalls_250 > 0;
+        }
+        if w.startup_likely {
+            w.timing_incomplete = true;
         }
         if let Some(id) = w.window_id.clone() {
             if !seen_ids.insert(id) {
@@ -481,7 +527,13 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
 
     let flagged_window_count = windows
         .iter()
-        .filter(|w| w.startup_likely || w.low_sample_count || w.duplicate_window || w.overlapping_window)
+        .filter(|w| {
+            w.startup_likely
+                || w.low_sample_count
+                || w.duplicate_window
+                || w.overlapping_window
+                || (w.window_kind != "disjoint" && w.window_kind != "independent")
+        })
         .count();
     let reproducible_window_count = windows.len().saturating_sub(flagged_window_count);
     let latest = windows.last().cloned();
@@ -489,7 +541,12 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let note = if is_stale {
         "Loaded previous session telemetry (stale: older than 1 hour).".to_owned()
     } else if flagged_window_count > 0 {
-        format!("Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping).", windows.len(), reproducible_window_count, flagged_window_count)
+        format!(
+            "Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping/unverified).",
+            windows.len(),
+            reproducible_window_count,
+            flagged_window_count
+        )
     } else {
         "Loaded measured windows emitted by EXJIN runtime telemetry.".to_owned()
     };
@@ -724,6 +781,38 @@ exjin-pulse: window_id=w3 start_frame=550 end_frame=849 window_mode=independent 
         assert_eq!(w.applied_actions, vec!["read_pool_trimmed"]);
         assert_eq!(w.build_fingerprint.as_deref(), Some("0519643"));
         assert_eq!(w.session_id.as_deref(), Some("sess-20261230-a"));
+    }
+
+    #[test]
+    fn parses_mk_4fd5737_gpu_span_timing_and_hub_reset() {
+        let log = "\
+INFO exjin-pulse: schema_version=1 frames=300 real_fps=40.0 window_id=1 window_samples=300 window_start_frame=1 window_end_frame=300 window_mode=disjoint warmup=false
+INFO exjin-pulse: async runtime hub started
+INFO exjin-pulse: schema_version=1 controller_mode=observe frames=300 real_fps=20.0 \
+window_id=1 window_samples=300 window_start_frame=301 window_end_frame=600 window_mode=disjoint warmup=false \
+gpu_exec_ms=22.50 compute_exec_ms=unknown gpu_exec_dropped_spans=3 \
+gpu_exec_mode=list_span_approx gpu_exec_alignment=landed_window gpu_exec_incomplete=true \
+gpu_exec_span_count=142 gpu_exec_contention_drops=2 gpu_exec_min_frame=299 gpu_exec_max_frame=600 \
+build_fingerprint=4fd5737 session_id=sess-20261230-b";
+        let windows = parse_telemetry_log(log, 10);
+        // Hub restart clears prior session windows & seen_ids so new session's window_id=1 is NOT a duplicate.
+        assert_eq!(windows.len(), 1);
+        let w = &windows[0];
+        assert!(!w.duplicate_window);
+        assert_eq!(w.window_kind, "disjoint");
+        assert_eq!(w.gpu_exec_ms, Some(22.5));
+        assert_eq!(w.compute_exec_ms, None);
+        assert_eq!(w.gpu_exec_mode.as_deref(), Some("list_span_approx"));
+        assert_eq!(w.gpu_exec_alignment.as_deref(), Some("landed_window"));
+        assert_eq!(w.gpu_exec_incomplete, Some(true));
+        assert_eq!(w.gpu_exec_span_count, Some(142));
+        assert_eq!(w.gpu_exec_contention_drops, Some(2));
+        assert_eq!(w.gpu_exec_dropped_spans, Some(3));
+        assert_eq!(w.gpu_exec_min_frame, Some(299));
+        assert_eq!(w.gpu_exec_max_frame, Some(600));
+        assert!(w.timing_incomplete);
+        assert_eq!(w.build_fingerprint.as_deref(), Some("4fd5737"));
+        assert_eq!(w.session_id.as_deref(), Some("sess-20261230-b"));
     }
 }
 
