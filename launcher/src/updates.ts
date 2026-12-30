@@ -225,13 +225,31 @@ function showUpdate(): void {
 function setUpdateEditingLocked(locked: boolean): void {
   state.updateInstalling = locked
   if (locked) {
+    const ccDrawer = el('control-center-drawer')
+    if (ccDrawer?.classList.contains('open')) {
+      ccDrawer.classList.remove('open')
+      ccDrawer.setAttribute('aria-hidden', 'true')
+      el('cc-backdrop')?.classList.remove('open')
+      el('control-center-trigger')?.setAttribute('aria-expanded', 'false')
+    }
+    const palDrawer = el('palette-drawer')
+    if (palDrawer?.classList.contains('open')) {
+      palDrawer.classList.remove('open')
+      palDrawer.setAttribute('aria-hidden', 'true')
+      el('drawer-backdrop')?.classList.remove('open')
+      state.paletteOpen = false
+    }
+    // Abort any unrelated open modal dialog so it cannot commit edits during update swap.
+    for (const dlg of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
+      if (typeof dlg.close === 'function') dlg.close('cancel')
+    }
     state.updateRevision++
     state.cacheEdit = undefined
     const cache = el<HTMLInputElement>('path-cacheDir')
     if (cache) cache.value = cache.title = state.config.paths.cacheDir
     state.capturingBind = null
   }
-  for (const region of document.querySelectorAll<HTMLElement>('.rail, .page-head, #pane, .actionbar, #palette-drawer')) {
+  for (const region of document.querySelectorAll<HTMLElement>('.rail, .exjin-sidebar, .exjin-titlebar-left, .exjin-titlebar-actions, .page-head, #pane, .actionbar, #palette-drawer, #control-center-drawer')) {
     region.inert = locked
   }
 }

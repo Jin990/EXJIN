@@ -7,15 +7,20 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
+  analyzeModHealth,
   applyConfirmedRecommendation,
+  assessCacheHealth,
   buildAdvisorRecommendation,
   formatCacheSize,
-  getPortWatchStatus,
+  parseModManifest,
   sanitizeReportText,
   validateConfiguration,
+  VRAM_TIER_GUIDANCE,
+  type LocalModManifest,
 } from './exjin'
 import { setNotice } from './feedback'
 import { t } from './i18n'
+import type { ModList } from './mods'
 import { saveConfig } from './persistence'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
@@ -60,6 +65,9 @@ interface TelemetryWindow {
   nativeFps: number
   generatedFps: number | null
   displayedFps: number | null
+  low1Fps?: number | null
+  low01Fps?: number | null
+  avgMs?: number | null
   p50Ms: number | null
   p95Ms: number | null
   p99Ms: number | null
@@ -147,6 +155,8 @@ interface SessionTelemetrySnapshot {
   windowCount: number
   reproducibleWindowCount?: number
   flaggedWindowCount?: number
+  translationProfileDistrusted?: boolean
+  translationDistrustSignature?: string | null
   latest: TelemetryWindow | null
   recent: TelemetryWindow[]
   note: string
@@ -156,6 +166,7 @@ interface ExjinRuntimePrefs {
   telemetryEnabled: boolean
   adaptivePolicy: 'off' | 'observe' | 'experimental'
   translationMode?: 'inherit' | 'direct' | 'deferred' | 'auto'
+  pcHeapMb?: 'auto' | '32' | '64' | '128'
   telemetryWindow: number // Measured in frames (30–3600), NOT seconds.
 }
 
@@ -220,12 +231,40 @@ interface LocalModImportResult {
   conflictOverwritten: boolean
 }
 
+type ModDestinationKind = 'default' | 'extra' | 'vise-plugin' | 'vise-script'
+
+interface LocalModPreview {
+  fileName: string
+  modKind: string
+  destinationKind: ModDestinationKind
+  installMode: 'installed' | 'vise-scripts' | 'stored-only'
+  sizeBytes: number
+  sha256: string
+  executable: boolean
+  scripted: boolean
+  conflictExists: boolean
+  archiveSafe: boolean
+  archiveLayout: 'single-file' | 'vise-scripts' | 'stored-only'
+  archiveEntryCount: number
+  archiveUncompressedBytes: number
+  archiveExecutables: string[]
+  archiveScripts: string[]
+  manifestJson: string | null
+  warnings: string[]
+  errors: string[]
+}
+
 let activeTab: ControlCenterTab = 'advisor'
 let snapshot: SystemAdvisorSnapshot | null = null
 let telemetrySnap: SessionTelemetrySnapshot | null = null
-let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit' }
+let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit', pcHeapMb: 'auto' }
 let cacheReport: CacheScanReport | null = null
 let policySnap: UpdatePolicySnapshot | null = null
+let modList: ModList | null = null
+let modPreview: LocalModPreview | null = null
+let modManifest: LocalModManifest | null = null
+let modPreviewSeq = 0
+let modUninstallTarget: { path: string; folderKind: ModDestinationKind; label: string } | null = null
 let loading = false
 let lastError = ''
 let statusLine = ''
@@ -234,11 +273,64 @@ let cleanConfirmed = false
 let allowCompatibleDelete = false
 let modPath = ''
 let modExpectedHash = ''
-let modUseExtra = false
+let modDestKind: ModDestinationKind = 'default'
 let modConsent = false
 let modOverwrite = false
 let betaOptInNotice = false
 let onBeforeOpenPaletteClose: (() => void) | null = null
+
+function resetModPreviewState(): void {
+  modPreviewSeq++
+  modPreview = null
+  modManifest = null
+  modConsent = false
+  modOverwrite = false
+  modExpectedHash = ''
+}
+
+function buildAdvisorContext() {
+  const w = telemetrySnap?.latest
+  return {
+    driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
+    commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
+    hybridCpu: snapshot?.cpu.hybridDetected ?? null,
+    pCores: snapshot?.cpu.pCores ?? null,
+    eCores: snapshot?.cpu.eCores ?? null,
+    telemetry: w ? {
+      isStale: !!telemetrySnap?.isStale,
+      windowKind: w.windowKind,
+      timingIncomplete: !!w.timingIncomplete || !!w.gpuExecIncomplete || (w.gpuExecDroppedSpans ?? 0) > 0,
+      startupLikely: !!w.startupLikely,
+      lowSampleCount: !!w.lowSampleCount,
+      duplicateWindow: !!w.duplicateWindow,
+      overlappingWindow: !!w.overlappingWindow,
+      buildFingerprint: w.buildFingerprint ?? null,
+      sessionId: w.sessionId ?? null,
+      activeProfile: null,
+      configuredProfile: state.config.activeProfile ?? null,
+      nativeFps: w.nativeFps,
+      avgMs: w.avgMs ?? null,
+      p50Ms: w.p50Ms,
+      p95Ms: w.p95Ms,
+      p99Ms: w.p99Ms,
+      low1Fps: w.low1Fps ?? null,
+      low01Fps: w.low01Fps ?? null,
+      bottleneck: w.bottleneck,
+      vramPeakMb: w.vramPeakMb,
+      vramBudgetMinMb: w.vramBudgetMinMb,
+      sharedGpuMemMb: w.sharedGpuMemMb,
+      ramFreeMinMb: w.ramFreeMinMb,
+      commitFreeMinMb: w.commitFreeMinMb,
+      processCommitMb: w.processCommitMb ?? null,
+      fgMeasuredOverheadMb: w.fgMeasuredOverheadMb,
+      fgReservedBudgetMb: w.fgReservedBudgetMb,
+      demandPsoStalls: w.demandPsoStalls ?? null,
+      lateResources: w.lateResources ?? null,
+      missingResources: w.missingResources ?? null,
+      residencyChurn: w.residencyChurn ?? null,
+    } : null,
+  }
+}
 
 function na(): string {
   return `<span class="cc-na">${esc(t('Unavailable'))}</span>`
@@ -276,13 +368,7 @@ function renderAdvisorBody(): string {
     state.values,
     state.config.launch,
     snapshot?.memory.ramTotalBytes ?? null,
-    {
-      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
-      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
-      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
-      pCores: snapshot?.cpu.pCores ?? null,
-      eCores: snapshot?.cpu.eCores ?? null,
-    },
+    buildAdvisorContext(),
   )
   const cpuInfo = snapshot?.cpu
     ? `${snapshot.cpu.logicalCores} logical${snapshot.cpu.hybridDetected ? ` (${snapshot.cpu.pCores ?? 0}P / ${snapshot.cpu.eCores ?? 0}E)` : ''}`
@@ -290,6 +376,8 @@ function renderAdvisorBody(): string {
   const commitPct = snapshot?.memory.commitPressurePct != null
     ? `${snapshot.memory.commitPressurePct.toFixed(1)}%`
     : null
+  const srcTag = (s: string) =>
+    `<small class="cc-src-tag${s === 'stale' || s === 'incomplete' ? ' warn' : ''}">${esc(s)}</small>`
 
   return `
     <div class="cc-card">
@@ -302,9 +390,18 @@ function renderAdvisorBody(): string {
         ${metricRow(t('Architecture'), textOrNa(snapshot?.gpuArch ?? state.hardware?.arch))}
         ${metricRow(t('Dedicated VRAM'), bytesOrNa(snapshot?.dedicatedVramBytes ?? state.hardware?.vramBytes ?? null))}
         ${metricRow(t('Shared GPU Memory'), bytesOrNa(snapshot?.sharedGpuMemoryBytes))}
-        ${metricRow(t('Driver GPU Budget'), bytesOrNa(snapshot?.driverReportedBudgetBytes))}
-        ${metricRow('Budget Source', rec ? esc(rec.budgetSource === 'driver-reported' ? 'Driver-reported' : rec.budgetSource === 'estimated-reserve' ? 'Estimated reserve' : 'Unavailable') : na())}
+        ${metricRow(t('Driver GPU Budget'), snapshot?.driverReportedBudgetBytes != null
+          ? `${bytesOrNa(snapshot.driverReportedBudgetBytes)} ${srcTag('measured')}`
+          : rec?.evidenceSources.vramBudget === 'measured'
+            ? `${rec.estimatedBudgetGiB.toFixed(2)} GiB ${srcTag('measured')}`
+            : na())}
+        ${metricRow('Budget Source', rec ? `${esc(rec.budgetSource === 'driver-reported' ? 'Driver-reported' : rec.budgetSource === 'estimated-reserve' ? 'Estimated reserve' : 'Unavailable')} ${srcTag(rec.evidenceSources.vramBudget)}` : na())}
+        ${metricRow('Telemetry Evidence', rec ? srcTag(rec.evidenceSources.telemetry) : na())}
+        ${metricRow('FG Memory Source', rec ? srcTag(rec.evidenceSources.fgOverhead) : na())}
         ${metricRow(t('CPU Topology'), textOrNa(cpuInfo))}
+        ${metricRow('Worker Advice (Advisory)', rec?.cpuWorkerAdvice.recommendedSubrenderWorkers != null
+          ? `${rec.cpuWorkerAdvice.recommendedSubrenderWorkers} worker(s) ${srcTag('advisory')}`
+          : na())}
         ${metricRow(t('RAM Available / Total'), snapshot?.memory.ramTotalBytes != null
           ? `${bytesOrNa(snapshot.memory.ramAvailableBytes)} / ${bytesOrNa(snapshot.memory.ramTotalBytes)}${rec && rec.ramTier !== 'unknown' ? ` · ${esc(rec.ramTier)}` : ''}`
           : na())}
@@ -312,7 +409,16 @@ function renderAdvisorBody(): string {
         ${metricRow(t('Cache Drive Free'), bytesOrNa(snapshot?.cacheStorage?.freeBytes))}
         ${metricRow(t('Game Drive Free'), bytesOrNa(snapshot?.gameStorage?.freeBytes))}
       </div>
+      ${rec ? `<p class="cc-muted">CPU/shader prep hint: ${esc(rec.cpuWorkerAdvice.shaderPrepHint)} (${esc(rec.cpuWorkerAdvice.basis)}; never applied automatically).</p>` : ''}
     </div>
+    ${rec?.measuredFindings.length ? `
+      <div class="cc-card">
+        <div class="cc-card-head">
+          <h3>Measured Runtime Evidence</h3>
+          <span class="cc-badge ${rec.evidenceSources.telemetry === 'measured' ? 'ok' : 'warn'}">${esc(rec.evidenceSources.telemetry)}</span>
+        </div>
+        <ul class="cc-list">${rec.measuredFindings.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
+      </div>` : ''}
     <div class="cc-card">
       <div class="cc-card-head">
         <h3>${tx('Adaptive Recommendation')}</h3>
@@ -332,6 +438,16 @@ function renderAdvisorBody(): string {
             <button type="button" class="btn sm primary" data-cc-action="apply-advisor" ${isBusyProcess() ? 'disabled' : ''}>${tx('Apply recommendation')}</button>
           </div>` : `<p class="cc-muted">Current settings already match this tier baseline. Frame generation and console profile are never changed silently.</p>`}
       ` : `<p class="cc-muted">GPU VRAM metadata is unavailable. No recommendation can be computed safely.</p>`}
+    </div>
+    <div class="cc-card">
+      <h3>VRAM Tier Guidance (Reference)</h3>
+      <div class="cc-readback">
+        ${VRAM_TIER_GUIDANCE.map(g => `
+          <div class="cc-change-row">
+            <strong>${esc(g.tier)}</strong>
+            <span><code>${esc(g.presetId)}</code> · ${esc(g.evidence === 'owner-control-baseline' ? 'RTX 3050 baseline' : 'Untested')} — ${esc(g.summary)}</span>
+          </div>`).join('')}
+      </div>
     </div>`
 }
 
@@ -384,10 +500,19 @@ function renderTelemetryBody(): string {
     return parts.join(' · ')
   })()
 
+  const lowFpsText = w && (w.low1Fps != null || w.low01Fps != null)
+    ? `${w.low1Fps != null ? w.low1Fps.toFixed(1) : '—'} / ${w.low01Fps != null ? w.low01Fps.toFixed(1) : '—'} <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+    : na()
+  const avgFrameText = w?.avgMs != null
+    ? `${msOrNa(w.avgMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+    : na()
+  const pcHeap = runtimePrefs.pcHeapMb ?? 'auto'
   const rows = w ? [
     metricRow(t('Native FPS'), `${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`),
     metricRow(t('Generated FPS'), w.generatedFps != null ? `${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow(t('Displayed FPS'), w.displayedFps != null ? `${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('1% / 0.1% Low FPS', lowFpsText),
+    metricRow('Average Frame Time', avgFrameText),
     metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
@@ -428,6 +553,7 @@ function renderTelemetryBody(): string {
           <button type="button" class="btn sm" data-cc-action="export-diag" ${busy ? 'disabled' : ''}>${tx('Export diagnostics')}</button>
         </div>
       </div>
+      ${telemetrySnap?.translationProfileDistrusted ? `<div class="cc-banner warn" role="status">Translation-profile distrust active${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''}: runtime is using source-bound shader cache keys. Log deduplication does <strong>not</strong> repair a distrusted profile.</div>` : ''}
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
       ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping / unverified).</div>` : ''}
       ${w && (w.startupLikely || w.lowSampleCount || w.duplicateWindow || w.overlappingWindow || gpuIncomplete) ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : '', gpuIncomplete ? 'incomplete timing/dropped spans' : ''].filter(Boolean).join(', ')}.</p>` : ''}
@@ -438,7 +564,7 @@ function renderTelemetryBody(): string {
           ${[
             w.nativeFps < 24 ? `Low native FPS (${w.nativeFps.toFixed(1)}): check pacing/pressure before enabling Frame Generation.` : '',
             w.presentMs != null && w.presentMs >= 10 ? `Elevated presentation wait (${w.presentMs.toFixed(2)} ms).` : '',
-            w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512 ? `High shared GPU memory spill (${w.sharedGpuMemMb} MiB).` : '',
+            w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512 ? `Observed shared GPU memory (${w.sharedGpuMemMb} MiB) — verify dedicated VRAM vs budget before assuming overflow.` : '',
             w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024 ? `Critical physical RAM headroom (${w.ramFreeMinMb} MiB free).` : '',
           ].filter(Boolean).join(' ')}
         </div>` : ''}
@@ -452,7 +578,7 @@ function renderTelemetryBody(): string {
     </div>
     <div class="cc-card">
       <h3>${tx('Runtime Telemetry Opt-In')}</h3>
-      <p class="cc-muted">Controls map strictly to verified runtime consumers. Adaptive modes default to Safe / Off and apply on the next game launch.</p>
+      <p class="cc-muted">Controls map strictly to verified runtime consumers. Defaults stay Safe / Off / Auto and apply on the next game launch.</p>
       <label class="cc-check">
         <input type="checkbox" id="cc-pref-telemetry" ${runtimePrefs.telemetryEnabled ? 'checked' : ''}>
         <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></span>
@@ -462,7 +588,16 @@ function renderTelemetryBody(): string {
         <select class="input" id="cc-pref-policy">
           <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
           <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (observation-only logging)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve + read_pool_trimmed under pressure; streaming caps not yet applied)</option>
+          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve, read_pool_trimmed and memory caps)</option>
+        </select>
+      </div>
+      <div class="cc-field">
+        <label for="cc-pref-heap">PC Buffer Heap (<code>EXJIN_PC_HEAP_MB</code> · requested: <code>${esc(pcHeap)}</code>) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
+        <select class="input" id="cc-pref-heap">
+          <option value="auto"${pcHeap === 'auto' ? ' selected' : ''}>Auto (baseline sizing; Experimental may reduce ReadBack/Shared heaps)</option>
+          <option value="32"${pcHeap === '32' ? ' selected' : ''}>32 MiB (lowest host commit overhead)</option>
+          <option value="64"${pcHeap === '64' ? ' selected' : ''}>64 MiB (balanced)</option>
+          <option value="128"${pcHeap === '128' ? ' selected' : ''}>128 MiB (high headroom)</option>
         </select>
       </div>
       <div class="cc-field">
@@ -479,7 +614,8 @@ function renderTelemetryBody(): string {
         <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
         <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
-      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (MK 4fd5737 adds a dynamic floor clamp on <code>lens_flares_screen_res_div_exponent</code> — BrightPass &le;270px flare resolution shift at &gt;1080p/external upscalers, NOT intensity; gamma is not substituted) · Streaming cap enforcement · PortWatch API.</p>
+      <p class="cc-muted">Resource Budget Coordinator: active in Experimental only (tighten-only upload spares and ReadBack/Shared heap caps). ${lcBadge('advisory', 'Advisory only')} Preload recommendation · Deadline-Aware Streaming Planner (not connected to storage queue).</p>
+      <p class="cc-muted">Unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (only untested <code>lens_flares_screen_res_div_exponent</code> BrightPass &le;270px resolution shift exists — NOT intensity; gamma is not substituted).</p>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
       </div>
@@ -536,14 +672,29 @@ function renderValidatorBody(): string {
 
 function renderCachesBody(): string {
   const busy = isBusyProcess() || state.updateInstalling
+  const health = cacheReport ? assessCacheHealth(cacheReport.buckets, cacheReport.skippedLinks) : null
+  const prepLabel = state.process?.kind === 'shaders' && state.process.active ? 'Preparing shaders…'
+    : state.process?.active ? 'Game running (cleanup locked)'
+      : state.updateInstalling ? 'Updating (cleanup locked)'
+        : 'Idle'
   return `
     <div class="cc-card">
       <div class="cc-card-head">
         <h3>${tx('Shader & Cache Center')}</h3>
         <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Scan caches')}</button>
       </div>
+      ${telemetrySnap?.translationProfileDistrusted ? `
+        <div class="cc-banner warn" role="status">
+          <strong>Translation-profile distrust:</strong> runtime detected a previously distrusted translation profile${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''} and uses source-bound cache keys. Deduplicated warnings do <strong>not</strong> mean distrust is repaired.
+        </div>` : ''}
+      ${health ? `
+        <div class="cc-banner ${health.status === 'attention' ? 'warn' : health.status === 'healthy' ? 'ok' : ''}" role="status">
+          <strong>Cache health: ${esc(health.status)}</strong> — ${esc(health.headline)}
+        </div>
+        ${health.explanations.length ? `<ul class="cc-list">${health.explanations.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}` : ''}
       ${cacheReport ? `
         <div class="cc-grid">
+          ${metricRow('Preparation Status', esc(prepLabel))}
           ${metricRow(t('Total'), esc(formatCacheSize(cacheReport.totalBytes)))}
           ${metricRow(t('Shader Cache'), esc(formatCacheSize(cacheReport.shaderBytes)))}
           ${metricRow(t('Pipeline Cache'), esc(formatCacheSize(cacheReport.pipelineBytes)))}
@@ -552,6 +703,7 @@ function renderCachesBody(): string {
           ${metricRow(t('Streaming Cache'), esc(formatCacheSize(cacheReport.streamingBytes)))}
           ${metricRow(t('Temporary'), esc(formatCacheSize(cacheReport.temporaryBytes)))}
           ${metricRow(t('Protected'), esc(formatCacheSize(cacheReport.protectedBytes)))}
+          ${metricRow('Compatible / Unknown / Incompatible', health ? `${esc(formatCacheSize(health.compatibleBytes))} / ${esc(formatCacheSize(health.unknownBytes))} / ${esc(formatCacheSize(health.incompatibleBytes))}` : na())}
         </div>
         ${cacheReport.buckets.length ? `
           <div class="cc-buckets">
@@ -581,43 +733,130 @@ function renderCachesBody(): string {
 }
 
 function renderModsBody(): string {
-  const pw = getPortWatchStatus()
-  const busy = isBusyProcess() || state.modsBusy
+  const busy = isBusyProcess() || state.modsBusy || state.updateInstalling
+  const nativeMods = Array.isArray(modList?.mods) ? modList.mods : []
+  const visePlugins = Array.isArray(modList?.vise?.plugins) ? modList.vise!.plugins : []
+  const viseScripts = Array.isArray(modList?.vise?.scripts) ? modList.vise!.scripts : []
+  const defaultFolderPath = modList?.folders?.find(f => f.default)?.path ?? ''
+  const health = analyzeModHealth(modList ?? undefined, !!state.config.launch.disableNativeMods)
+  const manifestNote = modPreview?.manifestJson && modManifest
+    ? `${modManifest.name} v${modManifest.version} (${modManifest.category}, loader: ${modManifest.requiredLoader})`
+    : modPreview?.manifestJson
+      ? 'Manifest found (invalid or incomplete JSON)'
+      : 'None embedded'
+  const previewValid = modPreview != null
+    && modPreview.archiveSafe
+    && modPreview.errors.length === 0
+    && modPreview.destinationKind === modDestKind
+
   return `
     <div class="cc-card">
-      <h3>${tx('Authorized Local Mod Import')}</h3>
-      <p class="cc-muted">Backend resolves the destination strictly from validated config. Rejects symlinks, junctions, ancestor links, reserved names, and executes nothing automatically.</p>
+      <div class="cc-card-head">
+        <h3>Local Mod Manager</h3>
+        <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Refresh')}</button>
+      </div>
+      <p class="cc-muted">Independent local management for user-supplied files and packages — no external catalog API or API key required. Security preview is required before every import and re-validated in Rust.</p>
+      <div class="cc-field">
+        <label for="cc-mod-dest">Target loader directory</label>
+        <select class="input" id="cc-mod-dest" ${busy ? 'disabled' : ''}>
+          <option value="default"${modDestKind === 'default' ? ' selected' : ''}>Default native mods/ (.dll, .asi, stored-only .zip)</option>
+          <option value="extra"${modDestKind === 'extra' ? ' selected' : ''}>Extra configured mods folder (.dll, .asi, stored-only .zip)</option>
+          <option value="vise-plugin"${modDestKind === 'vise-plugin' ? ' selected' : ''}>VISE plugins/ (.asi)</option>
+          <option value="vise-script"${modDestKind === 'vise-script' ? ' selected' : ''}>VISE scripts/ (.luau, verified .luau .zip)</option>
+        </select>
+      </div>
       <div class="cc-field">
         <label>Source file (.dll, .asi, .luau, .zip)</label>
         <div class="cc-btn-row">
           <input class="input" id="cc-mod-path" type="text" value="${esc(modPath)}" placeholder="Choose a local mod file…" readonly>
           <button type="button" class="btn sm" data-cc-action="pick-mod" ${busy ? 'disabled' : ''}>${tx('Browse')}</button>
+          <button type="button" class="btn sm" data-cc-action="preview-mod" ${busy || !modPath ? 'disabled' : ''}>Preview</button>
         </div>
       </div>
-      <label class="cc-check">
-        <input type="checkbox" id="cc-mod-extra" ${modUseExtra ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span>Install into configured extra mods folder instead of default runner <code>mods/</code></span>
-      </label>
+      ${modPreview ? `
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h4>Installation Preview</h4>
+            <span class="cc-badge ${modPreview.errors.length || !modPreview.archiveSafe ? 'bad' : modPreview.installMode === 'stored-only' || modPreview.warnings.length ? 'warn' : 'ok'}">
+              ${modPreview.errors.length || !modPreview.archiveSafe ? 'Blocked' : modPreview.installMode === 'stored-only' ? 'stored-only' : modPreview.installMode}
+            </span>
+          </div>
+          <div class="cc-grid">
+            ${metricRow('File', esc(modPreview.fileName))}
+            ${metricRow('Destination', esc(modPreview.destinationKind))}
+            ${metricRow('Install Mode', esc(modPreview.installMode))}
+            ${metricRow('Size', esc(formatCacheSize(modPreview.sizeBytes)))}
+            ${metricRow('SHA-256', `<code>${esc(modPreview.sha256.slice(0, 16))}…</code>`)}
+            ${metricRow('Conflict', modPreview.conflictExists ? 'Existing file found' : 'None')}
+            ${metricRow('Manifest', esc(manifestNote))}
+            ${modPreview.modKind === 'archive' ? metricRow('Archive Layout / Entries', `${esc(modPreview.archiveLayout)} · ${modPreview.archiveEntryCount} (${esc(formatCacheSize(modPreview.archiveUncompressedBytes))})`) : ''}
+          </div>
+          ${modPreview.errors.length ? `<ul class="cc-list">${modPreview.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+          ${modPreview.warnings.length ? `<ul class="cc-list">${modPreview.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+        </div>` : `<p class="cc-muted">Run <strong>Preview</strong> first to verify SHA-256, destination compatibility, and archive safety before importing.</p>`}
       <div class="cc-field">
-        <label for="cc-mod-hash">Expected SHA-256 (optional)</label>
+        <label for="cc-mod-hash">Expected SHA-256 (optional extra check)</label>
         <input class="input" id="cc-mod-hash" type="text" value="${esc(modExpectedHash)}" placeholder="64-character hex digest">
       </div>
       <label class="cc-check">
-        <input type="checkbox" id="cc-mod-consent" ${modConsent ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span>I trust this file and authorize importing this executable/scripted mod (never auto-executed).</span>
+        <input type="checkbox" id="cc-mod-consent" ${modConsent ? 'checked' : ''} ${busy || !previewValid ? 'disabled' : ''}>
+        <span>I reviewed the preview and authorize importing this file (never auto-executed).</span>
       </label>
       <label class="cc-check">
-        <input type="checkbox" id="cc-mod-overwrite" ${modOverwrite ? 'checked' : ''} ${busy ? 'disabled' : ''}>
+        <input type="checkbox" id="cc-mod-overwrite" ${modOverwrite ? 'checked' : ''} ${busy || !previewValid ? 'disabled' : ''}>
         <span>Allow replacing an existing regular file with the same filename.</span>
       </label>
       <div class="cc-actions">
-        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !modConsent ? 'disabled' : ''}>${tx('Import local mod')}</button>
+        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !previewValid || !modConsent ? 'disabled' : ''}>${tx('Import local mod')}</button>
       </div>
     </div>
     <div class="cc-card">
-      <h3>PortWatch</h3>
-      <span class="cc-badge warn">Read-only · Awaiting verified API</span>
-      <p class="cc-muted">${esc(pw.reason)}</p>
+      <div class="cc-card-head">
+        <h3>Installed Local Mods</h3>
+        <span class="cc-badge ${health.conflictCount > 0 ? 'bad' : health.issues.length ? 'warn' : 'ok'}">
+          ${health.enabledCount} enabled · ${health.disabledCount} disabled · ${visePlugins.length} plugin(s) · ${viseScripts.length} script(s)
+        </span>
+      </div>
+      ${health.issues.length ? `<ul class="cc-list">${health.issues.slice(0, 6).map(i => `<li><strong>${esc(i.code)}:</strong> ${esc(i.diagnostic)}</li>`).join('')}</ul>` : ''}
+      ${nativeMods.length || visePlugins.length || viseScripts.length ? `
+        <div class="cc-readback">
+          ${nativeMods.map(m => {
+            const folderKind: ModDestinationKind = m.folder === defaultFolderPath ? 'default' : 'extra'
+            return `
+            <div class="cc-change-row">
+              <span><strong>${esc(m.name)}</strong> · <small>${folderKind} · ${m.enabled ? 'Enabled' : 'Disabled'}${m.conflict ? ' · Conflict' : ''}${m.shadowed ? ' · Shadowed' : ''}</small></span>
+              <span class="cc-btn-row">
+                <button type="button" class="btn sm ghost" data-cc-toggle-mod="${esc(m.path)}" data-cc-next-enabled="${m.enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>${m.enabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn sm ghost" data-cc-uninstall-path="${esc(m.path)}" data-cc-uninstall-kind="${folderKind}" data-cc-uninstall-label="${esc(`${m.name} (${folderKind})`)}" ${busy ? 'disabled' : ''}>Uninstall</button>
+              </span>
+            </div>`
+          }).join('')}
+          ${visePlugins.map(p => `
+            <div class="cc-change-row">
+              <span><strong>${esc(p.name)}</strong> · <small>vise-plugin · ${p.enabled ? 'Enabled' : 'Disabled'}${p.conflict ? ' · Conflict' : ''}</small></span>
+              <span class="cc-btn-row">
+                <button type="button" class="btn sm ghost" data-cc-toggle-vise="plugin" data-cc-vise-name="${esc(p.name)}" data-cc-next-enabled="${p.enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>${p.enabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn sm ghost" data-cc-uninstall-path="${esc((p as { path?: string }).path ?? '')}" data-cc-uninstall-kind="vise-plugin" data-cc-uninstall-label="${esc(`${p.name} (vise-plugin)`)}" ${busy || !(p as { path?: string }).path ? 'disabled' : ''}>Uninstall</button>
+              </span>
+            </div>`).join('')}
+          ${viseScripts.map(s => `
+            <div class="cc-change-row">
+              <span><strong>${esc(s.name)}</strong> · <small>vise-script · ${s.enabled ? 'Enabled' : 'Disabled'}${s.conflict ? ' · Conflict' : ''}</small></span>
+              <span class="cc-btn-row">
+                <button type="button" class="btn sm ghost" data-cc-toggle-vise="script" data-cc-vise-name="${esc(s.name)}" data-cc-next-enabled="${s.enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>${s.enabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn sm ghost" data-cc-uninstall-path="${esc((s as { path?: string }).path ?? '')}" data-cc-uninstall-kind="vise-script" data-cc-uninstall-label="${esc(`${s.name} (vise-script)`)}" ${busy || !(s as { path?: string }).path ? 'disabled' : ''}>Uninstall</button>
+              </span>
+            </div>`).join('')}
+        </div>
+        ${modUninstallTarget ? `
+          <div class="cc-banner warn" role="alert">
+            Confirm permanently removing <code>${esc(modUninstallTarget.label)}</code>?
+            <div class="cc-btn-row" style="margin-top:8px">
+              <button type="button" class="btn sm primary" data-cc-action="confirm-uninstall-mod">Confirm uninstall</button>
+              <button type="button" class="btn sm ghost" data-cc-action="cancel-uninstall-mod">Cancel</button>
+            </div>
+          </div>` : ''}` : `<p class="cc-muted">No local mods detected in the configured loader directories.</p>`}
+      <p class="cc-muted">Plugin compatibility: future weather and time-control plugins require verified, authorized runtime interfaces; no nonfunctional in-game controls are exposed.</p>
     </div>`
 }
 
@@ -693,7 +932,12 @@ async function refreshActive(): Promise<void> {
   paintControlCenter()
   try {
     if (activeTab === 'advisor') {
-      snapshot = await invoke<SystemAdvisorSnapshot>('exjin_system_snapshot')
+      const [snap, tel] = await Promise.all([
+        invoke<SystemAdvisorSnapshot>('exjin_system_snapshot'),
+        invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry').catch(() => null),
+      ])
+      snapshot = snap
+      if (tel) telemetrySnap = tel
     } else if (activeTab === 'telemetry') {
       const [tel, prefs] = await Promise.all([
         invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry'),
@@ -703,6 +947,8 @@ async function refreshActive(): Promise<void> {
       runtimePrefs = prefs
     } else if (activeTab === 'caches') {
       cacheReport = await invoke<CacheScanReport>('exjin_scan_caches')
+    } else if (activeTab === 'mods') {
+      modList = await invoke<ModList>('list_mods', { config: state.config })
     } else if (activeTab === 'updates') {
       policySnap = await invoke<UpdatePolicySnapshot>('exjin_update_policy')
     }
@@ -748,13 +994,13 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'apply-advisor') {
-    const rec = buildAdvisorRecommendation(state.hardware, state.values, state.config.launch, snapshot?.memory.ramTotalBytes ?? null, {
-      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
-      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
-      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
-      pCores: snapshot?.cpu.pCores ?? null,
-      eCores: snapshot?.cpu.eCores ?? null,
-    })
+    const rec = buildAdvisorRecommendation(
+      state.hardware,
+      state.values,
+      state.config.launch,
+      snapshot?.memory.ramTotalBytes ?? null,
+      buildAdvisorContext(),
+    )
     if (!rec) return
     const ok = await applyConfirmedRecommendation(rec, true, async proposed => {
       await invoke('save_settings', { config: state.config, changes: proposed })
@@ -777,7 +1023,7 @@ async function runControlCenterAction(action: string): Promise<void> {
       runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
         prefs: { ...runtimePrefs, telemetryWindow: clampedWindow },
       })
-      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, translation=${runtimePrefs.translationMode ?? 'inherit'}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
+      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, pcHeap=${runtimePrefs.pcHeapMb ?? 'auto'}, translation=${runtimePrefs.translationMode ?? 'inherit'}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
     } catch (err) {
       lastError = String(err)
     }
@@ -785,12 +1031,38 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'export-diag') {
+    const advisorRec = buildAdvisorRecommendation(
+      state.hardware,
+      state.values,
+      state.config.launch,
+      snapshot?.memory.ramTotalBytes ?? null,
+      buildAdvisorContext(),
+    )
+    const latest = telemetrySnap?.latest
     const payload = JSON.stringify({
       schema: 'exjin.diagnostics.v2',
       appVersion: state.boot.appVersion,
       consoleProfile: state.config.launch.console,
       resolution: state.config.launch.resolution,
       hardware: snapshot,
+      advisorEvidence: advisorRec ? {
+        tier: advisorRec.tier,
+        ramTier: advisorRec.ramTier,
+        budgetSource: advisorRec.budgetSource,
+        evidence: advisorRec.evidence,
+        evidenceSources: advisorRec.evidenceSources,
+      } : null,
+      telemetryWindowHygiene: telemetrySnap ? {
+        isStale: telemetrySnap.isStale,
+        windowCount: telemetrySnap.windowCount,
+        reproducibleWindowCount: telemetrySnap.reproducibleWindowCount ?? null,
+        flaggedWindowCount: telemetrySnap.flaggedWindowCount ?? null,
+        translationProfileDistrusted: !!telemetrySnap.translationProfileDistrusted,
+        windowKind: latest?.windowKind ?? null,
+        buildFingerprint: latest?.buildFingerprint ?? null,
+        sessionId: latest?.sessionId ?? null,
+        timingIncomplete: latest?.timingIncomplete ?? null,
+      } : null,
       runtimePrefs,
       telemetry: telemetrySnap,
       settings: state.values,
@@ -832,26 +1104,98 @@ async function runControlCenterAction(action: string): Promise<void> {
     })
     if (typeof picked === 'string') {
       modPath = picked
+      resetModPreviewState()
       paintControlCenter()
     }
     return
   }
+  if (action === 'preview-mod') {
+    if (!modPath) return
+    const reqPath = modPath
+    const reqDest = modDestKind
+    const seq = ++modPreviewSeq
+    modPreview = null
+    modManifest = null
+    modConsent = false
+    modOverwrite = false
+    paintControlCenter()
+    try {
+      const preview = await invoke<LocalModPreview>('exjin_preview_local_mod', {
+        sourcePath: reqPath,
+        destinationKind: reqDest,
+        useExtraModsDir: reqDest === 'extra',
+      })
+      // Discard stale async preview results if source or destination changed while waiting.
+      if (seq !== modPreviewSeq || modPath !== reqPath || modDestKind !== reqDest) return
+      modPreview = preview
+      if (preview.manifestJson) {
+        const parsed = parseModManifest(preview.manifestJson)
+        modManifest = parsed.manifest
+        preview.warnings.push(...parsed.warnings)
+        preview.errors.push(...parsed.errors)
+      } else {
+        modManifest = null
+      }
+      statusLine = preview.archiveSafe && !preview.errors.length
+        ? `Preview ready for ${preview.fileName} (${preview.installMode}, SHA-256 ${preview.sha256.slice(0, 12)}…).`
+        : ''
+      if (preview.errors.length) lastError = preview.errors[0]
+    } catch (err) {
+      if (seq !== modPreviewSeq) return
+      lastError = String(err)
+      modPreview = null
+      modManifest = null
+    }
+    paintControlCenter()
+    return
+  }
   if (action === 'import-mod') {
+    if (!modPreview || !modPreview.archiveSafe || modPreview.errors.length || modPreview.destinationKind !== modDestKind) {
+      lastError = 'Run a passing security preview for the selected file and destination before importing.'
+      paintControlCenter()
+      return
+    }
     try {
       const res = await invoke<LocalModImportResult>('exjin_import_local_mod', {
         request: {
           sourcePath: modPath,
-          useExtraModsDir: modUseExtra,
+          destinationKind: modDestKind,
+          useExtraModsDir: modDestKind === 'extra',
+          previewSha256: modPreview.sha256,
+          previewSizeBytes: modPreview.sizeBytes,
+          previewDestinationKind: modPreview.destinationKind,
           expectedSha256: modExpectedHash.trim() || null,
           userConfirmed: modConsent,
           overwriteConfirmed: modOverwrite,
         },
       })
-      statusLine = `Imported ${res.fileName} (${res.modKind}, ${formatCacheSize(res.sizeBytes)}, SHA-256 ${res.sha256.slice(0, 12)}…). ${res.activationNote}`
+      statusLine = `Processed ${res.fileName} (${res.modKind}, ${formatCacheSize(res.sizeBytes)}, SHA-256 ${res.sha256.slice(0, 12)}…). ${res.activationNote}`
       modPath = ''
-      modExpectedHash = ''
-      modConsent = false
-      modOverwrite = false
+      resetModPreviewState()
+      modList = await invoke<ModList>('list_mods', { config: state.config }).catch(() => modList)
+    } catch (err) {
+      lastError = String(err)
+    }
+    paintControlCenter()
+    return
+  }
+  if (action === 'cancel-uninstall-mod') {
+    modUninstallTarget = null
+    paintControlCenter()
+    return
+  }
+  if (action === 'confirm-uninstall-mod') {
+    const target = modUninstallTarget
+    modUninstallTarget = null
+    if (!target) return
+    try {
+      const res = await invoke<{ fileName: string }>('exjin_uninstall_local_mod', {
+        targetPath: target.path,
+        folderKind: target.folderKind,
+        confirmed: true,
+      })
+      statusLine = `Uninstalled ${res.fileName} from ${target.folderKind}.`
+      modList = await invoke<ModList>('list_mods', { config: state.config }).catch(() => modList)
     } catch (err) {
       lastError = String(err)
     }
@@ -865,11 +1209,55 @@ function wireControls(host: HTMLElement): void {
       activeTab = btn.dataset.ccTab as ControlCenterTab
       lastError = ''
       statusLine = ''
+      modUninstallTarget = null
       void refreshActive()
     }
   })
   host.querySelectorAll<HTMLButtonElement>('[data-cc-action]').forEach(btn => {
     btn.onclick = () => { void runControlCenterAction(btn.dataset.ccAction!) }
+  })
+  host.querySelectorAll<HTMLButtonElement>('[data-cc-toggle-mod]').forEach(btn => {
+    btn.onclick = async () => {
+      lastError = ''
+      statusLine = ''
+      const modPathAttr = btn.dataset.ccToggleMod!
+      const enabled = btn.dataset.ccNextEnabled === 'true'
+      try {
+        await invoke('toggle_mod', { config: state.config, path: modPathAttr, enabled })
+        modList = await invoke<ModList>('list_mods', { config: state.config })
+        statusLine = `${enabled ? 'Enabled' : 'Disabled'} native mod.`
+      } catch (err) {
+        lastError = String(err)
+      }
+      paintControlCenter()
+    }
+  })
+  host.querySelectorAll<HTMLButtonElement>('[data-cc-toggle-vise]').forEach(btn => {
+    btn.onclick = async () => {
+      lastError = ''
+      statusLine = ''
+      const kind = btn.dataset.ccToggleVise!
+      const name = btn.dataset.ccViseName!
+      const enabled = btn.dataset.ccNextEnabled === 'true'
+      try {
+        await invoke('toggle_vise_item', { config: state.config, kind, name, enabled })
+        modList = await invoke<ModList>('list_mods', { config: state.config })
+        statusLine = `${enabled ? 'Enabled' : 'Disabled'} VISE ${kind} ${name}.`
+      } catch (err) {
+        lastError = String(err)
+      }
+      paintControlCenter()
+    }
+  })
+  host.querySelectorAll<HTMLButtonElement>('[data-cc-uninstall-path]').forEach(btn => {
+    btn.onclick = () => {
+      const path = btn.dataset.ccUninstallPath ?? ''
+      const folderKind = (btn.dataset.ccUninstallKind ?? 'default') as ModDestinationKind
+      const label = btn.dataset.ccUninstallLabel ?? path
+      if (!path) return
+      modUninstallTarget = { path, folderKind, label }
+      paintControlCenter()
+    }
   })
   host.querySelectorAll<HTMLInputElement>('[data-cc-bucket]').forEach(box => {
     box.onchange = () => {
@@ -887,14 +1275,20 @@ function wireControls(host: HTMLElement): void {
   if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
   const prefPol = el<HTMLSelectElement>('cc-pref-policy')
   if (prefPol) prefPol.onchange = () => { runtimePrefs = { ...runtimePrefs, adaptivePolicy: prefPol.value as ExjinRuntimePrefs['adaptivePolicy'] } }
+  const prefHeap = el<HTMLSelectElement>('cc-pref-heap')
+  if (prefHeap) prefHeap.onchange = () => { runtimePrefs = { ...runtimePrefs, pcHeapMb: prefHeap.value as ExjinRuntimePrefs['pcHeapMb'] } }
   const prefTranslation = el<HTMLSelectElement>('cc-pref-translation')
   if (prefTranslation) prefTranslation.onchange = () => {
     runtimePrefs = { ...runtimePrefs, translationMode: prefTranslation.value as ExjinRuntimePrefs['translationMode'] }
   }
   const prefWin = el<HTMLInputElement>('cc-pref-window')
   if (prefWin) prefWin.oninput = () => { runtimePrefs = { ...runtimePrefs, telemetryWindow: Number(prefWin.value) } }
-  const modExtra = el<HTMLInputElement>('cc-mod-extra')
-  if (modExtra) modExtra.onchange = () => { modUseExtra = modExtra.checked }
+  const modDest = el<HTMLSelectElement>('cc-mod-dest')
+  if (modDest) modDest.onchange = () => {
+    modDestKind = modDest.value as ModDestinationKind
+    resetModPreviewState()
+    paintControlCenter()
+  }
   const hashInput = el<HTMLInputElement>('cc-mod-hash')
   if (hashInput) hashInput.oninput = () => { modExpectedHash = hashInput.value }
   const modCons = el<HTMLInputElement>('cc-mod-consent')

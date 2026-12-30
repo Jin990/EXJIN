@@ -41,8 +41,8 @@ const {
 } = await import('../src/exjin/update-guard.ts')
 const {
   analyzeModHealth,
-  getPortWatchStatus,
   isSafeModFileName,
+  parseModManifest,
   validateLocalModImport,
 } = await import('../src/exjin/mod-safety.ts')
 const {
@@ -222,7 +222,7 @@ test('update-guard session recovers cleanly from interrupted downloads and faile
 // ---------------------------------------------------------------------------
 // 5. Mod Manager Safety
 // ---------------------------------------------------------------------------
-test('mod-safety blocks traversal, reserved names, symlinks, untrusted downloads, and exposes read-only PortWatch status', () => {
+test('mod-safety blocks traversal, reserved names, symlinks, untrusted downloads, and parses optional manifests', () => {
   assert.equal(isSafeModFileName('../evil.dll').ok, false)
   assert.equal(isSafeModFileName('CON.dll').ok, false)
   assert.equal(isSafeModFileName('my-mod.asi').ok, true)
@@ -248,9 +248,9 @@ test('mod-safety blocks traversal, reserved names, symlinks, untrusted downloads
   assert.equal(health.conflictCount, 1)
   assert.ok(health.issues.some(i => i.code === 'missing-vise-luau'))
 
-  const pw = getPortWatchStatus()
-  assert.equal(pw.available, false)
-  assert.deepEqual(pw.descriptors, [])
+  const mf = parseModManifest(JSON.stringify({ id: 'sample.mod', name: 'Sample', version: '1.0.0', category: 'script', requiredLoader: 'vise-luau' }))
+  assert.ok(mf.manifest)
+  assert.equal(mf.errors.length, 0)
 })
 
 // ---------------------------------------------------------------------------

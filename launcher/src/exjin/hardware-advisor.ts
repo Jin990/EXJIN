@@ -12,12 +12,71 @@ export type RamTierLabel = 'unknown' | '< 16 GB' | '16 GB' | '32 GB+'
 export type EvidenceLevel = 'owner-control-baseline' | 'untested-starting-point' | 'unknown'
 export type BudgetSource = 'driver-reported' | 'estimated-reserve' | 'unavailable'
 
+export interface TelemetryAdvisorEvidence {
+  isStale?: boolean
+  windowKind?: string
+  timingIncomplete?: boolean
+  startupLikely?: boolean
+  lowSampleCount?: boolean
+  duplicateWindow?: boolean
+  overlappingWindow?: boolean
+  buildFingerprint?: string | null
+  expectedBuildFingerprint?: string | null
+  sessionId?: string | null
+  sameSession?: boolean | null
+  activeProfile?: string | null
+  configuredProfile?: string | null
+  nativeFps?: number | null
+  avgMs?: number | null
+  p50Ms?: number | null
+  p95Ms?: number | null
+  p99Ms?: number | null
+  low1Fps?: number | null
+  low01Fps?: number | null
+  bottleneck?: string | null
+  vramPeakMb?: number | null
+  vramBudgetMinMb?: number | null
+  sharedGpuMemMb?: number | null
+  sharedGpuBudgetMb?: number | null
+  ramFreeMinMb?: number | null
+  commitFreeMinMb?: number | null
+  processCommitMb?: number | null
+  fgMeasuredOverheadMb?: number | null
+  fgReservedBudgetMb?: number | null
+  demandPsoStalls?: number | null
+  lateResources?: number | null
+  missingResources?: number | null
+  residencyChurn?: number | null
+}
+
+export interface CpuWorkerAdvice {
+  recommendedSubrenderWorkers: number | null
+  shaderPrepHint: string
+  basis: string
+  advisoryOnly: true
+}
+
+export interface VramTierGuidance {
+  tier: Exclude<VramTierLabel, 'unknown'>
+  presetId: AdvisorRecommendation['presetId']
+  consoleHint: 'series-s' | 'series-x'
+  evidence: EvidenceLevel
+  summary: string
+}
+
+export interface AdvisorEvidenceSources {
+  vramBudget: 'measured' | 'estimated' | 'unavailable'
+  telemetry: 'measured' | 'historical' | 'mismatched' | 'stale' | 'incomplete' | 'unavailable'
+  fgOverhead: 'measured' | 'reserved-estimate' | 'unavailable'
+}
+
 export interface AdvisorContext {
   driverBudgetBytes?: number | null
   commitPressurePct?: number | null
   hybridCpu?: boolean | null
   pCores?: number | null
   eCores?: number | null
+  telemetry?: TelemetryAdvisorEvidence | null
 }
 
 export interface HardwareCapabilities {
@@ -60,6 +119,9 @@ export interface AdvisorRecommendation {
   presetId: 'max-fps' | 'performance' | 'rtx-6gb' | 'balanced' | 'quality' | 'ultra-quality'
   consoleHint: 'series-s' | 'series-x'
   evidence: EvidenceLevel
+  evidenceSources: AdvisorEvidenceSources
+  cpuWorkerAdvice: CpuWorkerAdvice
+  measuredFindings: string[]
   requiresConfirmation: true
   preservesProfile: true
   summary: string
@@ -67,6 +129,44 @@ export interface AdvisorRecommendation {
   proposedSettings: Values
   changes: SettingChangePreview[]
 }
+
+export const VRAM_TIER_GUIDANCE: readonly VramTierGuidance[] = [
+  {
+    tier: '4 GB',
+    presetId: 'max-fps',
+    consoleHint: 'series-s',
+    evidence: 'untested-starting-point',
+    summary: 'Conservative Series S baseline; keep Frame Generation off unless measured headroom exists.',
+  },
+  {
+    tier: '6 GB',
+    presetId: 'rtx-6gb',
+    consoleHint: 'series-s',
+    evidence: 'owner-control-baseline',
+    summary: 'Derived from RTX 3050 6 GB owner control baseline (untested on RTX 4050 and other 6 GB GPUs).',
+  },
+  {
+    tier: '8 GB',
+    presetId: 'balanced',
+    consoleHint: 'series-s',
+    evidence: 'untested-starting-point',
+    summary: 'Series S provides headroom; Series X or FG may tighten VRAM at 1440p/4K.',
+  },
+  {
+    tier: '10–12 GB',
+    presetId: 'quality',
+    consoleHint: 'series-x',
+    evidence: 'untested-starting-point',
+    summary: 'Verify driver-reported budget with Ray Reconstruction, FG, or 4K output.',
+  },
+  {
+    tier: '16 GB+',
+    presetId: 'ultra-quality',
+    consoleHint: 'series-x',
+    evidence: 'untested-starting-point',
+    summary: 'High-VRAM starting point; unverified until measured on target hardware.',
+  },
+]
 
 const GIB = 2 ** 30
 
@@ -244,6 +344,47 @@ function presetValuesForTier(
   }
 }
 
+export function computeCpuWorkerAdvice(
+  logicalCores: number,
+  ramTier: RamTierLabel,
+  hybridCpu?: boolean | null,
+  pCores?: number | null,
+  eCores?: number | null,
+): CpuWorkerAdvice {
+  if (!Number.isFinite(logicalCores) || logicalCores <= 0) {
+    return {
+      recommendedSubrenderWorkers: null,
+      shaderPrepHint: 'Unavailable until logical core count is detected.',
+      basis: 'CPU topology unavailable',
+      advisoryOnly: true,
+    }
+  }
+  const hasPE = !!hybridCpu && pCores != null && pCores > 0
+  const baseWorkers = hasPE
+    ? Math.max(1, Math.min(4, Math.floor(pCores! / 2)))
+    : Math.max(1, Math.min(4, Math.floor(logicalCores / 4)))
+  const workers = ramTier === '< 16 GB' ? Math.min(2, baseWorkers) : baseWorkers
+  const basis = hasPE
+    ? `${pCores}P / ${eCores ?? 0}E hybrid (${logicalCores} logical), RAM ${ramTier}`
+    : `${logicalCores} logical cores, RAM ${ramTier}`
+  const shaderPrepHint = ramTier === '< 16 GB'
+    ? 'Keep Balanced/Conservative shader preparation to limit commit spikes on <14 GB RAM.'
+    : hasPE
+      ? 'Prefer P-core-friendly worker counts and minimize background apps during shader prep.'
+      : 'Default Balanced shader preparation fits this core count.'
+  return {
+    recommendedSubrenderWorkers: workers,
+    shaderPrepHint,
+    basis,
+    advisoryOnly: true,
+  }
+}
+
+function cleanFinite(val: number | null | undefined, min = 0, max = Number.MAX_SAFE_INTEGER): number | null {
+  if (val == null || !Number.isFinite(val) || val < min || val > max) return null
+  return val
+}
+
 export function buildAdvisorRecommendation(
   hw: Hardware | undefined,
   currentValues: Values,
@@ -251,12 +392,47 @@ export function buildAdvisorRecommendation(
   ramBytes: number | null = null,
   context: AdvisorContext = {},
 ): AdvisorRecommendation | null {
-  const caps = analyzeHardwareCapabilities(hw, ramBytes, context.driverBudgetBytes ?? null)
+  const tel = context.telemetry ?? null
+  const telBudgetMb = cleanFinite(tel?.vramBudgetMinMb, 1, 1024 * 1024)
+  const buildMismatch = !!(
+    tel?.buildFingerprint
+    && tel.expectedBuildFingerprint
+    && tel.buildFingerprint !== tel.expectedBuildFingerprint
+  )
+  const profileMismatch = !!(
+    tel?.activeProfile
+    && tel.configuredProfile
+    && tel.activeProfile !== tel.configuredProfile
+  )
+  const isHistorical = !!tel && (tel.isStale || tel.sameSession === false)
+  const isInvalidWindow = !!tel && (
+    tel.startupLikely
+    || tel.lowSampleCount
+    || tel.duplicateWindow
+    || tel.overlappingWindow
+    || (tel.windowKind != null && !['disjoint', 'independent'].includes(tel.windowKind))
+  )
+  const canTrustAsCurrent = !!tel && !isHistorical && !buildMismatch && !profileMismatch && !isInvalidWindow && !tel.timingIncomplete
+
+  const telBudgetBytes = canTrustAsCurrent && telBudgetMb != null
+    ? telBudgetMb * 1024 * 1024
+    : null
+  const effectiveDriverBudget = cleanFinite(context.driverBudgetBytes, 1) ?? telBudgetBytes
+  const caps = analyzeHardwareCapabilities(hw, ramBytes, effectiveDriverBudget)
   const tier = classifyVramTier(caps.dedicatedVramGiB)
   if (tier === 'unknown') return null
 
   const base = presetValuesForTier(tier, caps)
   const warnings: string[] = []
+  const measuredFindings: string[] = []
+  const cpuWorkerAdvice = computeCpuWorkerAdvice(
+    caps.logicalCores,
+    caps.ramTier,
+    context.hybridCpu,
+    context.pCores,
+    context.eCores,
+  )
+
   if (caps.hybridHint) {
     warnings.push('Laptop/hybrid GPU detected: verify the dedicated GPU is active and monitor thermal/power limits.')
   }
@@ -269,11 +445,92 @@ export function buildAdvisorRecommendation(
   } else if (caps.ramTier === '16 GB') {
     warnings.push('16 GB system RAM detected: adequate for typical play, but close heavy browser/IDE apps to preserve commit headroom compared with 32 GB+ systems.')
   }
-  if (context.commitPressurePct != null && context.commitPressurePct >= 80) {
-    warnings.push(`High system commit pressure (${context.commitPressurePct.toFixed(1)}%): reduce background memory usage before enabling Frame Generation or high texture budgets.`)
+  const commitPct = cleanFinite(context.commitPressurePct, 0, 100)
+  if (commitPct != null && commitPct >= 80) {
+    warnings.push(`High system commit pressure (${commitPct.toFixed(1)}%): reduce background memory usage before enabling Frame Generation or high texture budgets.`)
   }
   if (caps.budgetSource === 'driver-reported' && caps.estimatedUsableBudgetGiB > 0 && caps.estimatedUsableBudgetGiB < caps.dedicatedVramGiB * 0.85) {
     warnings.push(`Driver-reported GPU budget (${caps.estimatedUsableBudgetGiB.toFixed(2)} GiB) is below 85% of dedicated VRAM (${caps.dedicatedVramGiB.toFixed(2)} GiB); other apps or OS reservations are reducing headroom.`)
+  }
+
+  let telemetrySource: AdvisorEvidenceSources['telemetry'] = 'unavailable'
+  let fgOverheadSource: AdvisorEvidenceSources['fgOverhead'] = 'unavailable'
+  if (tel) {
+    const nativeFps = cleanFinite(tel.nativeFps, 0, 1000)
+    const p99Ms = cleanFinite(tel.p99Ms, 0, 60_000)
+    const vramPeakMb = cleanFinite(tel.vramPeakMb, 0, 1024 * 1024)
+    const sharedGpuMemMb = cleanFinite(tel.sharedGpuMemMb, 0, 1024 * 1024)
+    const sharedGpuBudgetMb = cleanFinite(tel.sharedGpuBudgetMb, 1, 1024 * 1024)
+    const ramFreeMinMb = cleanFinite(tel.ramFreeMinMb, 0, 1024 * 1024)
+    const commitFreeMinMb = cleanFinite(tel.commitFreeMinMb, 0, 4 * 1024 * 1024)
+    const processCommitMb = cleanFinite(tel.processCommitMb, 0, 4 * 1024 * 1024)
+    const fgMeasured = cleanFinite(tel.fgMeasuredOverheadMb, 0, 1024 * 1024)
+    const fgReserved = cleanFinite(tel.fgReservedBudgetMb, 0, 1024 * 1024)
+    const psoStalls = cleanFinite(tel.demandPsoStalls, 0)
+    const lateRes = cleanFinite(tel.lateResources, 0)
+    const missingRes = cleanFinite(tel.missingResources, 0)
+    const churnRes = cleanFinite(tel.residencyChurn, 0)
+
+    if (tel.isStale) {
+      telemetrySource = 'stale'
+      measuredFindings.push('Latest telemetry is stale (older than 1 hour) — treated as historical context only.')
+    } else if (buildMismatch || profileMismatch) {
+      telemetrySource = 'mismatched'
+      if (buildMismatch) {
+        measuredFindings.push(`Telemetry build (${tel.buildFingerprint}) does not match current build (${tel.expectedBuildFingerprint}) — excluded from active advice.`)
+      }
+      if (profileMismatch) {
+        measuredFindings.push(`Telemetry profile (${tel.activeProfile}) differs from configured profile (${tel.configuredProfile}) — excluded from active advice.`)
+      }
+    } else if (tel.sameSession === false) {
+      telemetrySource = 'historical'
+      measuredFindings.push('Telemetry belongs to a prior session — shown for historical reference only.')
+    } else if (tel.timingIncomplete || isInvalidWindow) {
+      telemetrySource = 'incomplete'
+      measuredFindings.push('Latest window is incomplete/warmup/low-sample or unverified — avoid treating execution figures as exact gameplay baselines.')
+    } else if (nativeFps != null || vramPeakMb != null || sharedGpuMemMb != null) {
+      telemetrySource = 'measured'
+    }
+
+    if (canTrustAsCurrent) {
+      if (nativeFps != null && nativeFps < 24) {
+        measuredFindings.push(`Measured native FPS is ${nativeFps.toFixed(1)} (< 24): stabilize native pacing before enabling Frame Generation.`)
+      }
+      if (p99Ms != null && p99Ms >= 50) {
+        measuredFindings.push(`Measured p99 frame time reached ${p99Ms.toFixed(1)} ms (hitch/pacing pressure).`)
+      }
+      if (tel.bottleneck && !['Unavailable', 'Balanced'].includes(tel.bottleneck)) {
+        measuredFindings.push(`Latest window bottleneck classification: ${tel.bottleneck}.`)
+      }
+      if (sharedGpuMemMb != null && sharedGpuMemMb > 0) {
+        const vramNearBudget = vramPeakMb != null && telBudgetMb != null && vramPeakMb >= telBudgetMb * 0.9
+        const sharedHighRatio = sharedGpuBudgetMb != null && sharedGpuMemMb > sharedGpuBudgetMb * 0.75
+        if (vramNearBudget || sharedHighRatio) {
+          measuredFindings.push(`Shared GPU memory (${sharedGpuMemMb} MiB) coincides with high memory pressure — likely VRAM spill into system RAM.`)
+        } else {
+          measuredFindings.push(`Observed shared GPU memory: ${sharedGpuMemMb} MiB (not proof of VRAM overflow without >=90% dedicated budget use or >75% shared budget use).`)
+        }
+      }
+      if (ramFreeMinMb != null && ramFreeMinMb <= 1024) {
+        measuredFindings.push(`Measured minimum free physical RAM dropped to ${ramFreeMinMb} MiB (critical memory pressure).`)
+      }
+      if (processCommitMb != null && commitFreeMinMb != null && commitFreeMinMb <= 2048) {
+        measuredFindings.push(`Measured process commit hit ${processCommitMb} MiB with only ${commitFreeMinMb} MiB commit free.`)
+      }
+      if (psoStalls != null && psoStalls > 0) {
+        measuredFindings.push(`Measured ${psoStalls} demand pipeline stall(s) in session — complete shader preparation before benchmarking.`)
+      }
+      if ((lateRes ?? 0) > 0 || (missingRes ?? 0) > 0 || (churnRes ?? 0) > 0) {
+        measuredFindings.push(`Measured streaming/residency pressure: late=${lateRes ?? '—'}, missing=${missingRes ?? '—'}, churn=${churnRes ?? '—'}.`)
+      }
+      if (fgMeasured != null) {
+        fgOverheadSource = 'measured'
+        measuredFindings.push(`Measured Frame Generation memory overhead: ${fgMeasured} MiB.`)
+      } else if (fgReserved != null && fgReserved > 0) {
+        fgOverheadSource = 'reserved-estimate'
+        measuredFindings.push(`Frame Generation reserved budget (policy reservation, NOT measured overhead): ${fgReserved} MiB.`)
+      }
+    }
   }
 
   const pixels = parseOutputPixels(launch.resolution)
@@ -287,6 +544,7 @@ export function buildAdvisorRecommendation(
     warnings.push('Series X is currently saved with limited dedicated VRAM; switching to Series S is optional and requires your confirmation.')
   }
   if (currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation) && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
+    if (fgOverheadSource === 'unavailable') fgOverheadSource = 'reserved-estimate'
     warnings.push('Frame Generation adds estimated VRAM overhead (~250–650 MiB, varies by resolution/provider) and is left unchanged by this recommendation.')
   }
   if (currentValues.ray_reconstruction === 'on' && (tier === '4 GB' || tier === '6 GB')) {
@@ -319,6 +577,11 @@ export function buildAdvisorRecommendation(
     }))
     .filter(item => item.current !== item.proposed)
 
+  const vramBudgetSource: AdvisorEvidenceSources['vramBudget'] =
+    caps.budgetSource === 'driver-reported' ? 'measured'
+      : caps.budgetSource === 'estimated-reserve' ? 'estimated'
+        : 'unavailable'
+
   return {
     tier,
     ramTier: caps.ramTier,
@@ -327,6 +590,13 @@ export function buildAdvisorRecommendation(
     presetId: base.presetId,
     consoleHint: base.consoleHint,
     evidence: base.evidence,
+    evidenceSources: {
+      vramBudget: vramBudgetSource,
+      telemetry: telemetrySource,
+      fgOverhead: fgOverheadSource,
+    },
+    cpuWorkerAdvice,
+    measuredFindings,
     requiresConfirmation: true,
     preservesProfile: true,
     summary: base.summary,

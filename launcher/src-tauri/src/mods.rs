@@ -71,7 +71,7 @@ pub struct ViseItem {
     pub enabled: bool,
     pub size: u64,
     pub conflict: bool,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 fn safe_name(name: &str) -> bool {

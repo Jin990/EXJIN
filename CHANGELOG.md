@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.13 — EXJIN Performance & Memory Reliability Candidate
+
+- Preserve baseline heap policy in Off/Observe; Experimental enables tighten-only memory caps, measured headroom and net FG reserve accounting. Manual PC heap override is opt-in.
+- Improve zero-wait GPU span collection and deduplicate shader-cache distrust warnings without changing cache keys or bundled shaders.
+- Improve hardware advisor evidence labels, cache status, and update modal locking. Retain local mod security validation and preview-bound imports; script archives cannot overwrite existing scripts.
+- Deadline streaming planner and pacing advice are not active scheduling changes. Bloom/glare intensity and weather/time controls remain unavailable.
+- Windows CI and controlled gameplay A/B results pending; no native FPS or memory improvement claimed.
+
 ## 0.1.12 — EXJIN Runtime & Diagnostics Reliability Test Candidate
 
 - Integrate MK's opt-in frame-generation-aware VRAM reserve input corrections, lock-free adapter/extent measurements and bounded experimental idle read-pool reclamation; report reclamation only when blocks were actually freed.

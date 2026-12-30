@@ -196,3 +196,97 @@ export function formatCacheSize(bytes: number): string {
   if (safe < 1024 ** 3) return `${(safe / 1024 ** 2).toFixed(1)} MB`
   return `${(safe / 1024 ** 3).toFixed(2)} GB`
 }
+
+export type CacheHealthStatus = 'healthy' | 'attention' | 'rebuild-available' | 'empty'
+
+export interface CacheHealthReport {
+  status: CacheHealthStatus
+  compatibleBytes: number
+  incompatibleBytes: number
+  unknownBytes: number
+  temporaryBytes: number
+  reclaimableSafeBytes: number
+  headline: string
+  explanations: string[]
+}
+
+export function assessCacheHealth(
+  buckets: ReadonlyArray<{
+    category: string
+    bytes: number
+    protection: string
+    compatibility?: string
+    compatibleWithCurrentBuild?: boolean
+  }>,
+  skippedLinks = 0,
+): CacheHealthReport {
+  let compatibleBytes = 0
+  let incompatibleBytes = 0
+  let unknownBytes = 0
+  let temporaryBytes = 0
+  let reclaimableSafeBytes = 0
+  let totalBytes = 0
+
+  for (const b of buckets) {
+    const bytes = Math.max(0, b.bytes || 0)
+    totalBytes += bytes
+    if (b.category === 'temporary' || b.protection === 'temporary') {
+      temporaryBytes += bytes
+      reclaimableSafeBytes += bytes
+      continue
+    }
+    const state = b.compatibility ?? (b.compatibleWithCurrentBuild ? 'compatible' : 'unknown')
+    if (state === 'compatible') {
+      compatibleBytes += bytes
+    } else if (state === 'incompatible') {
+      incompatibleBytes += bytes
+      reclaimableSafeBytes += bytes
+    } else {
+      unknownBytes += bytes
+    }
+  }
+
+  const explanations: string[] = []
+  if (compatibleBytes > 0) {
+    explanations.push(`Compatible shader/pipeline caches (${formatCacheSize(compatibleBytes)}) are reused across updates and protected from accidental cleanup.`)
+  }
+  if (unknownBytes > 0) {
+    explanations.push(`${formatCacheSize(unknownBytes)} has no verified compatibility metadata and stays protected by default to avoid unnecessary rebuilds.`)
+  }
+  if (incompatibleBytes > 0) {
+    explanations.push(`${formatCacheSize(incompatibleBytes)} is marked incompatible by cache metadata and can be selectively removed.`)
+  }
+  if (temporaryBytes > 0) {
+    explanations.push(`${formatCacheSize(temporaryBytes)} of temporary/partial files can be safely removed once the game and shader prep stop.`)
+  }
+  if (skippedLinks > 0) {
+    explanations.push(`${skippedLinks} symlink/reparse entry(s) were skipped for security and never scanned or deleted.`)
+  }
+
+  let status: CacheHealthStatus = 'healthy'
+  let headline = 'Valid caches are protected and ready for reuse.'
+  if (totalBytes === 0 && skippedLinks === 0) {
+    status = 'empty'
+    headline = 'No cache files found yet — caches will build during preparation or gameplay.'
+  } else if (skippedLinks > 0 || incompatibleBytes > 0) {
+    status = 'attention'
+    headline = incompatibleBytes > 0
+      ? 'Incompatible entries detected — review before selective cleanup.'
+      : 'Skipped symlink/reparse entries inside cache folder.'
+  } else if (temporaryBytes > 0) {
+    status = 'rebuild-available'
+    headline = 'Compatible caches intact; temporary leftovers can be cleaned selectively.'
+  }
+
+  return {
+    status,
+    compatibleBytes,
+    incompatibleBytes,
+    unknownBytes,
+    temporaryBytes,
+    reclaimableSafeBytes,
+    headline,
+    explanations,
+  }
+}
+

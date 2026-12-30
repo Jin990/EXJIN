@@ -1149,6 +1149,8 @@ fn main() {
             exjin::exjin_scan_caches,
             exjin::exjin_clean_caches,
             exjin::exjin_import_local_mod,
+            exjin::exjin_preview_local_mod,
+            exjin::exjin_uninstall_local_mod,
             exjin::exjin_read_session_telemetry,
             exjin::exjin_get_runtime_prefs,
             exjin::exjin_set_runtime_prefs,
