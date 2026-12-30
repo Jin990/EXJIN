@@ -314,6 +314,23 @@ impl MemoryPolicyController {
             .min(self.cfg.max_recovery_ms)
     }
 
+    /// Quality-preserving governor wrapper: delegates to [`Self::step`] but converts
+    /// any automatic `DegradeZone` action into bounded streaming throttling unless
+    /// the caller explicitly opted into lower-quality profiles (`allow_quality_degrade`).
+    /// Never modifies resources still owned by an active GPU fence.
+    pub fn step_governor(
+        &mut self,
+        sample: MemorySample,
+        allow_quality_degrade: bool,
+    ) -> MemoryAction {
+        let action = self.step(sample);
+        if !allow_quality_degrade && matches!(action, MemoryAction::DegradeZone { .. }) {
+            self.zones = ZoneDrops::default();
+            return MemoryAction::ThrottleStreaming { max_upgrades_per_frame: 2 };
+        }
+        action
+    }
+
     /// Advances the policy by one frame sample. Safe on cancelled, unknown-RAM, or zero-budget inputs.
     pub fn step(&mut self, sample: MemorySample) -> MemoryAction {
         if sample.cancelled {
@@ -1042,5 +1059,76 @@ mod coordinator_tests {
         assert_eq!(settled.recommended_pc_heap_mb, Some(64));
         assert!(settled.allow_speculative_preload);
         assert_eq!(settled.pressure, Some(PressureState::Clear));
+    }
+
+    #[test]
+    fn governor_matrix_4gb_to_24gb_gpu_by_8gb_to_64gb_ram_and_fence_safety() {
+        // Fence safety: active GPU refs or unsignaled fences can never be reclaimed.
+        assert!(!can_reclaim_after_fence(12, 11, 0));
+        assert!(!can_reclaim_after_fence(12, 12, 1));
+        assert!(can_reclaim_after_fence(12, 12, 0));
+        assert!(can_reclaim_after_fence(12, 15, 0));
+
+        // 6 GPU budgets x 4 system RAM tiers = 24 deterministic scenarios.
+        let gpus_mb = [4_096u32, 6_144, 8_192, 12_288, 16_384, 24_576];
+        let rams_mb = [8_192u32, 16_384, 32_768, 65_536];
+        for gpu_mb in gpus_mb {
+            let budget_mb = (gpu_mb * 85) / 100;
+            for ram_mb in rams_mb {
+                let ram_free_mb = ram_mb / 3;
+                let commit_free_mb = ram_mb / 2;
+                let mut coord = ResourceBudgetCoordinator::new();
+                // Moderate load (70% of assigned budget): never panics, always reports pressure.
+                let moderate = coord.plan(BudgetInput {
+                    vram_budget_mb: Some(budget_mb),
+                    vram_used_mb: Some((budget_mb * 70) / 100),
+                    shared_budget_mb: Some(ram_mb / 2),
+                    shared_used_mb: Some(512),
+                    fg_net_reserve_mb: 160,
+                    ram_free_mb: Some(ram_free_mb),
+                    commit_free_mb: Some(commit_free_mb),
+                    process_commit_mb: Some(ram_mb / 4),
+                });
+                assert!(moderate.pressure.is_some());
+                assert!(moderate.vram_headroom_mb.is_some());
+
+                // High VRAM load under step_governor(..., false) never degrades quality zones.
+                let mut gov = MemoryPolicyController::new(MemoryConfig::default());
+                let sample = MemorySample {
+                    vram_used_mb: budget_mb + 256,
+                    vram_effective_budget_mb: budget_mb,
+                    ram_free_mb: Some(ram_free_mb),
+                    commit_free_mb: Some(commit_free_mb),
+                    elapsed_ms: 56,
+                    ..MemorySample::default()
+                };
+                let act = gov.step_governor(sample, false);
+                assert!(!matches!(act, MemoryAction::DegradeZone { .. }));
+                assert_eq!(gov.zones(), ZoneDrops::default());
+            }
+        }
+
+        // Device-loss / zero budget returns Hold safely without panicking or fabricating pressure.
+        let mut gov = MemoryPolicyController::new(MemoryConfig::default());
+        assert_eq!(
+            gov.step_governor(
+                MemorySample {
+                    vram_used_mb: 1_024,
+                    vram_effective_budget_mb: 0,
+                    ..MemorySample::default()
+                },
+                false
+            ),
+            MemoryAction::Hold
+        );
+        let mut coord = ResourceBudgetCoordinator::new();
+        assert_eq!(
+            coord.plan(BudgetInput {
+                vram_budget_mb: Some(0),
+                vram_used_mb: Some(0),
+                ..BudgetInput::default()
+            }).pressure,
+            None
+        );
     }
 }

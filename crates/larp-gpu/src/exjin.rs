@@ -957,7 +957,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
                             .unwrap_or_default();
-                        let mem_action = mem_ctrl.step(MemorySample {
+                        let mem_action = mem_ctrl.step_governor(MemorySample {
                             // Prefer true DXGI adapter-wide usage/budget when available; do not
                             // substitute the title's smaller internal pool for adapter VRAM.
                             vram_used_mb: adapter_vram.used_mb.unwrap_or(0),
@@ -968,7 +968,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             commit_free_mb: report.summary.commit_free_mb_min,
                             elapsed_ms: (report.summary.mean_us / 1_000.0) as u64,
                             ..MemorySample::default()
-                        });
+                        }, false);
                         let budget_plan = budget_coord.plan(BudgetInput {
                             vram_budget_mb: adapter_vram.budget_mb,
                             vram_used_mb: adapter_vram.used_mb,
