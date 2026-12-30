@@ -252,64 +252,117 @@ static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static MOST: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
 
-// Lock-free per-window counters drained by EXJIN Pulse without locking RUNNING.
-static WIN_PRESENTS: AtomicU64 = AtomicU64::new(0);
-static WIN_SHOWN: AtomicU64 = AtomicU64::new(0);
-static WIN_GENERATED: AtomicU64 = AtomicU64::new(0);
-static WIN_UNTAGGED: AtomicU64 = AtomicU64::new(0);
-static WIN_PAUSES: AtomicU64 = AtomicU64::new(0);
-static WIN_FAILED: AtomicU64 = AtomicU64::new(0);
-static WIN_SLEEP_US: AtomicU64 = AtomicU64::new(0);
-static WIN_SLEEP_MAX_US: AtomicU64 = AtomicU64::new(0);
-static LAST_STATUS_SEEN: AtomicBool = AtomicBool::new(false);
-static LAST_RESULT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-static LAST_ENABLED: AtomicBool = AtomicBool::new(false);
+// Coherent per-window accumulator updated under RUNNING's lock on the presenting
+// thread and drained via non-blocking `try_lock()` from EXJIN Pulse so a single
+// present can never split across two reporting windows.
+#[derive(Default)]
+struct XefgWindowAccum {
+    presents: u64,
+    shown: u64,
+    shown_valid_presents: u64,
+    generated: u64,
+    untagged: u64,
+    pauses: u64,
+    failed: u64,
+    invalid_status: u64,
+    sleep_us_total: u64,
+    sleep_max_us: u64,
+    last_status_seen: bool,
+    last_result: i32,
+    last_enabled: bool,
+}
 
-fn note_window_present(enabled: bool, status_code: i32, status: &PresentStatus) {
-    WIN_PRESENTS.fetch_add(1, Relaxed);
-    if status_code != SUCCESS {
-        WIN_FAILED.fetch_add(1, Relaxed);
-        return;
+impl XefgWindowAccum {
+    fn note_present(&mut self, enabled: bool, status_code: i32, status: &PresentStatus) {
+        self.presents = self.presents.saturating_add(1);
+        if status_code != SUCCESS {
+            self.failed = self.failed.saturating_add(1);
+            return;
+        }
+        self.last_status_seen = true;
+        self.last_result = status.frame_gen_result;
+        self.last_enabled = status.is_frame_gen_enabled != 0;
+        if enabled && status.frame_gen_result < 0 {
+            self.failed = self.failed.saturating_add(1);
+            return;
+        }
+        // Never fabricate a minimum displayed count when the SDK reports 0.
+        if status.frames_presented == 0 {
+            self.invalid_status = self.invalid_status.saturating_add(1);
+            return;
+        }
+        self.shown_valid_presents = self.shown_valid_presents.saturating_add(1);
+        self.shown = self.shown.saturating_add(u64::from(status.frames_presented));
+        if enabled && status.frame_gen_result >= 0 && status.frames_presented > 1 {
+            self.generated = self.generated.saturating_add(u64::from(status.frames_presented - 1));
+        }
     }
-    LAST_RESULT.store(status.frame_gen_result, Relaxed);
-    LAST_ENABLED.store(status.is_frame_gen_enabled != 0, Release);
-    LAST_STATUS_SEEN.store(true, Release);
-    let shown = u64::from(status.frames_presented.max(1));
-    WIN_SHOWN.fetch_add(shown, Relaxed);
-    if enabled && status.frame_gen_result < 0 {
-        WIN_FAILED.fetch_add(1, Relaxed);
-    } else if enabled && status.frame_gen_result >= 0 && status.frames_presented > 1 {
-        WIN_GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed);
+
+    fn take_delta(&mut self) -> Option<crate::exjin::XefgTelemetryDelta> {
+        if self.presents == 0
+            && self.untagged == 0
+            && self.pauses == 0
+            && self.failed == 0
+            && self.invalid_status == 0
+            && self.sleep_us_total == 0
+        {
+            return None;
+        }
+        let delta = crate::exjin::XefgTelemetryDelta {
+            presents: self.presents,
+            shown: self.shown,
+            shown_valid_presents: self.shown_valid_presents,
+            generated: self.generated,
+            untagged: self.untagged,
+            pauses: self.pauses,
+            failed: self.failed,
+            invalid_status: self.invalid_status,
+            sleep_us_total: self.sleep_us_total,
+            sleep_max_us: self.sleep_max_us,
+            last_result: self.last_status_seen.then_some(self.last_result),
+            last_enabled: self.last_status_seen.then_some(self.last_enabled),
+        };
+        let (seen, res, en) = (self.last_status_seen, self.last_result, self.last_enabled);
+        *self = Self {
+            last_status_seen: seen,
+            last_result: res,
+            last_enabled: en,
+            ..Self::default()
+        };
+        Some(delta)
     }
 }
 
-/// Drains per-window XeSS FG `PresentStatus` telemetry without locking `RUNNING`.
-/// Returns `None` when XeSS FG did not present in this window (or is inactive).
-pub(crate) fn take_telemetry_delta() -> Option<crate::exjin::XefgTelemetryDelta> {
-    let presents = WIN_PRESENTS.swap(0, Relaxed);
-    let untagged = WIN_UNTAGGED.swap(0, Relaxed);
-    let pauses = WIN_PAUSES.swap(0, Relaxed);
-    let failed = WIN_FAILED.swap(0, Relaxed);
-    let sleep_us_total = WIN_SLEEP_US.swap(0, Relaxed);
-    let sleep_max_us = WIN_SLEEP_MAX_US.swap(0, Relaxed);
-    let shown = WIN_SHOWN.swap(0, Relaxed);
-    let generated = WIN_GENERATED.swap(0, Relaxed);
-    if presents == 0 && untagged == 0 && pauses == 0 && failed == 0 && sleep_us_total == 0 {
-        return None;
+static WIN_TELEMETRY: Mutex<XefgWindowAccum> = Mutex::new(XefgWindowAccum {
+    presents: 0,
+    shown: 0,
+    shown_valid_presents: 0,
+    generated: 0,
+    untagged: 0,
+    pauses: 0,
+    failed: 0,
+    invalid_status: 0,
+    sleep_us_total: 0,
+    sleep_max_us: 0,
+    last_status_seen: false,
+    last_result: 0,
+    last_enabled: false,
+});
+
+fn update_window_telemetry(f: impl FnOnce(&mut XefgWindowAccum)) {
+    if let Ok(mut guard) = WIN_TELEMETRY.try_lock() {
+        f(&mut guard);
     }
-    let seen = LAST_STATUS_SEEN.load(Acquire);
-    Some(crate::exjin::XefgTelemetryDelta {
-        presents,
-        shown,
-        generated,
-        untagged,
-        pauses,
-        failed,
-        sleep_us_total,
-        sleep_max_us,
-        last_result: seen.then(|| LAST_RESULT.load(Relaxed)),
-        last_enabled: seen.then(|| LAST_ENABLED.load(Acquire)),
-    })
+}
+
+fn note_window_present(enabled: bool, status_code: i32, status: &PresentStatus) {
+    update_window_telemetry(|w| w.note_present(enabled, status_code, status));
+}
+
+/// Drains a coherent per-window XeSS FG `PresentStatus` snapshot without blocking.
+/// Returns `None` when contended or when XeSS FG had no activity in this window.
+pub(crate) fn take_telemetry_delta() -> Option<crate::exjin::XefgTelemetryDelta> {
+    WIN_TELEMETRY.try_lock().ok()?.take_delta()
 }
 
 /// For the overlay: XeSS FG's version and the multiplier while it generates.
@@ -693,7 +746,7 @@ pub(crate) fn tag(
     r.tagged = false;
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
-        WIN_UNTAGGED.fetch_add(1, Relaxed);
+        update_window_telemetry(|w| w.untagged = w.untagged.saturating_add(1));
         set_enabled(api, r, false);
         return None;
     };
@@ -772,8 +825,10 @@ fn sleep(api: &Api, r: &mut Running) {
         let elapsed = started.elapsed();
         let us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         let ms = elapsed.as_secs_f32() * 1000.0;
-        WIN_SLEEP_US.fetch_add(us, Relaxed);
-        WIN_SLEEP_MAX_US.fetch_max(us, Relaxed);
+        update_window_telemetry(|w| {
+            w.sleep_us_total = w.sleep_us_total.saturating_add(us);
+            w.sleep_max_us = w.sleep_max_us.max(us);
+        });
         r.meter.sleep_ms += f64::from(ms);
         r.meter.sleep_longest_ms = r.meter.sleep_longest_ms.max(ms);
     }
@@ -786,7 +841,7 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
         r.enabled = on;
         if !on {
             r.meter.pauses += 1;
-            WIN_PAUSES.fetch_add(1, Relaxed);
+            update_window_telemetry(|w| w.pauses = w.pauses.saturating_add(1));
             SHOWN_EACH.store(0, Relaxed);
             crate::dlssfg::OBSERVED.clear();
         }
@@ -839,7 +894,9 @@ pub(crate) fn after_present() {
         sleep(api, r);
         return;
     }
-    r.meter.presented(status.frames_presented);
+    if status.frames_presented > 0 {
+        r.meter.presented(status.frames_presented);
+    }
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
     if r.enabled && status.frame_gen_result < 0 {
@@ -891,8 +948,7 @@ mod tests {
 
     #[test]
     fn window_telemetry_tracks_generated_failed_and_sleep_counters() {
-        // Clear any residual state in case tests share the process.
-        let _ = take_telemetry_delta();
+        let mut w = XefgWindowAccum::default();
         let ok_2x = PresentStatus {
             frames_presented: 2,
             frame_gen_result: 0,
@@ -903,23 +959,31 @@ mod tests {
             frame_gen_result: 0,
             is_frame_gen_enabled: 0,
         };
+        let zero_invalid = PresentStatus {
+            frames_presented: 0,
+            frame_gen_result: 0,
+            is_frame_gen_enabled: 1,
+        };
         let fail_fg = PresentStatus {
             frames_presented: 2,
             frame_gen_result: -5,
             is_frame_gen_enabled: 1,
         };
-        note_window_present(true, SUCCESS, &ok_2x);
-        note_window_present(false, SUCCESS, &plain);
-        note_window_present(true, SUCCESS, &fail_fg);
-        note_window_present(true, -1, &ok_2x);
-        WIN_UNTAGGED.fetch_add(1, Relaxed);
-        WIN_PAUSES.fetch_add(2, Relaxed);
-        WIN_SLEEP_US.fetch_add(1_500, Relaxed);
-        WIN_SLEEP_MAX_US.fetch_max(900, Relaxed);
-        let d = take_telemetry_delta().expect("expected non-empty delta");
-        assert_eq!(d.presents, 4);
-        assert_eq!(d.shown, 5); // 2 + 1 + 2 (failed status_code does not add shown)
-        assert_eq!(d.generated, 1); // only ok_2x generated 1 extra frame
+        w.note_present(true, SUCCESS, &ok_2x);
+        w.note_present(false, SUCCESS, &plain);
+        w.note_present(true, SUCCESS, &zero_invalid);
+        w.note_present(true, SUCCESS, &fail_fg);
+        w.note_present(true, -1, &ok_2x);
+        w.untagged = 1;
+        w.pauses = 2;
+        w.sleep_us_total = 1_500;
+        w.sleep_max_us = 900;
+        let d = w.take_delta().expect("expected non-empty delta");
+        assert_eq!(d.presents, 5);
+        assert_eq!(d.shown_valid_presents, 2); // ok_2x + plain only
+        assert_eq!(d.shown, 3); // 2 + 1 (never fabricates 1 for zero_invalid or failed)
+        assert_eq!(d.generated, 1);
+        assert_eq!(d.invalid_status, 1);
         assert_eq!(d.failed, 2); // fail_fg + status_code=-1
         assert_eq!(d.untagged, 1);
         assert_eq!(d.pauses, 2);
@@ -928,7 +992,7 @@ mod tests {
         assert_eq!(d.last_result, Some(-5));
         assert_eq!(d.last_enabled, Some(true));
         // Second drain with no activity returns None.
-        assert!(take_telemetry_delta().is_none());
+        assert!(w.take_delta().is_none());
     }
 
     #[test]

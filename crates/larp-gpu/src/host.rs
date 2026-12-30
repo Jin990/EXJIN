@@ -3383,7 +3383,12 @@ static ADAPTER_MEMORY: AtomicU64 = AtomicU64::new(0);
 static ADAPTER_MEMORY_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The first two of [`CARD_MEMORY`], with nothing asked of the driver.
+/// Reflects process-scoped DXGI `LOCAL` `[assigned_budget_bytes, current_usage_bytes]`,
+/// distinct from physical dedicated VRAM (`adapter_memory_seen()`) and the title's internal pool.
 pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
+    if !CARD_MEMORY_SEEN.load(Ordering::Acquire) {
+        return None;
+    }
     let [budget, used, _] = CARD_MEMORY.each_ref().map(|v| v.load(Ordering::Relaxed));
     (budget != 0).then_some([budget, used])
 }

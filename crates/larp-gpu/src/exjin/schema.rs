@@ -141,6 +141,24 @@ pub struct TelemetrySnapshotV1 {
     pub xefg_sleep_max_ms: Option<f64>,
     pub xefg_last_result: Option<i32>,
     pub xefg_last_enabled: Option<bool>,
+    // v0.1.14 P0 contract completion (additive; None/"unknown" when unmeasured).
+    /// Runtime session phase (`steady_gameplay|loading|settings_transition|pause|menu|mixed|unknown`).
+    pub phase: &'static str,
+    /// Internal game texture-pool usage (MiB), explicit alias of legacy `vram_peak_mb`.
+    pub title_pool_used_mb: Option<u32>,
+    /// Internal game texture-pool budget (MiB), explicit alias of legacy `vram_budget_min_mb`.
+    pub title_pool_budget_mb: Option<u32>,
+    /// Spans whose recording frame lay outside `[window_start_frame, window_end_frame]`.
+    pub gpu_exec_out_of_window_spans: u64,
+    /// Successful XeSS `GetLastPresentStatus` calls reporting `frames_presented == 0`.
+    pub xefg_invalid_status: Option<u64>,
+    /// Presents returning a valid `frames_presented >= 1` count (denominator for `displayed_fps`).
+    pub xefg_shown_valid_presents: Option<u64>,
+    /// Average storage read latency (ms) and oldest active wait (ms) from `stream_diag`.
+    pub stream_read_avg_ms: Option<f64>,
+    pub stream_q_oldest_ms: Option<u64>,
+    pub stream_late_resources: Option<u64>,
+    pub stream_missing_resources: Option<u64>,
 }
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
@@ -210,6 +228,7 @@ impl TelemetrySnapshotV1 {
         let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
         let fp_mode = if self.frame_pacing_mode.is_empty() { "default" } else { self.frame_pacing_mode };
         let fp_eff = if self.frame_pacing_effective.is_empty() { "baseline" } else { self.frame_pacing_effective };
+        let phase = if self.phase.is_empty() { "unknown" } else { self.phase };
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
@@ -239,7 +258,10 @@ impl TelemetrySnapshotV1 {
              gpu_exec_overflow_drops={} gpu_exec_skipped_lists={} \
              adapter_vram_used_mb={} adapter_vram_budget_mb={} adapter_vram_dedicated_mb={} \
              xefg_presents={} xefg_untagged={} xefg_pauses={} xefg_failed={} \
-             xefg_sleep_ms={} xefg_sleep_max_ms={} xefg_last_result={} xefg_last_enabled={}",
+             xefg_sleep_ms={} xefg_sleep_max_ms={} xefg_last_result={} xefg_last_enabled={} \
+             phase={} title_pool_used_mb={} title_pool_budget_mb={} gpu_exec_out_of_window_spans={} \
+             presented_fps={} xefg_invalid_status={} xefg_shown_valid_presents={} \
+             stream_read_avg_ms={} stream_q_oldest_ms={} stream_late_resources={} stream_missing_resources={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -315,12 +337,24 @@ impl TelemetrySnapshotV1 {
             fmt_opt_f64_2(self.xefg_sleep_max_ms),
             fmt_opt_i32(self.xefg_last_result),
             fmt_opt_bool(self.xefg_last_enabled),
+            phase,
+            fmt_opt_u32(self.title_pool_used_mb),
+            fmt_opt_u32(self.title_pool_budget_mb),
+            self.gpu_exec_out_of_window_spans,
+            disp_fps,
+            fmt_opt_u64(self.xefg_invalid_status),
+            fmt_opt_u64(self.xefg_shown_valid_presents),
+            fmt_opt_f64_2(self.stream_read_avg_ms),
+            fmt_opt_u64(self.stream_q_oldest_ms),
+            fmt_opt_u64(self.stream_late_resources),
+            fmt_opt_u64(self.stream_missing_resources),
         )
     }
 
     /// Emits a deterministic JSON document without external crate dependencies.
     pub fn to_json(&self) -> String {
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
+        let phase = if self.phase.is_empty() { "unknown" } else { self.phase };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
         let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
@@ -332,10 +366,10 @@ impl TelemetrySnapshotV1 {
             .map(|a| format!("\"{}\"", json_escape(a)))
             .collect();
         format!(
-            "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"frames\":{},\
+            "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"phase\":\"{}\",\"frames\":{},\
              \"window_id\":{},\"window_samples\":{},\"window_start_frame\":{},\
              \"window_end_frame\":{},\"window_mode\":\"{}\",\"warmup\":{},\
-             \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\
+             \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\"presented_fps\":{},\
              \"mean_ms\":{:.2},\"low_1pct_fps\":{},\"low_01pct_fps\":{},\
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
              \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\"dominant_spike_cause\":\"{}\",\
@@ -344,16 +378,19 @@ impl TelemetrySnapshotV1 {
              \"gpu_exec_ms\":{},\"compute_exec_ms\":{},\"gpu_exec_dropped_spans\":{},\
              \"gpu_exec_mode\":\"{}\",\"gpu_exec_alignment\":\"{}\",\"gpu_exec_incomplete\":{},\
              \"gpu_exec_span_count\":{},\"gpu_exec_contention_drops\":{},\
-             \"gpu_exec_overflow_drops\":{},\"gpu_exec_skipped_lists\":{},\
+             \"gpu_exec_overflow_drops\":{},\"gpu_exec_skipped_lists\":{},\"gpu_exec_out_of_window_spans\":{},\
              \"gpu_exec_coverage_pct\":{},\
              \"gpu_exec_min_frame\":{},\"gpu_exec_max_frame\":{},\
              \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
+             \"title_pool_used_mb\":{},\"title_pool_budget_mb\":{},\
              \"adapter_vram_used_mb\":{},\"adapter_vram_budget_mb\":{},\"adapter_vram_dedicated_mb\":{},\
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
-             \"xefg_presents\":{},\"xefg_untagged\":{},\"xefg_pauses\":{},\"xefg_failed\":{},\
+             \"xefg_presents\":{},\"xefg_shown_valid_presents\":{},\"xefg_invalid_status\":{},\
+             \"xefg_untagged\":{},\"xefg_pauses\":{},\"xefg_failed\":{},\
              \"xefg_sleep_ms\":{},\"xefg_sleep_max_ms\":{},\"xefg_last_result\":{},\"xefg_last_enabled\":{},\
+             \"stream_read_avg_ms\":{},\"stream_q_oldest_ms\":{},\"stream_late_resources\":{},\"stream_missing_resources\":{},\
              \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
              \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
@@ -361,6 +398,7 @@ impl TelemetrySnapshotV1 {
              \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}]}}",
             self.schema_version,
             self.controller_mode.as_str(),
+            json_escape(phase),
             self.frames,
             self.window_id,
             self.window_samples,
@@ -370,6 +408,7 @@ impl TelemetrySnapshotV1 {
             self.warmup,
             self.native_fps,
             json_opt_f64(self.generated_fps),
+            json_opt_f64(self.displayed_fps),
             json_opt_f64(self.displayed_fps),
             self.mean_ms,
             json_opt_f64(self.low_1pct_fps),
@@ -398,6 +437,7 @@ impl TelemetrySnapshotV1 {
             self.gpu_exec_contention_drops,
             self.gpu_exec_overflow_drops,
             self.gpu_exec_skipped_lists,
+            self.gpu_exec_out_of_window_spans,
             json_opt_f64(self.gpu_exec_coverage_pct),
             json_opt_u64(self.gpu_exec_min_frame),
             json_opt_u64(self.gpu_exec_max_frame),
@@ -407,6 +447,8 @@ impl TelemetrySnapshotV1 {
             json_opt_u32(self.vram_peak_mb),
             json_opt_u32(self.vram_budget_min_mb),
             json_opt_u32(self.shared_gpu_mem_mb),
+            json_opt_u32(self.title_pool_used_mb),
+            json_opt_u32(self.title_pool_budget_mb),
             json_opt_u32(self.adapter_vram_used_mb),
             json_opt_u32(self.adapter_vram_budget_mb),
             json_opt_u32(self.adapter_vram_dedicated_mb),
@@ -415,6 +457,8 @@ impl TelemetrySnapshotV1 {
             json_opt_u32(self.fg_reserve_mb),
             json_opt_u32(self.fg_memory_overhead_mb),
             json_opt_u64(self.xefg_presents),
+            json_opt_u64(self.xefg_shown_valid_presents),
+            json_opt_u64(self.xefg_invalid_status),
             json_opt_u64(self.xefg_untagged),
             json_opt_u64(self.xefg_pauses),
             json_opt_u64(self.xefg_failed),
@@ -422,6 +466,10 @@ impl TelemetrySnapshotV1 {
             json_opt_f64(self.xefg_sleep_max_ms),
             json_opt_i32(self.xefg_last_result),
             json_opt_bool(self.xefg_last_enabled),
+            json_opt_f64(self.stream_read_avg_ms),
+            json_opt_u64(self.stream_q_oldest_ms),
+            json_opt_u64(self.stream_late_resources),
+            json_opt_u64(self.stream_missing_resources),
             json_opt_u32(self.ram_free_min_mb),
             json_opt_u32(self.commit_free_min_mb),
             json_opt_u32(self.process_working_set_mb),
@@ -610,5 +658,13 @@ mod tests {
         let json2 = s2.to_json();
         assert!(json2.contains("\"adapter_vram_used_mb\":4912"));
         assert!(json2.contains("\"xefg_last_enabled\":true"));
+        assert!(line2.contains("phase=unknown"));
+        assert!(line2.contains("title_pool_used_mb=unknown"));
+        assert!(line2.contains("gpu_exec_out_of_window_spans=0"));
+        assert!(line2.contains("presented_fps=40.0"));
+        assert!(line2.contains("xefg_invalid_status=unknown"));
+        assert!(line2.contains("stream_read_avg_ms=unknown"));
+        assert!(json2.contains("\"presented_fps\":40.00"));
+        assert!(json2.contains("\"gpu_exec_out_of_window_spans\":0"));
     }
 }

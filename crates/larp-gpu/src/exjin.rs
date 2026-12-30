@@ -402,11 +402,16 @@ fn record_gpu_exec_span_inner(queue: usize, start_ticks: u64, end_ticks: u64, fr
     q.push_at(start_ticks, end_ticks, frame);
 }
 
-fn drain_gpu_exec_window(queue: usize, frames: u64, hz: u64) -> (GpuSpanWindow, u64) {
+fn drain_gpu_exec_window(
+    queue: usize,
+    frames: u64,
+    hz: u64,
+    expected_window: Option<(u64, u64)>,
+) -> (GpuSpanWindow, u64) {
     let Some(q) = GPU_SPANS.get(queue).and_then(OnceLock::get) else {
         return (GpuSpanWindow::default(), 0);
     };
-    q.drain_window(frames, hz)
+    q.drain_window_aligned(frames, hz, expected_window)
 }
 
 static GPU_EXEC_SKIPPED_LISTS: AtomicU64 = AtomicU64::new(0);
@@ -418,22 +423,25 @@ pub fn note_gpu_exec_skipped_list() {
     }
 }
 
-/// Per-window XeSS FG `PresentStatus` telemetry delta drained off-lock.
+/// Coherent per-window XeSS FG `PresentStatus` telemetry delta drained off-lock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XefgTelemetryDelta {
     pub presents: u64,
     pub shown: u64,
+    pub shown_valid_presents: u64,
     pub generated: u64,
     pub untagged: u64,
     pub pauses: u64,
     pub failed: u64,
+    pub invalid_status: u64,
     pub sleep_us_total: u64,
     pub sleep_max_us: u64,
     pub last_result: Option<i32>,
     pub last_enabled: Option<bool>,
 }
 
-/// Lock-free DXGI adapter-wide VRAM snapshot (distinct from title texture pool).
+/// Lock-free DXGI adapter-wide `LOCAL` snapshot (process usage & assigned budget,
+/// plus device physical dedicated capacity — distinct from the title texture pool).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdapterVramSnapshot {
     pub used_mb: Option<u32>,
@@ -455,22 +463,57 @@ pub fn register_adapter_vram_provider(provider: AdapterVramFn) {
     let _ = ADAPTER_VRAM_FN.set(provider);
 }
 
-/// Derives `(generated_fps, displayed_fps)` strictly from real measured
-/// `PresentStatus` counts relative to `native_fps`. Returns `(None, None)`
-/// whenever no frames were actually generated in the window.
+/// Derives `(generated_fps, displayed_fps)` strictly from valid measured
+/// `PresentStatus` counts (`shown_valid_presents > 0`) relative to `native_fps`.
+/// Never fabricates counts when status is invalid or zero frames were generated.
 pub(crate) fn compute_fg_fps(
     native_fps: f64,
-    presents: u64,
+    shown_valid_presents: u64,
     shown: u64,
     generated: u64,
 ) -> (Option<f64>, Option<f64>) {
-    if !native_fps.is_finite() || native_fps <= 0.0 || presents == 0 || generated == 0 {
+    if !native_fps.is_finite()
+        || native_fps <= 0.0
+        || shown_valid_presents == 0
+        || shown == 0
+        || generated == 0
+    {
         return (None, None);
     }
-    let denom = presents as f64;
+    let denom = shown_valid_presents as f64;
     let gen_fps = native_fps * (generated as f64 / denom);
-    let disp_fps = native_fps * (shown.max(presents) as f64 / denom);
+    let disp_fps = native_fps * (shown as f64 / denom);
     (Some(gen_fps), Some(disp_fps))
+}
+
+/// Classifies the session phase strictly from real runtime observations.
+pub fn classify_session_phase(
+    frames: u64,
+    warmup: bool,
+    settings_transition: bool,
+    paused: bool,
+    menu: bool,
+) -> &'static str {
+    if frames == 0 {
+        return "unknown";
+    }
+    let active_flags = u8::from(warmup)
+        + u8::from(settings_transition)
+        + u8::from(paused)
+        + u8::from(menu);
+    if active_flags > 1 {
+        "mixed"
+    } else if warmup {
+        "loading"
+    } else if settings_transition {
+        "settings_transition"
+    } else if paused {
+        "pause"
+    } else if menu {
+        "menu"
+    } else {
+        "steady_gameplay"
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -843,14 +886,20 @@ fn pulse_producer() -> &'static PulseProducer {
                             }
                         }
                         let window_frames = report.summary.frames as u64;
-                        let (gfx_win, gfx_contention) = drain_gpu_exec_window(0, window_frames, queue_hz[0]);
-                        let (cmp_win, cmp_contention) = drain_gpu_exec_window(1, window_frames, queue_hz[1]);
+                        let expected_window = (report.window_end_frame > 0
+                            && report.window_start_frame <= report.window_end_frame)
+                            .then_some((report.window_start_frame, report.window_end_frame));
+                        let (gfx_win, gfx_contention) = drain_gpu_exec_window(0, window_frames, queue_hz[0], expected_window);
+                        let (cmp_win, cmp_contention) = drain_gpu_exec_window(1, window_frames, queue_hz[1], expected_window);
                         let gpu_exec_overflow_drops = gfx_win
                             .overflow_drops
                             .saturating_add(cmp_win.overflow_drops);
                         let gpu_exec_contention_drops = gfx_contention.saturating_add(cmp_contention);
                         let gpu_exec_dropped_spans = gpu_exec_overflow_drops
                             .saturating_add(gpu_exec_contention_drops);
+                        let gpu_exec_out_of_window_spans = gfx_win
+                            .out_of_window_spans
+                            .saturating_add(cmp_win.out_of_window_spans);
                         let gpu_exec_skipped_lists = GPU_EXEC_SKIPPED_LISTS.swap(0, Ordering::Relaxed);
                         let gpu_exec_span_count = gfx_win.span_count.saturating_add(cmp_win.span_count);
                         let gpu_exec_min_frame = match (gfx_win.min_frame, cmp_win.min_frame) {
@@ -863,15 +912,26 @@ fn pulse_producer() -> &'static PulseProducer {
                         };
                         let gpu_on = gpu_exec_enabled();
                         let gpu_exec_mode = if gpu_on { "list_span_approx" } else { "disabled" };
-                        let gpu_exec_alignment = if gpu_on { "recorded_frame_landed_window" } else { "none" };
-                        let gpu_exec_incomplete = gfx_win.incomplete || cmp_win.incomplete || gpu_exec_skipped_lists > 0;
+                        let gpu_exec_alignment = if gpu_on {
+                            if gpu_exec_out_of_window_spans > 0 {
+                                "mismatched_window"
+                            } else {
+                                "recorded_frame_aligned"
+                            }
+                        } else {
+                            "none"
+                        };
+                        let gpu_exec_incomplete = gfx_win.incomplete
+                            || cmp_win.incomplete
+                            || gpu_exec_skipped_lists > 0
+                            || gpu_exec_out_of_window_spans > 0;
                         let adapter_vram = ADAPTER_VRAM_FN
                             .get()
                             .map(|f| f())
                             .unwrap_or_default();
                         let xefg_delta = XEFG_TELEMETRY_FN.get().and_then(|f| f());
                         let (generated_fps, displayed_fps) = xefg_delta
-                            .map(|d| compute_fg_fps(report.summary.real_fps, d.presents, d.shown, d.generated))
+                            .map(|d| compute_fg_fps(report.summary.real_fps, d.shown_valid_presents, d.shown, d.generated))
                             .unwrap_or((None, None));
                         let (xefg_sleep_ms, xefg_sleep_max_ms) = xefg_delta.map_or((None, None), |d| {
                             if d.presents > 0 {
@@ -927,8 +987,11 @@ fn pulse_producer() -> &'static PulseProducer {
                         );
                         // Preserve "unobserved" until the blocking FLIP path actually executes.
                         let fp_effective = frame_pacing_effective();
-                        let gpu_exec_coverage_pct = (gpu_on && window_frames > 0 && gfx_win.measured_frames > 0)
-                            .then(|| ((gfx_win.measured_frames.min(window_frames) as f64) * 100.0) / window_frames as f64);
+                        // Count coverage strictly from distinct frames inside `[window_start_frame, window_end_frame]`.
+                        let gpu_exec_coverage_pct = (gpu_on && window_frames > 0 && gfx_win.in_window_frames > 0)
+                            .then(|| ((gfx_win.in_window_frames.min(window_frames) as f64) * 100.0) / window_frames as f64);
+                        let phase = classify_session_phase(window_frames, report.warmup, false, false, false);
+                        let stream_snap = streaming_snapshot();
 
                         let mut actions = Vec::new();
                         if fp_mode == FramePacingMode::Adaptive && fp_policy_state == "adaptive_hold_yielded" {
@@ -1034,10 +1097,20 @@ fn pulse_producer() -> &'static PulseProducer {
                             xefg_sleep_max_ms,
                             xefg_last_result: xefg_delta.and_then(|d| d.last_result),
                             xefg_last_enabled: xefg_delta.and_then(|d| d.last_enabled),
+                            phase,
+                            title_pool_used_mb: report.summary.vram_used_mb_peak,
+                            title_pool_budget_mb: report.summary.vram_budget_mb_min,
+                            gpu_exec_out_of_window_spans,
+                            xefg_invalid_status: xefg_delta.map(|d| d.invalid_status),
+                            xefg_shown_valid_presents: xefg_delta.map(|d| d.shown_valid_presents),
+                            stream_read_avg_ms: stream_snap.read_avg_ms,
+                            stream_q_oldest_ms: stream_snap.oldest_wait_ms,
+                            stream_late_resources: stream_snap.late_resources,
+                            stream_missing_resources: stream_snap.missing_resources,
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
-                        let streaming = streaming_snapshot().to_log_line();
+                        let streaming = stream_snap.to_log_line();
                         tracing::info!(
                             advice = ?report.advice,
                             demand_pso_stalls,
@@ -1225,24 +1298,24 @@ mod tests {
         }
         // Unknown queue index is ignored safely.
         record_gpu_exec_span(2, 0, 1_000_000, 1);
-        let (w, contention) = drain_gpu_exec_window(2, 1, 1_000_000_000);
+        let (w, contention) = drain_gpu_exec_window(2, 1, 1_000_000_000, None);
         assert_eq!((w, contention), (GpuSpanWindow::default(), 0));
 
         // Overlapping spans on queue 0 merge cleanly, keep frame bounds, and reset after drain.
         record_gpu_exec_span_inner(0, 10_000_000, 30_000_000, 101);
         record_gpu_exec_span_inner(0, 20_000_000, 50_000_000, 104);
-        let (w, contention) = drain_gpu_exec_window(0, 2, 1_000_000_000);
+        let (w, contention) = drain_gpu_exec_window(0, 2, 1_000_000_000, None);
         assert_eq!(contention, 0);
         assert_eq!(w.overflow_drops, 0);
         assert!(!w.incomplete);
         assert_eq!(w.span_count, 2);
         assert_eq!((w.min_frame, w.max_frame), (Some(101), Some(104)));
         assert!((w.busy_ms.unwrap() - 20.0).abs() < 0.001);
-        assert_eq!(drain_gpu_exec_window(0, 2, 1_000_000_000).0, GpuSpanWindow::default());
+        assert_eq!(drain_gpu_exec_window(0, 2, 1_000_000_000, None).0, GpuSpanWindow::default());
 
         // Second consecutive window writes to flipped slot and recovers cleanly.
         record_gpu_exec_span_inner(0, 5_000_000, 15_000_000, 300);
-        let (clean, drops_clean) = drain_gpu_exec_window(0, 1, 1_000_000_000);
+        let (clean, drops_clean) = drain_gpu_exec_window(0, 1, 1_000_000_000, None);
         assert_eq!(drops_clean, 0);
         assert!(!clean.incomplete);
         assert!((clean.busy_ms.unwrap() - 10.0).abs() < 0.001);
@@ -1344,5 +1417,16 @@ mod tests {
         let (gen_p, disp_p) = compute_fg_fps(20.0, 100, 150, 50);
         assert!((gen_p.unwrap() - 10.0).abs() < 1e-6);
         assert!((disp_p.unwrap() - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn classify_session_phase_covers_all_states() {
+        assert_eq!(classify_session_phase(0, false, false, false, false), "unknown");
+        assert_eq!(classify_session_phase(300, false, false, false, false), "steady_gameplay");
+        assert_eq!(classify_session_phase(300, true, false, false, false), "loading");
+        assert_eq!(classify_session_phase(300, false, true, false, false), "settings_transition");
+        assert_eq!(classify_session_phase(300, false, false, true, false), "pause");
+        assert_eq!(classify_session_phase(300, false, false, false, true), "menu");
+        assert_eq!(classify_session_phase(300, true, false, true, false), "mixed");
     }
 }

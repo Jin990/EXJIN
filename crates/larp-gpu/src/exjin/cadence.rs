@@ -383,13 +383,17 @@ pub struct GpuSpanWindow {
     pub span_count: u64,
     /// Distinct non-zero engine frame numbers actually represented by landed spans.
     pub measured_frames: u64,
+    /// Distinct non-zero engine frame numbers falling strictly within the expected Pulse window.
+    pub in_window_frames: u64,
+    /// Frame-tagged spans whose recording frame fell outside the expected Pulse window.
+    pub out_of_window_spans: u64,
     /// Spans dropped because capacity remained full.
     pub overflow_drops: u64,
     /// Lowest frame number observed across spans in this window.
     pub min_frame: Option<u64>,
     /// Highest frame number observed across spans in this window.
     pub max_frame: Option<u64>,
-    /// True when overflow occurred (or flagged externally for contention/stale drain).
+    /// True when overflow, contention, stale drain, or out-of-window alignment occurred.
     pub incomplete: bool,
 }
 
@@ -520,7 +524,7 @@ impl GpuIntervalMerger {
         let mut scratch_s = Vec::new();
         let mut scratch_f = Vec::new();
         let batch = self.take_raw(&mut scratch_s, &mut scratch_f);
-        let (window, rs, rf) = merge_raw_batch_reuse(batch, frames, frequency_hz);
+        let (window, rs, rf) = merge_raw_batch_reuse(batch, frames, frequency_hz, None);
         self.restore_buf(rs, rf);
         window
     }
@@ -552,25 +556,44 @@ fn compact_spans(spans: &mut Vec<(u64, u64)>) {
 
 /// Pure off-lock interval merger for a [`RawSpanBatch`].
 pub fn merge_raw_batch(batch: RawSpanBatch, frames: u64, frequency_hz: u64) -> GpuSpanWindow {
-    merge_raw_batch_reuse(batch, frames, frequency_hz).0
+    merge_raw_batch_reuse(batch, frames, frequency_hz, None).0
 }
 
-fn count_distinct_frames(frames: &mut Vec<u64>) -> u64 {
+fn count_distinct_and_aligned(
+    frames: &mut Vec<u64>,
+    expected_window: Option<(u64, u64)>,
+) -> (u64, u64, u64) {
     if frames.is_empty() {
-        return 0;
+        return (0, 0, 0);
     }
+    let out_of_window_spans = match expected_window {
+        Some((start, end)) if start <= end && end > 0 => {
+            frames.iter().filter(|&&f| f < start || f > end).count() as u64
+        }
+        _ => 0,
+    };
     frames.sort_unstable();
     frames.dedup();
-    frames.len() as u64
+    let measured_frames = frames.len() as u64;
+    let in_window_frames = match expected_window {
+        Some((start, end)) if start <= end && end > 0 => {
+            frames.iter().filter(|&&f| f >= start && f <= end).count() as u64
+        }
+        _ => measured_frames,
+    };
+    (measured_frames, in_window_frames, out_of_window_spans)
 }
 
 fn merge_raw_batch_reuse(
     mut batch: RawSpanBatch,
     frames: u64,
     frequency_hz: u64,
+    expected_window: Option<(u64, u64)>,
 ) -> (GpuSpanWindow, Vec<(u64, u64)>, Vec<u64>) {
-    let measured_frames = count_distinct_frames(&mut batch.frames);
+    let (measured_frames, in_window_frames, out_of_window_spans) =
+        count_distinct_and_aligned(&mut batch.frames, expected_window);
     batch.frames.clear();
+    let incomplete = batch.overflow_drops > 0 || out_of_window_spans > 0;
     if batch.spans.is_empty() || frames == 0 || frequency_hz == 0 {
         batch.spans.clear();
         return (
@@ -578,10 +601,12 @@ fn merge_raw_batch_reuse(
                 busy_ms: None,
                 span_count: batch.span_count,
                 measured_frames,
+                in_window_frames,
+                out_of_window_spans,
                 overflow_drops: batch.overflow_drops,
                 min_frame: batch.min_frame,
                 max_frame: batch.max_frame,
-                incomplete: batch.overflow_drops > 0,
+                incomplete,
             },
             batch.spans,
             batch.frames,
@@ -599,10 +624,12 @@ fn merge_raw_batch_reuse(
             busy_ms: Some(ms),
             span_count: batch.span_count,
             measured_frames,
+            in_window_frames,
+            out_of_window_spans,
             overflow_drops: batch.overflow_drops,
             min_frame: batch.min_frame,
             max_frame: batch.max_frame,
-            incomplete: batch.overflow_drops > 0,
+            incomplete,
         },
         batch.spans,
         batch.frames,
@@ -679,6 +706,17 @@ impl DoubleBufferedSpanQueue {
     /// Advances the active epoch after stamping the incoming slot, swaps out the
     /// previous epoch's raw spans using a recycled buffer, and merges off-lock.
     pub fn drain_window(&self, frames: u64, frequency_hz: u64) -> (GpuSpanWindow, u64) {
+        self.drain_window_aligned(frames, frequency_hz, None)
+    }
+
+    /// Window-aligned variant that verifies frame tags against `[start, end]` and
+    /// flags mismatched windows `incomplete = true`.
+    pub fn drain_window_aligned(
+        &self,
+        frames: u64,
+        frequency_hz: u64,
+        expected_window: Option<(u64, u64)>,
+    ) -> (GpuSpanWindow, u64) {
         use std::sync::atomic::Ordering;
         let Ok(_drain_guard) = self.drain_lock.try_lock() else {
             return (
@@ -768,7 +806,7 @@ impl DoubleBufferedSpanQueue {
         guard.epoch = new_epoch.wrapping_add(1);
         drop(guard);
         let (mut window, returned_spans, returned_frames) =
-            merge_raw_batch_reuse(batch, frames, frequency_hz);
+            merge_raw_batch_reuse(batch, frames, frequency_hz, expected_window);
         *recycle = (returned_spans, returned_frames);
         drop(recycle);
         if contention > 0 || recovered_stale {
@@ -997,5 +1035,21 @@ mod merger_tests {
             drops += d + w.overflow_drops;
         }
         assert_eq!(seen + drops, 2_000);
+    }
+
+    #[test]
+    fn double_buffered_span_queue_flags_out_of_window_alignment() {
+        let hz = 1_000_000_000;
+        let q = DoubleBufferedSpanQueue::new(32);
+        q.push_at(0, 10_000_000, 98);
+        q.push_at(10_000_000, 20_000_000, 100);
+        q.push_at(20_000_000, 30_000_000, 102);
+        let (w, contention) = q.drain_window_aligned(3, hz, Some((100, 102)));
+        assert_eq!(contention, 0);
+        assert_eq!(w.span_count, 3);
+        assert_eq!(w.measured_frames, 3);
+        assert_eq!(w.in_window_frames, 2);
+        assert_eq!(w.out_of_window_spans, 1);
+        assert!(w.incomplete);
     }
 }
