@@ -321,6 +321,7 @@ impl XefgWindowAccum {
             sleep_max_us: self.sleep_max_us,
             last_result: self.last_status_seen.then_some(self.last_result),
             last_enabled: self.last_status_seen.then_some(self.last_enabled),
+            contention_drops: 0,
         };
         let (seen, res, en) = (self.last_status_seen, self.last_result, self.last_enabled);
         *self = Self {
@@ -349,9 +350,14 @@ static WIN_TELEMETRY: Mutex<XefgWindowAccum> = Mutex::new(XefgWindowAccum {
     last_enabled: false,
 });
 
+static WIN_TELEMETRY_DROPS: AtomicU64 = AtomicU64::new(0);
+
 fn update_window_telemetry(f: impl FnOnce(&mut XefgWindowAccum)) {
-    if let Ok(mut guard) = WIN_TELEMETRY.try_lock() {
-        f(&mut guard);
+    match WIN_TELEMETRY.try_lock() {
+        Ok(mut guard) => f(&mut guard),
+        Err(_) => {
+            WIN_TELEMETRY_DROPS.fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -362,7 +368,20 @@ fn note_window_present(enabled: bool, status_code: i32, status: &PresentStatus) 
 /// Drains a coherent per-window XeSS FG `PresentStatus` snapshot without blocking.
 /// Returns `None` when contended or when XeSS FG had no activity in this window.
 pub(crate) fn take_telemetry_delta() -> Option<crate::exjin::XefgTelemetryDelta> {
-    WIN_TELEMETRY.try_lock().ok()?.take_delta()
+    let mut delta = WIN_TELEMETRY.try_lock().ok()?.take_delta();
+    let drops = WIN_TELEMETRY_DROPS.swap(0, Relaxed);
+    if drops > 0 {
+        match &mut delta {
+            Some(d) => d.contention_drops = d.contention_drops.saturating_add(drops),
+            None => {
+                delta = Some(crate::exjin::XefgTelemetryDelta {
+                    contention_drops: drops,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    delta
 }
 
 /// For the overlay: XeSS FG's version and the multiplier while it generates.

@@ -326,9 +326,63 @@ impl MemoryPolicyController {
         let action = self.step(sample);
         if !allow_quality_degrade && matches!(action, MemoryAction::DegradeZone { .. }) {
             self.zones = ZoneDrops::default();
-            return MemoryAction::ThrottleStreaming { max_upgrades_per_frame: 2 };
+            // Do not aggressively choke streaming upgrades on mild/high pressure;
+            // only apply a gentle cap on Critical/Emergency to protect distant roads/buildings.
+            if self.state >= PressureState::Critical {
+                return MemoryAction::ThrottleStreaming { max_upgrades_per_frame: 4 };
+            }
+            return MemoryAction::Hold;
         }
         action
+    }
+
+    /// Optional-VRAM governor entry point ensuring unknown DXGI `LOCAL`/`NON_LOCAL`
+    /// measurements (`None`) are **never** fabricated as `0`. When VRAM usage or
+    /// budget is unknown, only host RAM/commit safety (`PausePreloads` / reclamation)
+    /// is evaluated — VRAM `PressureState` and calm recovery timers stay untouched.
+    pub fn step_with_optional_vram(
+        &mut self,
+        vram_used_mb: Option<u32>,
+        vram_budget_mb: Option<u32>,
+        shared_used_mb: Option<u32>,
+        base: MemorySample,
+        allow_quality_degrade: bool,
+    ) -> MemoryAction {
+        let (Some(used), Some(budget)) = (vram_used_mb, vram_budget_mb) else {
+            if base.cancelled {
+                return MemoryAction::Hold;
+            }
+            let host_low = self.host_memory_low(&base);
+            if host_low {
+                if !self.preloads_paused {
+                    self.preloads_paused = true;
+                    self.calm_frames = 0;
+                    self.calm_ms = 0;
+                    return MemoryAction::PausePreloads;
+                }
+                if base.reclaimable_temp_mb >= self.cfg.reclaim_temp_threshold_mb {
+                    self.reclaims = self.reclaims.saturating_add(1);
+                    return MemoryAction::ReclaimCompletedUploads;
+                }
+                if base.empty_heaps_ready > 0 {
+                    self.reclaims = self.reclaims.saturating_add(1);
+                    return MemoryAction::ReleaseEmptyHeaps;
+                }
+            } else if self.host_memory_recovered(&base) {
+                self.preloads_paused = false;
+            }
+            return MemoryAction::Hold;
+        };
+        if budget == 0 {
+            return MemoryAction::Hold;
+        }
+        let sample = MemorySample {
+            vram_used_mb: used,
+            vram_effective_budget_mb: budget,
+            vram_shared_spill_mb: shared_used_mb.unwrap_or(0),
+            ..base
+        };
+        self.step_governor(sample, allow_quality_degrade)
     }
 
     /// Advances the policy by one frame sample. Safe on cancelled, unknown-RAM, or zero-budget inputs.
@@ -1130,5 +1184,80 @@ mod coordinator_tests {
             }).pressure,
             None
         );
+    }
+
+    #[test]
+    fn sustained_pressure_unknown_vram_and_recovery_sequence() {
+        let cfg = MemoryConfig {
+            raise_frames: 3,
+            min_calm_frames: 4,
+            min_frames_between_recoveries: 4,
+            base_recovery_ms: 400,
+            max_recovery_ms: 2_000,
+            ..MemoryConfig::default()
+        };
+        let mut gov = MemoryPolicyController::new(cfg);
+
+        // 1. Unknown DXGI VRAM with healthy host RAM: stays Hold & Clear (never fakes 0%).
+        let healthy_host = MemorySample {
+            ram_free_mb: Some(8_000),
+            commit_free_mb: Some(10_000),
+            elapsed_ms: 250,
+            ..MemorySample::default()
+        };
+        assert_eq!(
+            gov.step_with_optional_vram(None, None, None, healthy_host, false),
+            MemoryAction::Hold
+        );
+        assert_eq!(gov.state(), PressureState::Clear);
+        assert!(!gov.preloads_paused());
+
+        // 2. Unknown DXGI VRAM with low host RAM: pauses preloads, then reclaims temp uploads.
+        let low_ram = MemorySample {
+            ram_free_mb: Some(2_000),
+            commit_free_mb: Some(5_000),
+            reclaimable_temp_mb: 128,
+            elapsed_ms: 250,
+            ..MemorySample::default()
+        };
+        assert_eq!(
+            gov.step_with_optional_vram(None, None, None, low_ram, false),
+            MemoryAction::PausePreloads
+        );
+        assert!(gov.preloads_paused());
+        assert_eq!(
+            gov.step_with_optional_vram(None, None, None, low_ram, false),
+            MemoryAction::ReclaimCompletedUploads
+        );
+
+        // 3. Repeated high DXGI pressure (92% effective with FG reserve subtracted):
+        //    under allow_quality_degrade=false, never emits DegradeZone or chokes High pressure.
+        let high_base = MemorySample {
+            fg_reserve_mb: 283,
+            ram_free_mb: Some(7_000),
+            commit_free_mb: Some(9_000),
+            elapsed_ms: 250,
+            ..MemorySample::default()
+        };
+        for _ in 0..5 {
+            let act = gov.step_with_optional_vram(Some(4_700), Some(5_233), Some(100), high_base, false);
+            assert!(!matches!(act, MemoryAction::DegradeZone { .. }));
+            assert_eq!(gov.zones(), ZoneDrops::default());
+        }
+        assert_eq!(gov.state(), PressureState::High);
+
+        // 4. Unknown DXGI sample mid-pressure must NOT reset state or advance calm recovery.
+        assert_eq!(
+            gov.step_with_optional_vram(None, None, None, healthy_host, false),
+            MemoryAction::Hold
+        );
+        assert_eq!(gov.state(), PressureState::High);
+
+        // 5. Calm sequence steps smoothly back down to Clear with hysteresis.
+        for _ in 0..8 {
+            let _ = gov.step_with_optional_vram(Some(2_500), Some(5_233), Some(0), high_base, false);
+        }
+        assert_eq!(gov.state(), PressureState::Clear);
+        assert!(gov.recoveries() >= 1);
     }
 }

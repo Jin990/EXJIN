@@ -785,6 +785,7 @@ pub(crate) extern "system" fn wait(
     );
     if kind == FLIP && !replay {
         crate::exjin::record_frame_pacing_effective(fp_controls.effective);
+        crate::exjin::record_frame_pacing_owner(fp_controls.owner);
     }
     let pacing = Pacing {
         replay,

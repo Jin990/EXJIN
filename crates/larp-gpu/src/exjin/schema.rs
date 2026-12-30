@@ -159,6 +159,15 @@ pub struct TelemetrySnapshotV1 {
     pub stream_q_oldest_ms: Option<u64>,
     pub stream_late_resources: Option<u64>,
     pub stream_missing_resources: Option<u64>,
+    // v0.1.14 review integration fields (additive; None/"unknown" when unmeasured).
+    /// Live `FlowScheduler` sustainable deadline estimate (ms), `None` before observations.
+    pub flow_deadline_ms: Option<f64>,
+    /// Live `FlowScheduler` spike-active state (`None` before observations).
+    pub flow_spike_active: Option<bool>,
+    /// Active limiter owner (`none|engine_flip_pacer|dxgi_vsync|xess_fg_proxy|dlss_fg_pacer|reflex_limit|adaptive_yield`).
+    pub flow_owner: &'static str,
+    /// XeSS FG telemetry events dropped due to `try_lock()` contention.
+    pub xefg_telemetry_drops: Option<u64>,
 }
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
@@ -229,6 +238,7 @@ impl TelemetrySnapshotV1 {
         let fp_mode = if self.frame_pacing_mode.is_empty() { "default" } else { self.frame_pacing_mode };
         let fp_eff = if self.frame_pacing_effective.is_empty() { "baseline" } else { self.frame_pacing_effective };
         let phase = if self.phase.is_empty() { "unknown" } else { self.phase };
+        let flow_owner = if self.flow_owner.is_empty() { "unknown" } else { self.flow_owner };
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
@@ -261,7 +271,8 @@ impl TelemetrySnapshotV1 {
              xefg_sleep_ms={} xefg_sleep_max_ms={} xefg_last_result={} xefg_last_enabled={} \
              phase={} title_pool_used_mb={} title_pool_budget_mb={} gpu_exec_out_of_window_spans={} \
              presented_fps={} xefg_invalid_status={} xefg_shown_valid_presents={} \
-             stream_read_avg_ms={} stream_q_oldest_ms={} stream_late_resources={} stream_missing_resources={}",
+             stream_read_avg_ms={} stream_q_oldest_ms={} stream_late_resources={} stream_missing_resources={} \
+             flow_deadline_ms={} flow_spike_active={} flow_owner={} xefg_telemetry_drops={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -348,6 +359,10 @@ impl TelemetrySnapshotV1 {
             fmt_opt_u64(self.stream_q_oldest_ms),
             fmt_opt_u64(self.stream_late_resources),
             fmt_opt_u64(self.stream_missing_resources),
+            fmt_opt_f64_2(self.flow_deadline_ms),
+            fmt_opt_bool(self.flow_spike_active),
+            flow_owner,
+            fmt_opt_u64(self.xefg_telemetry_drops),
         )
     }
 
@@ -355,6 +370,7 @@ impl TelemetrySnapshotV1 {
     pub fn to_json(&self) -> String {
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let phase = if self.phase.is_empty() { "unknown" } else { self.phase };
+        let flow_owner = if self.flow_owner.is_empty() { "unknown" } else { self.flow_owner };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
         let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
@@ -388,9 +404,11 @@ impl TelemetrySnapshotV1 {
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
              \"xefg_presents\":{},\"xefg_shown_valid_presents\":{},\"xefg_invalid_status\":{},\
+             \"xefg_telemetry_drops\":{},\
              \"xefg_untagged\":{},\"xefg_pauses\":{},\"xefg_failed\":{},\
              \"xefg_sleep_ms\":{},\"xefg_sleep_max_ms\":{},\"xefg_last_result\":{},\"xefg_last_enabled\":{},\
              \"stream_read_avg_ms\":{},\"stream_q_oldest_ms\":{},\"stream_late_resources\":{},\"stream_missing_resources\":{},\
+             \"flow_deadline_ms\":{},\"flow_spike_active\":{},\"flow_owner\":\"{}\",\
              \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
              \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
@@ -459,6 +477,7 @@ impl TelemetrySnapshotV1 {
             json_opt_u64(self.xefg_presents),
             json_opt_u64(self.xefg_shown_valid_presents),
             json_opt_u64(self.xefg_invalid_status),
+            json_opt_u64(self.xefg_telemetry_drops),
             json_opt_u64(self.xefg_untagged),
             json_opt_u64(self.xefg_pauses),
             json_opt_u64(self.xefg_failed),
@@ -470,6 +489,9 @@ impl TelemetrySnapshotV1 {
             json_opt_u64(self.stream_q_oldest_ms),
             json_opt_u64(self.stream_late_resources),
             json_opt_u64(self.stream_missing_resources),
+            json_opt_f64(self.flow_deadline_ms),
+            json_opt_bool(self.flow_spike_active),
+            json_escape(flow_owner),
             json_opt_u32(self.ram_free_min_mb),
             json_opt_u32(self.commit_free_min_mb),
             json_opt_u32(self.process_working_set_mb),
@@ -666,5 +688,11 @@ mod tests {
         assert!(line2.contains("stream_read_avg_ms=unknown"));
         assert!(json2.contains("\"presented_fps\":40.00"));
         assert!(json2.contains("\"gpu_exec_out_of_window_spans\":0"));
+        assert!(line2.contains("flow_deadline_ms=unknown"));
+        assert!(line2.contains("flow_spike_active=unknown"));
+        assert!(line2.contains("flow_owner=unknown"));
+        assert!(line2.contains("xefg_telemetry_drops=unknown"));
+        assert!(json2.contains("\"flow_deadline_ms\":null"));
+        assert!(json2.contains("\"xefg_telemetry_drops\":null"));
     }
 }

@@ -63,9 +63,9 @@ pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDeci
 pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
 pub use stream::{
-    DeadlineBatch, DeadlineClass, DeadlineRequest, FrameBudget, PromoteDecision, StreamConfig,
-    StreamController, StreamPolicyMode, StreamPriority, StreamRequest, deadline_age_escalated,
-    plan_deadline_batch,
+    DeadlineBatch, DeadlineClass, DeadlineRequest, FrameBudget, MAX_RT_BEFORE_AGED,
+    PromoteDecision, StreamConfig, StreamController, StreamPolicyMode, StreamPriority,
+    StreamRequest, deadline_age_escalated, plan_deadline_batch, select_lane_tier,
 };
 pub use stream_diag::{DecompressKind, StreamingDiagnostics, StreamingSnapshot};
 pub use telemetry::{FrameRing, FrameSample, Summary};
@@ -163,9 +163,28 @@ static ADAPTIVE_HOLD_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
 static ADAPTIVE_HOLD_TIMEOUT_MS: AtomicU64 = AtomicU64::new(MIN_STALE_HOLD_TIMEOUT_MS);
 static ADAPTIVE_CALM_STREAK: AtomicU32 = AtomicU32::new(0);
 static FP_EFFECTIVE: AtomicU8 = AtomicU8::new(0);
+static FP_OWNER: AtomicU8 = AtomicU8::new(0);
+static SETTINGS_TRANSITION_SEEN: AtomicBool = AtomicBool::new(false);
+static OVERLAY_MENU_FN: OnceLock<fn() -> bool> = OnceLock::new();
 const MIN_STALE_HOLD_TIMEOUT_MS: u64 = 15_000;
 const MAX_STALE_HOLD_TIMEOUT_MS: u64 = 600_000;
 const ADAPTIVE_RESUME_CONFIRM_WINDOWS: u32 = 2;
+
+/// Registers the lock-free overlay menu visibility check (`overlay::menu_shown`).
+pub fn register_overlay_menu_provider(provider: fn() -> bool) {
+    let _ = OVERLAY_MENU_FN.set(provider);
+}
+
+/// Records that the runtime applied settings during the current Pulse window.
+pub fn note_settings_transition() {
+    if telemetry_enabled() {
+        SETTINGS_TRANSITION_SEEN.store(true, Ordering::Relaxed);
+    }
+}
+
+fn take_settings_transition_seen() -> bool {
+    SETTINGS_TRANSITION_SEEN.swap(false, Ordering::Relaxed)
+}
 
 /// Computes the adaptive hold stale timeout (ms) from the configured telemetry
 /// window and observed native FPS: `2x` expected window duration, clamped to
@@ -191,6 +210,35 @@ fn exjin_now_ms() -> u64 {
 /// Records the actual runtime limiter decision computed on the blocking FLIP path.
 pub fn record_frame_pacing_effective(effective: &str) {
     FP_EFFECTIVE.store(effective_code(effective), Ordering::Relaxed);
+}
+
+/// Records the active [`LimiterOwner`] computed on the blocking FLIP path.
+pub fn record_frame_pacing_owner(owner: LimiterOwner) {
+    let code = match owner {
+        LimiterOwner::None => 1,
+        LimiterOwner::EngineFlipPacer => 2,
+        LimiterOwner::DxgiVsync => 3,
+        LimiterOwner::XessFgProxy => 4,
+        LimiterOwner::DlssFgPacer => 5,
+        LimiterOwner::ReflexLimit => 6,
+        LimiterOwner::AdaptiveYield => 7,
+    };
+    FP_OWNER.store(code, Ordering::Relaxed);
+}
+
+/// Returns the active [`LimiterOwner`] string last applied on the FLIP path
+/// (`"unknown"` before the first flip executes).
+pub fn frame_pacing_owner() -> &'static str {
+    match FP_OWNER.load(Ordering::Relaxed) {
+        1 => "none",
+        2 => "engine_flip_pacer",
+        3 => "dxgi_vsync",
+        4 => "xess_fg_proxy",
+        5 => "dlss_fg_pacer",
+        6 => "reflex_limit",
+        7 => "adaptive_yield",
+        _ => "unknown",
+    }
 }
 
 /// Returns the actual effective frame-pacing state last applied on the FLIP path
@@ -448,6 +496,8 @@ pub struct XefgTelemetryDelta {
     pub sleep_max_us: u64,
     pub last_result: Option<i32>,
     pub last_enabled: Option<bool>,
+    /// Telemetry events dropped due to `try_lock()` contention on `WIN_TELEMETRY`.
+    pub contention_drops: u64,
 }
 
 /// Lock-free DXGI adapter-wide `LOCAL` snapshot (process usage & assigned budget,
@@ -496,33 +546,40 @@ pub(crate) fn compute_fg_fps(
     (Some(gen_fps), Some(disp_fps))
 }
 
-/// Classifies the session phase strictly from real runtime observations.
+/// Classifies the session phase strictly from actually observed runtime signals.
+/// Never claims `"steady_gameplay"` when pause, menu, or settings-transition
+/// signals are unobserved (`None`).
 pub fn classify_session_phase(
     frames: u64,
-    warmup: bool,
-    settings_transition: bool,
-    paused: bool,
-    menu: bool,
+    warmup_frames: u64,
+    non_warmup_frames: u64,
+    settings_transition: Option<bool>,
+    paused: Option<bool>,
+    menu: Option<bool>,
 ) -> &'static str {
     if frames == 0 {
         return "unknown";
     }
-    let active_flags = u8::from(warmup)
-        + u8::from(settings_transition)
-        + u8::from(paused)
-        + u8::from(menu);
-    if active_flags > 1 {
+    let mixed_warmup = warmup_frames > 0 && non_warmup_frames > 0;
+    let all_warmup = warmup_frames > 0 && non_warmup_frames == 0;
+    let active_flags = u8::from(all_warmup)
+        + u8::from(settings_transition == Some(true))
+        + u8::from(paused == Some(true))
+        + u8::from(menu == Some(true));
+    if mixed_warmup || active_flags > 1 {
         "mixed"
-    } else if warmup {
+    } else if all_warmup {
         "loading"
-    } else if settings_transition {
+    } else if settings_transition == Some(true) {
         "settings_transition"
-    } else if paused {
+    } else if paused == Some(true) {
         "pause"
-    } else if menu {
+    } else if menu == Some(true) {
         "menu"
-    } else {
+    } else if settings_transition == Some(false) && paused == Some(false) && menu == Some(false) {
         "steady_gameplay"
+    } else {
+        "unknown"
     }
 }
 
@@ -826,6 +883,7 @@ fn pulse_producer() -> &'static PulseProducer {
             .name("exjin-pulse".into())
             .spawn(move || {
                 let mut processor = PulseProcessor::new(topo, 0, mode, report_every);
+                let mut flow_sched = FlowScheduler::new(4);
                 let mut mem_ctrl = MemoryPolicyController::new(MemoryConfig::default());
                 let mut budget_coord = ResourceBudgetCoordinator::new();
                 let stream_ctrl = StreamController::new(StreamConfig::default());
@@ -833,6 +891,7 @@ fn pulse_producer() -> &'static PulseProducer {
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
                 let mut queue_hz: [u64; 2] = [0; 2];
                 let mut last_mem_at: Option<Instant> = None;
+                let mut last_warmup = false;
                 let mem_interval = ram_sample_interval();
 
                 tracing::info!(
@@ -847,8 +906,18 @@ fn pulse_producer() -> &'static PulseProducer {
                 while let Ok(msg) = rx.recv() {
                     let t0 = Instant::now();
                     if let PulseMsg::Shutdown = msg {
+                        flow_sched.reset();
                         let _ = processor.handle(msg);
                         break;
+                    }
+                    if let PulseMsg::Frame(s) = msg {
+                        if s.warmup != last_warmup {
+                            flow_sched.reset();
+                            last_warmup = s.warmup;
+                        }
+                        if !s.warmup {
+                            let _ = flow_sched.observe_native_frame(s.dt_us);
+                        }
                     }
                     // Refresh OS RAM/commit and process memory periodically on
                     // the background thread, never on Present().
@@ -957,18 +1026,22 @@ fn pulse_producer() -> &'static PulseProducer {
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
                             .unwrap_or_default();
-                        let mem_action = mem_ctrl.step_governor(MemorySample {
-                            // Prefer true DXGI adapter-wide usage/budget when available; do not
-                            // substitute the title's smaller internal pool for adapter VRAM.
-                            vram_used_mb: adapter_vram.used_mb.unwrap_or(0),
-                            vram_effective_budget_mb: adapter_vram.budget_mb.unwrap_or(0),
-                            vram_shared_spill_mb: res.shared_used_mb.unwrap_or(0),
-                            fg_reserve_mb: res.decision.net_reserve_mb,
-                            ram_free_mb: report.summary.ram_free_mb_min,
-                            commit_free_mb: report.summary.commit_free_mb_min,
-                            elapsed_ms: (report.summary.mean_us / 1_000.0) as u64,
-                            ..MemorySample::default()
-                        }, false);
+                        let window_elapsed_ms = ((report.summary.mean_us * window_frames as f64) / 1_000.0)
+                            .max(0.0)
+                            .min(u64::MAX as f64) as u64;
+                        let mem_action = mem_ctrl.step_with_optional_vram(
+                            adapter_vram.used_mb,
+                            adapter_vram.budget_mb,
+                            res.shared_used_mb,
+                            MemorySample {
+                                fg_reserve_mb: res.decision.net_reserve_mb,
+                                ram_free_mb: report.summary.ram_free_mb_min,
+                                commit_free_mb: report.summary.commit_free_mb_min,
+                                elapsed_ms: window_elapsed_ms,
+                                ..MemorySample::default()
+                            },
+                            false,
+                        );
                         let budget_plan = budget_coord.plan(BudgetInput {
                             vram_budget_mb: adapter_vram.budget_mb,
                             vram_used_mb: adapter_vram.used_mb,
@@ -988,19 +1061,44 @@ fn pulse_producer() -> &'static PulseProducer {
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
                         let fp_mode = frame_pacing_mode();
+                        let flow_deadline_ms = flow_sched.deadline_us().map(|us| us / 1_000.0);
+                        let flow_spike_active = flow_deadline_ms.map(|_| flow_sched.spike_active());
+                        // Active FlowScheduler integration: keep Adaptive hold suppressed while
+                        // sustained spikes are active so recovery cannot snap back prematurely.
+                        let effective_advice = if flow_spike_active == Some(true)
+                            && matches!(report.advice, ScheduleAdvice::KeepDefault)
+                        {
+                            ScheduleAdvice::InspectGpuOrPresent {
+                                bottleneck: Bottleneck::PresentBound,
+                                reason: "flow_spike_active",
+                            }
+                        } else {
+                            report.advice
+                        };
                         let fp_policy_state = update_adaptive_hold(
                             fp_mode,
                             telemetry_enabled(),
-                            report.advice,
+                            effective_advice,
                             report_every,
                             report.summary.real_fps,
                         );
                         // Preserve "unobserved" until the blocking FLIP path actually executes.
                         let fp_effective = frame_pacing_effective();
+                        let flow_owner = frame_pacing_owner();
                         // Count coverage strictly from distinct frames inside `[window_start_frame, window_end_frame]`.
                         let gpu_exec_coverage_pct = (gpu_on && window_frames > 0 && gfx_win.in_window_frames > 0)
                             .then(|| ((gfx_win.in_window_frames.min(window_frames) as f64) * 100.0) / window_frames as f64);
-                        let phase = classify_session_phase(window_frames, report.warmup, false, false, false);
+                        let settings_seen = take_settings_transition_seen();
+                        let menu_seen = OVERLAY_MENU_FN.get().map(|f| f());
+                        // Game pause state has no verified runtime signal; keep strictly `None` (unknown).
+                        let phase = classify_session_phase(
+                            window_frames,
+                            report.warmup_frames,
+                            report.non_warmup_frames,
+                            Some(settings_seen),
+                            None,
+                            menu_seen,
+                        );
                         let stream_snap = streaming_snapshot();
 
                         let mut actions = Vec::new();
@@ -1117,6 +1215,10 @@ fn pulse_producer() -> &'static PulseProducer {
                             stream_q_oldest_ms: stream_snap.oldest_wait_ms,
                             stream_late_resources: stream_snap.late_resources,
                             stream_missing_resources: stream_snap.missing_resources,
+                            flow_deadline_ms,
+                            flow_spike_active,
+                            flow_owner,
+                            xefg_telemetry_drops: xefg_delta.map(|d| d.contention_drops),
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
@@ -1431,12 +1533,23 @@ mod tests {
 
     #[test]
     fn classify_session_phase_covers_all_states() {
-        assert_eq!(classify_session_phase(0, false, false, false, false), "unknown");
-        assert_eq!(classify_session_phase(300, false, false, false, false), "steady_gameplay");
-        assert_eq!(classify_session_phase(300, true, false, false, false), "loading");
-        assert_eq!(classify_session_phase(300, false, true, false, false), "settings_transition");
-        assert_eq!(classify_session_phase(300, false, false, true, false), "pause");
-        assert_eq!(classify_session_phase(300, false, false, false, true), "menu");
-        assert_eq!(classify_session_phase(300, true, false, true, false), "mixed");
+        assert_eq!(classify_session_phase(0, 0, 0, Some(false), Some(false), Some(false)), "unknown");
+        // Missing pause/menu observation MUST report unknown, never steady_gameplay.
+        assert_eq!(classify_session_phase(300, 0, 300, Some(false), None, Some(false)), "unknown");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(false), Some(false), None), "unknown");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(false), Some(false), Some(false)), "steady_gameplay");
+        assert_eq!(classify_session_phase(300, 300, 0, Some(false), None, Some(false)), "loading");
+        assert_eq!(classify_session_phase(300, 10, 290, Some(false), None, Some(false)), "mixed");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(true), None, Some(false)), "settings_transition");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(false), Some(true), Some(false)), "pause");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(false), None, Some(true)), "menu");
+        assert_eq!(classify_session_phase(300, 0, 300, Some(true), None, Some(true)), "mixed");
+
+        record_frame_pacing_owner(LimiterOwner::XessFgProxy);
+        assert_eq!(frame_pacing_owner(), "xess_fg_proxy");
+        record_frame_pacing_owner(LimiterOwner::ReflexLimit);
+        assert_eq!(frame_pacing_owner(), "reflex_limit");
+        record_frame_pacing_owner(LimiterOwner::EngineFlipPacer);
+        assert_eq!(frame_pacing_owner(), "engine_flip_pacer");
     }
 }

@@ -38,6 +38,10 @@ impl StreamPolicyMode {
     }
 }
 
+/// Maximum consecutive class-3 realtime starts before one waiting aged non-realtime
+/// request (`class < 3`) receives a guaranteed fairness turn under `Deadline` mode.
+pub const MAX_RT_BEFORE_AGED: u8 = 4;
+
 /// Returns true when a **non-realtime** DirectStorage request (`class < 3`) has
 /// waited long enough to earn bounded deadline escalation ahead of fresh
 /// non-realtime work. Class 3 (realtime FIFO ring) is never reordered here.
@@ -47,6 +51,36 @@ pub fn deadline_age_escalated(class: usize, age_ms: u64) -> bool {
         1 => age_ms >= 45,
         2 => age_ms >= 20,
         _ => false,
+    }
+}
+
+/// Computes the scheduling priority tier (`0` = highest) for a DirectStorage lane front.
+///
+/// Guarantees **both** invariants under `Deadline` mode:
+/// 1. Aged `class < 3` requests can **never** starve `class == 3` realtime reads
+///    (realtime holds tier `0` for up to `MAX_RT_BEFORE_AGED` consecutive starts).
+/// 2. Continuous `class == 3` bursts cannot starve aged `class < 3` roads/buildings
+///    indefinitely (once `rt_streak >= MAX_RT_BEFORE_AGED`, one aged non-realtime
+///    front earns tier `0`, then `rt_streak` resets to `0`).
+///
+/// Always returns `0` when `!deadline_policy` so `Baseline` WRR stays verbatim.
+pub fn select_lane_tier(
+    class: usize,
+    age_ms: u64,
+    deadline_policy: bool,
+    rt_streak: u8,
+    non_rt_aged_pending: bool,
+) -> u8 {
+    if !deadline_policy {
+        return 0;
+    }
+    let grant_aged_turn = non_rt_aged_pending && rt_streak >= MAX_RT_BEFORE_AGED;
+    if class == 3 {
+        if grant_aged_turn { 1 } else { 0 }
+    } else if deadline_age_escalated(class, age_ms) {
+        if grant_aged_turn { 0 } else { 1 }
+    } else {
+        2
     }
 }
 
@@ -797,5 +831,47 @@ mod deadline_tests {
         assert!(deadline_age_escalated(2, 20));
         // Class 3 realtime FIFO ring must never be escalated/reordered by this policy.
         assert!(!deadline_age_escalated(3, u64::MAX));
+    }
+
+    #[test]
+    fn sustained_load_bounded_fairness_prevents_rt_and_aged_starvation() {
+        // Baseline never distinguishes tiers regardless of age or streak.
+        assert_eq!(select_lane_tier(0, 500, false, 10, true), 0);
+        assert_eq!(select_lane_tier(3, 0, false, 10, true), 0);
+
+        // 240-tick sustained contention: continuous class-3 RT stream + continuous
+        // aged class-1 (road/building) stream under Deadline policy.
+        let mut rt_streak = 0u8;
+        let mut rt_served = 0u32;
+        let mut aged_served = 0u32;
+        let mut max_consecutive_rt = 0u32;
+        let mut cur_rt_run = 0u32;
+        let mut cur_aged_run = 0u32;
+        let mut max_consecutive_aged = 0u32;
+
+        for _ in 0..240 {
+            let rt_tier = select_lane_tier(3, 0, true, rt_streak, true);
+            let aged_tier = select_lane_tier(1, 80, true, rt_streak, true);
+            let fresh_tier = select_lane_tier(1, 5, true, rt_streak, true);
+            assert!(fresh_tier > rt_tier && fresh_tier > aged_tier);
+            if rt_tier <= aged_tier {
+                rt_served += 1;
+                rt_streak = rt_streak.saturating_add(1);
+                cur_rt_run += 1;
+                cur_aged_run = 0;
+                max_consecutive_rt = max_consecutive_rt.max(cur_rt_run);
+            } else {
+                aged_served += 1;
+                rt_streak = 0;
+                cur_aged_run += 1;
+                cur_rt_run = 0;
+                max_consecutive_aged = max_consecutive_aged.max(cur_aged_run);
+            }
+        }
+        // Strictly bounded 4:1 ratio: RT served 192 times, aged served 48 times.
+        assert_eq!(rt_served, 192);
+        assert_eq!(aged_served, 48);
+        assert_eq!(max_consecutive_rt, u32::from(MAX_RT_BEFORE_AGED));
+        assert_eq!(max_consecutive_aged, 1);
     }
 }

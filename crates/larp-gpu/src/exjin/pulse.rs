@@ -227,6 +227,10 @@ pub struct PulseReport {
     pub window_mode: &'static str,
     /// Whether any sample in this window was recorded during startup/warmup.
     pub warmup: bool,
+    /// Exact count of samples marked warmup in this window.
+    pub warmup_frames: u64,
+    /// Exact count of samples not marked warmup in this window.
+    pub non_warmup_frames: u64,
 }
 
 /// Background state machine that aggregates frames, sorts percentiles, and
@@ -239,7 +243,8 @@ pub struct PulseProcessor {
     since_report: u64,
     frames_seen: u64,
     window_start_frame: u64,
-    window_warmup: bool,
+    window_warmup_frames: u64,
+    window_non_warmup_frames: u64,
     reports_emitted: u64,
     plan: WorkerBudgetPlan,
 }
@@ -256,7 +261,8 @@ impl PulseProcessor {
             since_report: 0,
             frames_seen: 0,
             window_start_frame: 1,
-            window_warmup: false,
+            window_warmup_frames: 0,
+            window_non_warmup_frames: 0,
             reports_emitted: 0,
             plan,
         }
@@ -276,7 +282,9 @@ impl PulseProcessor {
             PulseMsg::Frame(sample) => {
                 self.frames_seen = self.frames_seen.saturating_add(1);
                 if sample.warmup {
-                    self.window_warmup = true;
+                    self.window_warmup_frames = self.window_warmup_frames.saturating_add(1);
+                } else {
+                    self.window_non_warmup_frames = self.window_non_warmup_frames.saturating_add(1);
                 }
                 self.ring.push(sample);
                 self.since_report = self.since_report.saturating_add(1);
@@ -298,11 +306,14 @@ impl PulseProcessor {
         let window_samples = summary.frames;
         let window_start_frame = self.window_start_frame;
         let window_end_frame = self.frames_seen;
-        let warmup = self.window_warmup;
+        let warmup_frames = self.window_warmup_frames;
+        let non_warmup_frames = self.window_non_warmup_frames;
+        let warmup = warmup_frames > 0;
         self.ring.clear_window();
         self.since_report = 0;
         self.window_start_frame = self.frames_seen.saturating_add(1);
-        self.window_warmup = false;
+        self.window_warmup_frames = 0;
+        self.window_non_warmup_frames = 0;
         let advice = if self.mode != PolicyMode::Off {
             self.pacing.observe(&summary)
         } else {
@@ -319,6 +330,8 @@ impl PulseProcessor {
             window_end_frame,
             window_mode: "disjoint",
             warmup,
+            warmup_frames,
+            non_warmup_frames,
         })
     }
 

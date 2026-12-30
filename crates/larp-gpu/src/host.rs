@@ -22565,6 +22565,7 @@ impl Meter {
                     host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
                 });
                 crate::exjin::register_xefg_telemetry_provider(crate::xefg::take_telemetry_delta);
+                crate::exjin::register_overlay_menu_provider(crate::overlay::menu_shown);
                 crate::exjin::register_adapter_vram_provider(|| {
                     let (used_mb, budget_mb) = card_memory_seen().map_or((None, None), |[budget, used]| {
                         (
@@ -23433,7 +23434,11 @@ impl Host {
                 if held > 1
                     && hr.0 == 0
                     && !crate::frame::adaptive_holding()
-                    && !crate::exjin::skip_drain_flips(xefg, crate::reflex::sl_limit_active())
+                    && !crate::exjin::skip_drain_flips(
+                        crate::exjin::frame_pacing_mode(),
+                        xefg,
+                        crate::reflex::sl_limit_active(),
+                    )
                 {
                     drain_flips(&p.swap_chain, held);
                 }

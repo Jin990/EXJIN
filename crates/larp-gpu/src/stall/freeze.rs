@@ -26,6 +26,7 @@ static SETTING: AtomicU64 = AtomicU64::new(0);
 /// was changed in our menu.
 pub fn settings_applied() {
     SETTING.store(now_ms() + 1, Relaxed);
+    crate::exjin::note_settings_transition();
 }
 
 /// While what this returns lives, the calling thread reads `bytes` from a

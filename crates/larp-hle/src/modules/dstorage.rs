@@ -648,6 +648,8 @@ struct Lanes {
     reclaim_zlib: bool,
     barrier_prio: bool,
     barrier_overrides: u8,
+    /// Consecutive class-3 starts since the last aged non-realtime fairness turn.
+    rt_streak: u8,
     lanes: HashMap<u64, Lane>,
     next_id: u64,
     /// Submission order over all queues.
@@ -844,6 +846,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                 reclaim_zlib: false,
                 barrier_prio: policy.barrier_prio,
                 barrier_overrides: 0,
+                rt_streak: 0,
                 lanes: HashMap::new(),
                 next_id: 0,
                 next_seq: 0,
@@ -1283,17 +1286,38 @@ impl Lanes {
         let deadline_policy =
             larp_gpu::exjin::stream_policy_mode() == larp_gpu::exjin::StreamPolicyMode::Deadline;
         let now = deadline_policy.then(Instant::now);
-        let key = |l: &Lane, seq: u64, submitted: Instant| {
-            // Escalate starved non-realtime fronts (class < 3) under opt-in deadline mode
-            // without ever disturbing class-3's strict 16-slot FIFO realtime ring ordering.
-            let aged = now.is_some_and(|t| {
+        let non_rt_aged_pending = now.is_some_and(|t| {
+            self.lanes.values().any(|l| {
                 l.class < 3
-                    && larp_gpu::exjin::deadline_age_escalated(
-                        l.class,
-                        t.saturating_duration_since(submitted).as_millis().min(u128::from(u64::MAX)) as u64,
-                    )
+                    && l.reads.front().is_some_and(|(_, _, submitted, ..)| {
+                        larp_gpu::exjin::deadline_age_escalated(
+                            l.class,
+                            t.saturating_duration_since(submitted.at)
+                                .as_millis()
+                                .min(u128::from(u64::MAX)) as u64,
+                        )
+                    })
+            })
+        });
+        let rt_streak = self.rt_streak;
+        let key = |l: &Lane, seq: u64, submitted: Instant| {
+            // Bounded 4:1 fairness under opt-in deadline mode: class-3 realtime holds
+            // strict priority over aged non-realtime reads (preventing realtime starvation)
+            // while granting one aged non-realtime turn after MAX_RT_BEFORE_AGED RT starts.
+            // Class-3 internal FIFO ordering by `seq` is completely preserved.
+            let age_ms = now.map_or(0, |t| {
+                t.saturating_duration_since(submitted)
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64
             });
-            (!aged, clock[l.class], l.class, if barrier_prio && l.class == 3 { 0 } else { l.clock }, seq)
+            let tier = larp_gpu::exjin::select_lane_tier(
+                l.class,
+                age_ms,
+                deadline_policy,
+                rt_streak,
+                non_rt_aged_pending,
+            );
+            (tier, clock[l.class], l.class, if barrier_prio && l.class == 3 { 0 } else { l.clock }, seq)
         };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
@@ -1380,6 +1404,21 @@ impl Lanes {
         self.clock[class] += size * COST[class];
         self.lane_now[class] = arrival_floor.unwrap_or(lane.clock);
         lane.clock += size;
+        // Maintain bounded 4:1 fairness streak under opt-in deadline mode.
+        let served_age_ms = now.map_or(0, |t| {
+            t.saturating_duration_since(submitted.at)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64
+        });
+        if deadline_policy {
+            if class == 3 {
+                self.rt_streak = self.rt_streak.saturating_add(1);
+            } else if larp_gpu::exjin::deadline_age_escalated(class, served_age_ms) {
+                self.rt_streak = 0;
+            }
+        } else {
+            self.rt_streak = 0;
+        }
         // No other lane can change under the scheduler lock. The queue
         // depth before this pop is exactly one above the published depth.
         let (remaining, stream_yield) = self.publish_pressure();
@@ -2791,6 +2830,7 @@ mod queue_tests {
             reclaim_zlib: false,
             barrier_prio: false,
             barrier_overrides: 0,
+            rt_streak: 0,
             lanes: HashMap::new(),
             next_id: 0,
             next_seq: 0,

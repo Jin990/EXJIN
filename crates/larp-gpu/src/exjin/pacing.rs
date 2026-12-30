@@ -201,7 +201,11 @@ impl FlowScheduler {
 
 /// Returns true when secondary DXGI `WaitForVBlank` flip draining would duplicate
 /// an active Frame Generation proxy or Reflex limiter wait.
-pub fn skip_drain_flips(fg_owns_flip: bool, sl_reflex_limit: bool) -> bool {
+/// Always returns `false` in [`FramePacingMode::Default`] so exact baseline behavior is preserved.
+pub fn skip_drain_flips(mode: FramePacingMode, fg_owns_flip: bool, sl_reflex_limit: bool) -> bool {
+    if mode == FramePacingMode::Default {
+        return false;
+    }
     fg_owns_flip || sl_reflex_limit
 }
 
@@ -896,9 +900,14 @@ mod tests {
         assert!(!bal_rl.allow_present_gate);
         assert_eq!(bal_rl.owner, LimiterOwner::ReflexLimit);
         assert_eq!(bal_rl.effective, "yielded_to_reflex_limit");
-        assert!(skip_drain_flips(true, false));
-        assert!(skip_drain_flips(false, true));
-        assert!(!skip_drain_flips(false, false));
+        assert!(!skip_drain_flips(FramePacingMode::Default, true, true));
+        assert!(!skip_drain_flips(FramePacingMode::Default, true, false));
+        assert!(!skip_drain_flips(FramePacingMode::Default, false, true));
+        assert!(skip_drain_flips(FramePacingMode::Balanced, true, false));
+        assert!(skip_drain_flips(FramePacingMode::Balanced, false, true));
+        assert!(!skip_drain_flips(FramePacingMode::Balanced, false, false));
+        assert!(skip_drain_flips(FramePacingMode::Adaptive, true, false));
+        assert!(skip_drain_flips(FramePacingMode::LowLatency, false, true));
 
         // LowLatency disables blocking hold and present gate and hints 2 buffers.
         let ll = resolve_pacing_controls(FramePacingMode::LowLatency, true, true, false, false, false, false);
