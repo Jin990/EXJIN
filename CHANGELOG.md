@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12 — EXJIN Runtime & Reliability Update
+
+- Revised integration validation passed at `f18550a326ae7c679cc79ef493ec73c1160c42b7`.
+- Improved experimental memory recovery, GPU timing, independent telemetry windows, resolution-aware lens-flare correction and update notifications.
+- Owner seven-minute 1080p RTX 3050 6 GB playtest: decent visuals, no noticeable stutter, successful shader preparation and no recorded demand pipeline stalls. Native performance and memory pressure remain improvement priorities.
+- Public Windows release assets are present; exact source and binary correspondence remains to be verified. [Details](README.md#v0112--runtime--reliability-update).
+
 ## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Beta
 
 Published on 30 December 2026 as GitHub Latest (regular release, experimental Beta title). [Release and assets](https://github.com/Jin990/EXJIN/releases/tag/v0.1.11).
