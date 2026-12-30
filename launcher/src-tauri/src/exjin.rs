@@ -264,6 +264,44 @@ pub async fn exjin_import_local_mod(
 }
 
 #[tauri::command]
+pub async fn exjin_preview_local_mod(
+    state: State<'_, Launcher>,
+    source_path: String,
+    use_extra_mods_dir: bool,
+) -> Reply<mod_import::LocalModPreview> {
+    let base = state.base.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trusted_dst = resolve_trusted_mods_dir(&base, use_extra_mods_dir)?;
+        mod_import::preview_local_mod_into(&source_path, &trusted_dst)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn exjin_uninstall_local_mod(
+    state: State<'_, Launcher>,
+    file_name: String,
+    use_extra_mods_dir: bool,
+    confirmed: bool,
+) -> Reply<mod_import::LocalModUninstallResult> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_op, _settings) = begin_operation(&state, "Another launcher operation is in progress")?;
+        if state.runner.busy() {
+            return Err("Close the game before uninstalling mods.".into());
+        }
+        if updater::busy() {
+            return Err("Wait for the active update to finish before uninstalling mods.".into());
+        }
+        let trusted_dst = resolve_trusted_mods_dir(&state.base, use_extra_mods_dir)?;
+        mod_import::uninstall_local_mod_in(&trusted_dst, &file_name, confirmed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn exjin_read_session_telemetry(state: State<'_, Launcher>) -> Reply<telemetry::SessionTelemetrySnapshot> {
     let base = state.base.clone();
     tauri::async_runtime::spawn_blocking(move || {

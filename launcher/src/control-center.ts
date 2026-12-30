@@ -7,15 +7,20 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
+  analyzeModHealth,
   applyConfirmedRecommendation,
+  assessCacheHealth,
   buildAdvisorRecommendation,
   formatCacheSize,
-  getPortWatchStatus,
+  parseModManifest,
   sanitizeReportText,
   validateConfiguration,
+  VRAM_TIER_GUIDANCE,
+  type LocalModManifest,
 } from './exjin'
 import { setNotice } from './feedback'
 import { t } from './i18n'
+import type { ModList } from './mods'
 import { saveConfig } from './persistence'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
@@ -220,12 +225,34 @@ interface LocalModImportResult {
   conflictOverwritten: boolean
 }
 
+interface LocalModPreview {
+  fileName: string
+  modKind: string
+  sizeBytes: number
+  sha256: string
+  executable: boolean
+  scripted: boolean
+  conflictExists: boolean
+  archiveSafe: boolean
+  archiveEntryCount: number
+  archiveUncompressedBytes: number
+  archiveExecutables: string[]
+  archiveScripts: string[]
+  manifestJson: string | null
+  warnings: string[]
+  errors: string[]
+}
+
 let activeTab: ControlCenterTab = 'advisor'
 let snapshot: SystemAdvisorSnapshot | null = null
 let telemetrySnap: SessionTelemetrySnapshot | null = null
 let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit' }
 let cacheReport: CacheScanReport | null = null
 let policySnap: UpdatePolicySnapshot | null = null
+let modList: ModList | null = null
+let modPreview: LocalModPreview | null = null
+let modManifest: LocalModManifest | null = null
+let modUninstallConfirm = ''
 let loading = false
 let lastError = ''
 let statusLine = ''
@@ -239,6 +266,40 @@ let modConsent = false
 let modOverwrite = false
 let betaOptInNotice = false
 let onBeforeOpenPaletteClose: (() => void) | null = null
+
+function buildAdvisorContext() {
+  const w = telemetrySnap?.latest
+  return {
+    driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
+    commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
+    hybridCpu: snapshot?.cpu.hybridDetected ?? null,
+    pCores: snapshot?.cpu.pCores ?? null,
+    eCores: snapshot?.cpu.eCores ?? null,
+    telemetry: w ? {
+      isStale: !!telemetrySnap?.isStale,
+      windowKind: w.windowKind,
+      timingIncomplete: !!w.timingIncomplete || !!w.gpuExecIncomplete || (w.gpuExecDroppedSpans ?? 0) > 0,
+      buildFingerprint: w.buildFingerprint ?? null,
+      nativeFps: w.nativeFps,
+      p50Ms: w.p50Ms,
+      p95Ms: w.p95Ms,
+      p99Ms: w.p99Ms,
+      bottleneck: w.bottleneck,
+      vramPeakMb: w.vramPeakMb,
+      vramBudgetMinMb: w.vramBudgetMinMb,
+      sharedGpuMemMb: w.sharedGpuMemMb,
+      ramFreeMinMb: w.ramFreeMinMb,
+      commitFreeMinMb: w.commitFreeMinMb,
+      processCommitMb: w.processCommitMb ?? null,
+      fgMeasuredOverheadMb: w.fgMeasuredOverheadMb,
+      fgReservedBudgetMb: w.fgReservedBudgetMb,
+      demandPsoStalls: w.demandPsoStalls ?? null,
+      lateResources: w.lateResources ?? null,
+      missingResources: w.missingResources ?? null,
+      residencyChurn: w.residencyChurn ?? null,
+    } : null,
+  }
+}
 
 function na(): string {
   return `<span class="cc-na">${esc(t('Unavailable'))}</span>`
@@ -276,13 +337,7 @@ function renderAdvisorBody(): string {
     state.values,
     state.config.launch,
     snapshot?.memory.ramTotalBytes ?? null,
-    {
-      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
-      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
-      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
-      pCores: snapshot?.cpu.pCores ?? null,
-      eCores: snapshot?.cpu.eCores ?? null,
-    },
+    buildAdvisorContext(),
   )
   const cpuInfo = snapshot?.cpu
     ? `${snapshot.cpu.logicalCores} logical${snapshot.cpu.hybridDetected ? ` (${snapshot.cpu.pCores ?? 0}P / ${snapshot.cpu.eCores ?? 0}E)` : ''}`
@@ -290,6 +345,8 @@ function renderAdvisorBody(): string {
   const commitPct = snapshot?.memory.commitPressurePct != null
     ? `${snapshot.memory.commitPressurePct.toFixed(1)}%`
     : null
+  const srcTag = (s: string) =>
+    `<small class="cc-src-tag${s === 'stale' || s === 'incomplete' ? ' warn' : ''}">${esc(s)}</small>`
 
   return `
     <div class="cc-card">
@@ -302,9 +359,18 @@ function renderAdvisorBody(): string {
         ${metricRow(t('Architecture'), textOrNa(snapshot?.gpuArch ?? state.hardware?.arch))}
         ${metricRow(t('Dedicated VRAM'), bytesOrNa(snapshot?.dedicatedVramBytes ?? state.hardware?.vramBytes ?? null))}
         ${metricRow(t('Shared GPU Memory'), bytesOrNa(snapshot?.sharedGpuMemoryBytes))}
-        ${metricRow(t('Driver GPU Budget'), bytesOrNa(snapshot?.driverReportedBudgetBytes))}
-        ${metricRow('Budget Source', rec ? esc(rec.budgetSource === 'driver-reported' ? 'Driver-reported' : rec.budgetSource === 'estimated-reserve' ? 'Estimated reserve' : 'Unavailable') : na())}
+        ${metricRow(t('Driver GPU Budget'), snapshot?.driverReportedBudgetBytes != null
+          ? `${bytesOrNa(snapshot.driverReportedBudgetBytes)} ${srcTag('measured')}`
+          : rec?.evidenceSources.vramBudget === 'measured'
+            ? `${rec.estimatedBudgetGiB.toFixed(2)} GiB ${srcTag('measured')}`
+            : na())}
+        ${metricRow('Budget Source', rec ? `${esc(rec.budgetSource === 'driver-reported' ? 'Driver-reported' : rec.budgetSource === 'estimated-reserve' ? 'Estimated reserve' : 'Unavailable')} ${srcTag(rec.evidenceSources.vramBudget)}` : na())}
+        ${metricRow('Telemetry Evidence', rec ? srcTag(rec.evidenceSources.telemetry) : na())}
+        ${metricRow('FG Memory Source', rec ? srcTag(rec.evidenceSources.fgOverhead) : na())}
         ${metricRow(t('CPU Topology'), textOrNa(cpuInfo))}
+        ${metricRow('Worker Advice (Advisory)', rec?.cpuWorkerAdvice.recommendedSubrenderWorkers != null
+          ? `${rec.cpuWorkerAdvice.recommendedSubrenderWorkers} worker(s) ${srcTag('advisory')}`
+          : na())}
         ${metricRow(t('RAM Available / Total'), snapshot?.memory.ramTotalBytes != null
           ? `${bytesOrNa(snapshot.memory.ramAvailableBytes)} / ${bytesOrNa(snapshot.memory.ramTotalBytes)}${rec && rec.ramTier !== 'unknown' ? ` · ${esc(rec.ramTier)}` : ''}`
           : na())}
@@ -312,7 +378,16 @@ function renderAdvisorBody(): string {
         ${metricRow(t('Cache Drive Free'), bytesOrNa(snapshot?.cacheStorage?.freeBytes))}
         ${metricRow(t('Game Drive Free'), bytesOrNa(snapshot?.gameStorage?.freeBytes))}
       </div>
+      ${rec ? `<p class="cc-muted">CPU/shader prep hint: ${esc(rec.cpuWorkerAdvice.shaderPrepHint)} (${esc(rec.cpuWorkerAdvice.basis)}; never applied automatically).</p>` : ''}
     </div>
+    ${rec?.measuredFindings.length ? `
+      <div class="cc-card">
+        <div class="cc-card-head">
+          <h3>Measured Runtime Evidence</h3>
+          <span class="cc-badge ${rec.evidenceSources.telemetry === 'measured' ? 'ok' : 'warn'}">${esc(rec.evidenceSources.telemetry)}</span>
+        </div>
+        <ul class="cc-list">${rec.measuredFindings.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
+      </div>` : ''}
     <div class="cc-card">
       <div class="cc-card-head">
         <h3>${tx('Adaptive Recommendation')}</h3>
@@ -332,6 +407,16 @@ function renderAdvisorBody(): string {
             <button type="button" class="btn sm primary" data-cc-action="apply-advisor" ${isBusyProcess() ? 'disabled' : ''}>${tx('Apply recommendation')}</button>
           </div>` : `<p class="cc-muted">Current settings already match this tier baseline. Frame generation and console profile are never changed silently.</p>`}
       ` : `<p class="cc-muted">GPU VRAM metadata is unavailable. No recommendation can be computed safely.</p>`}
+    </div>
+    <div class="cc-card">
+      <h3>VRAM Tier Guidance (Reference)</h3>
+      <div class="cc-readback">
+        ${VRAM_TIER_GUIDANCE.map(g => `
+          <div class="cc-change-row">
+            <strong>${esc(g.tier)}</strong>
+            <span><code>${esc(g.presetId)}</code> · ${esc(g.evidence === 'owner-control-baseline' ? 'RTX 3050 baseline' : 'Untested')} — ${esc(g.summary)}</span>
+          </div>`).join('')}
+      </div>
     </div>`
 }
 
@@ -479,7 +564,7 @@ function renderTelemetryBody(): string {
         <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
         <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
-      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (MK 4fd5737 adds a dynamic floor clamp on <code>lens_flares_screen_res_div_exponent</code> — BrightPass &le;270px flare resolution shift at &gt;1080p/external upscalers, NOT intensity; gamma is not substituted) · Streaming cap enforcement · PortWatch API.</p>
+      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (MK 4fd5737 adds a dynamic floor clamp on <code>lens_flares_screen_res_div_exponent</code> — BrightPass &le;270px flare resolution shift at &gt;1080p/external upscalers, NOT intensity; gamma is not substituted) · Streaming cap enforcement.</p>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
       </div>
@@ -536,14 +621,25 @@ function renderValidatorBody(): string {
 
 function renderCachesBody(): string {
   const busy = isBusyProcess() || state.updateInstalling
+  const health = cacheReport ? assessCacheHealth(cacheReport.buckets, cacheReport.skippedLinks) : null
+  const prepLabel = state.process?.kind === 'shaders' && state.process.active ? 'Preparing shaders…'
+    : state.process?.active ? 'Game running (cleanup locked)'
+      : state.updateInstalling ? 'Updating (cleanup locked)'
+        : 'Idle'
   return `
     <div class="cc-card">
       <div class="cc-card-head">
         <h3>${tx('Shader & Cache Center')}</h3>
         <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Scan caches')}</button>
       </div>
+      ${health ? `
+        <div class="cc-banner ${health.status === 'attention' ? 'warn' : health.status === 'healthy' ? 'ok' : ''}" role="status">
+          <strong>Cache health: ${esc(health.status)}</strong> — ${esc(health.headline)}
+        </div>
+        ${health.explanations.length ? `<ul class="cc-list">${health.explanations.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}` : ''}
       ${cacheReport ? `
         <div class="cc-grid">
+          ${metricRow('Preparation Status', esc(prepLabel))}
           ${metricRow(t('Total'), esc(formatCacheSize(cacheReport.totalBytes)))}
           ${metricRow(t('Shader Cache'), esc(formatCacheSize(cacheReport.shaderBytes)))}
           ${metricRow(t('Pipeline Cache'), esc(formatCacheSize(cacheReport.pipelineBytes)))}
@@ -552,6 +648,7 @@ function renderCachesBody(): string {
           ${metricRow(t('Streaming Cache'), esc(formatCacheSize(cacheReport.streamingBytes)))}
           ${metricRow(t('Temporary'), esc(formatCacheSize(cacheReport.temporaryBytes)))}
           ${metricRow(t('Protected'), esc(formatCacheSize(cacheReport.protectedBytes)))}
+          ${metricRow('Compatible / Unknown / Incompatible', health ? `${esc(formatCacheSize(health.compatibleBytes))} / ${esc(formatCacheSize(health.unknownBytes))} / ${esc(formatCacheSize(health.incompatibleBytes))}` : na())}
         </div>
         ${cacheReport.buckets.length ? `
           <div class="cc-buckets">
@@ -581,23 +678,53 @@ function renderCachesBody(): string {
 }
 
 function renderModsBody(): string {
-  const pw = getPortWatchStatus()
-  const busy = isBusyProcess() || state.modsBusy
+  const busy = isBusyProcess() || state.modsBusy || state.updateInstalling
+  const installed = Array.isArray(modList?.mods) ? modList.mods : []
+  const health = analyzeModHealth(modList ?? undefined, !!state.config.launch.disableNativeMods)
+  const manifestNote = modPreview?.manifestJson && modManifest
+    ? `${modManifest.name} v${modManifest.version} (${modManifest.category}, loader: ${modManifest.requiredLoader})`
+    : modPreview?.manifestJson
+      ? 'Manifest found (invalid or incomplete JSON)'
+      : 'None embedded'
+
   return `
     <div class="cc-card">
-      <h3>${tx('Authorized Local Mod Import')}</h3>
-      <p class="cc-muted">Backend resolves the destination strictly from validated config. Rejects symlinks, junctions, ancestor links, reserved names, and executes nothing automatically.</p>
+      <div class="cc-card-head">
+        <h3>Local Mod Manager</h3>
+        <button type="button" class="btn sm ghost" data-cc-action="refresh">${tx('Refresh')}</button>
+      </div>
+      <p class="cc-muted">Independent local management for user-supplied files and packages — no external catalog API or API key required. Rejects symlinks, junctions, ancestor links, traversal, zip bombs, and never auto-executes downloaded files.</p>
       <div class="cc-field">
         <label>Source file (.dll, .asi, .luau, .zip)</label>
         <div class="cc-btn-row">
           <input class="input" id="cc-mod-path" type="text" value="${esc(modPath)}" placeholder="Choose a local mod file…" readonly>
           <button type="button" class="btn sm" data-cc-action="pick-mod" ${busy ? 'disabled' : ''}>${tx('Browse')}</button>
+          <button type="button" class="btn sm" data-cc-action="preview-mod" ${busy || !modPath ? 'disabled' : ''}>Preview</button>
         </div>
       </div>
       <label class="cc-check">
         <input type="checkbox" id="cc-mod-extra" ${modUseExtra ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span>Install into configured extra mods folder instead of default runner <code>mods/</code></span>
+        <span>Use configured extra mods folder instead of default runner <code>mods/</code></span>
       </label>
+      ${modPreview ? `
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h4>Installation Preview</h4>
+            <span class="cc-badge ${modPreview.errors.length || !modPreview.archiveSafe ? 'bad' : modPreview.warnings.length ? 'warn' : 'ok'}">
+              ${modPreview.errors.length || !modPreview.archiveSafe ? 'Blocked' : modPreview.modKind}
+            </span>
+          </div>
+          <div class="cc-grid">
+            ${metricRow('File', esc(modPreview.fileName))}
+            ${metricRow('Size', esc(formatCacheSize(modPreview.sizeBytes)))}
+            ${metricRow('SHA-256', `<code>${esc(modPreview.sha256.slice(0, 16))}…</code>`)}
+            ${metricRow('Conflict', modPreview.conflictExists ? 'Existing file found' : 'None')}
+            ${metricRow('Manifest', esc(manifestNote))}
+            ${modPreview.modKind === 'archive' ? metricRow('Archive Entries', `${modPreview.archiveEntryCount} (${esc(formatCacheSize(modPreview.archiveUncompressedBytes))} uncompressed)`) : ''}
+          </div>
+          ${modPreview.errors.length ? `<ul class="cc-list">${modPreview.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+          ${modPreview.warnings.length ? `<ul class="cc-list">${modPreview.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+        </div>` : ''}
       <div class="cc-field">
         <label for="cc-mod-hash">Expected SHA-256 (optional)</label>
         <input class="input" id="cc-mod-hash" type="text" value="${esc(modExpectedHash)}" placeholder="64-character hex digest">
@@ -611,13 +738,37 @@ function renderModsBody(): string {
         <span>Allow replacing an existing regular file with the same filename.</span>
       </label>
       <div class="cc-actions">
-        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !modConsent ? 'disabled' : ''}>${tx('Import local mod')}</button>
+        <button type="button" class="btn sm primary" data-cc-action="import-mod" ${busy || !modPath || !modConsent || (modPreview != null && (!modPreview.archiveSafe || modPreview.errors.length > 0)) ? 'disabled' : ''}>${tx('Import local mod')}</button>
       </div>
     </div>
     <div class="cc-card">
-      <h3>PortWatch</h3>
-      <span class="cc-badge warn">Read-only · Awaiting verified API</span>
-      <p class="cc-muted">${esc(pw.reason)}</p>
+      <div class="cc-card-head">
+        <h3>Installed Local Mods</h3>
+        <span class="cc-badge ${health.conflictCount > 0 ? 'bad' : health.issues.length ? 'warn' : 'ok'}">
+          ${health.enabledCount} enabled · ${health.disabledCount} disabled${health.conflictCount ? ` · ${health.conflictCount} conflict(s)` : ''}
+        </span>
+      </div>
+      ${health.issues.length ? `<ul class="cc-list">${health.issues.slice(0, 6).map(i => `<li><strong>${esc(i.code)}:</strong> ${esc(i.diagnostic)}</li>`).join('')}</ul>` : ''}
+      ${installed.length ? `
+        <div class="cc-readback">
+          ${installed.map(m => `
+            <div class="cc-change-row">
+              <span><strong>${esc(m.name)}</strong> · <small>${m.enabled ? 'Enabled' : 'Disabled'}${m.conflict ? ' · Conflict' : ''}${m.shadowed ? ' · Shadowed' : ''}</small></span>
+              <span class="cc-btn-row">
+                <button type="button" class="btn sm ghost" data-cc-toggle-mod="${esc(m.path)}" data-cc-next-enabled="${m.enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>${m.enabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn sm ghost" data-cc-uninstall-mod="${esc(m.name)}" ${busy ? 'disabled' : ''}>Uninstall</button>
+              </span>
+            </div>`).join('')}
+        </div>
+        ${modUninstallConfirm ? `
+          <div class="cc-banner warn" role="alert">
+            Confirm permanently removing <code>${esc(modUninstallConfirm)}</code> from the configured mods folder?
+            <div class="cc-btn-row" style="margin-top:8px">
+              <button type="button" class="btn sm primary" data-cc-action="confirm-uninstall-mod">Confirm uninstall</button>
+              <button type="button" class="btn sm ghost" data-cc-action="cancel-uninstall-mod">Cancel</button>
+            </div>
+          </div>` : ''}` : `<p class="cc-muted">No local mods detected in the configured folders.</p>`}
+      <p class="cc-muted">Plugin compatibility: future weather and time-control plugins require verified, authorized runtime interfaces; no nonfunctional in-game controls are exposed.</p>
     </div>`
 }
 
@@ -693,7 +844,12 @@ async function refreshActive(): Promise<void> {
   paintControlCenter()
   try {
     if (activeTab === 'advisor') {
-      snapshot = await invoke<SystemAdvisorSnapshot>('exjin_system_snapshot')
+      const [snap, tel] = await Promise.all([
+        invoke<SystemAdvisorSnapshot>('exjin_system_snapshot'),
+        invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry').catch(() => null),
+      ])
+      snapshot = snap
+      if (tel) telemetrySnap = tel
     } else if (activeTab === 'telemetry') {
       const [tel, prefs] = await Promise.all([
         invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry'),
@@ -703,6 +859,8 @@ async function refreshActive(): Promise<void> {
       runtimePrefs = prefs
     } else if (activeTab === 'caches') {
       cacheReport = await invoke<CacheScanReport>('exjin_scan_caches')
+    } else if (activeTab === 'mods') {
+      modList = await invoke<ModList>('list_mods', { config: state.config })
     } else if (activeTab === 'updates') {
       policySnap = await invoke<UpdatePolicySnapshot>('exjin_update_policy')
     }
@@ -748,13 +906,13 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'apply-advisor') {
-    const rec = buildAdvisorRecommendation(state.hardware, state.values, state.config.launch, snapshot?.memory.ramTotalBytes ?? null, {
-      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
-      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
-      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
-      pCores: snapshot?.cpu.pCores ?? null,
-      eCores: snapshot?.cpu.eCores ?? null,
-    })
+    const rec = buildAdvisorRecommendation(
+      state.hardware,
+      state.values,
+      state.config.launch,
+      snapshot?.memory.ramTotalBytes ?? null,
+      buildAdvisorContext(),
+    )
     if (!rec) return
     const ok = await applyConfirmedRecommendation(rec, true, async proposed => {
       await invoke('save_settings', { config: state.config, changes: proposed })
@@ -785,12 +943,37 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'export-diag') {
+    const advisorRec = buildAdvisorRecommendation(
+      state.hardware,
+      state.values,
+      state.config.launch,
+      snapshot?.memory.ramTotalBytes ?? null,
+      buildAdvisorContext(),
+    )
+    const latest = telemetrySnap?.latest
     const payload = JSON.stringify({
       schema: 'exjin.diagnostics.v2',
       appVersion: state.boot.appVersion,
       consoleProfile: state.config.launch.console,
       resolution: state.config.launch.resolution,
       hardware: snapshot,
+      advisorEvidence: advisorRec ? {
+        tier: advisorRec.tier,
+        ramTier: advisorRec.ramTier,
+        budgetSource: advisorRec.budgetSource,
+        evidence: advisorRec.evidence,
+        evidenceSources: advisorRec.evidenceSources,
+      } : null,
+      telemetryWindowHygiene: telemetrySnap ? {
+        isStale: telemetrySnap.isStale,
+        windowCount: telemetrySnap.windowCount,
+        reproducibleWindowCount: telemetrySnap.reproducibleWindowCount ?? null,
+        flaggedWindowCount: telemetrySnap.flaggedWindowCount ?? null,
+        windowKind: latest?.windowKind ?? null,
+        buildFingerprint: latest?.buildFingerprint ?? null,
+        sessionId: latest?.sessionId ?? null,
+        timingIncomplete: latest?.timingIncomplete ?? null,
+      } : null,
       runtimePrefs,
       telemetry: telemetrySnap,
       settings: state.values,
@@ -832,8 +1015,38 @@ async function runControlCenterAction(action: string): Promise<void> {
     })
     if (typeof picked === 'string') {
       modPath = picked
+      modPreview = null
+      modManifest = null
       paintControlCenter()
     }
+    return
+  }
+  if (action === 'preview-mod') {
+    if (!modPath) return
+    try {
+      const preview = await invoke<LocalModPreview>('exjin_preview_local_mod', {
+        sourcePath: modPath,
+        useExtraModsDir: modUseExtra,
+      })
+      modPreview = preview
+      if (preview.manifestJson) {
+        const parsed = parseModManifest(preview.manifestJson)
+        modManifest = parsed.manifest
+        preview.warnings.push(...parsed.warnings)
+        preview.errors.push(...parsed.errors)
+      } else {
+        modManifest = null
+      }
+      statusLine = preview.archiveSafe && !preview.errors.length
+        ? `Preview ready for ${preview.fileName} (SHA-256 ${preview.sha256.slice(0, 12)}…).`
+        : ''
+      if (preview.errors.length) lastError = preview.errors[0]
+    } catch (err) {
+      lastError = String(err)
+      modPreview = null
+      modManifest = null
+    }
+    paintControlCenter()
     return
   }
   if (action === 'import-mod') {
@@ -849,9 +1062,35 @@ async function runControlCenterAction(action: string): Promise<void> {
       })
       statusLine = `Imported ${res.fileName} (${res.modKind}, ${formatCacheSize(res.sizeBytes)}, SHA-256 ${res.sha256.slice(0, 12)}…). ${res.activationNote}`
       modPath = ''
+      modPreview = null
+      modManifest = null
       modExpectedHash = ''
       modConsent = false
       modOverwrite = false
+      modList = await invoke<ModList>('list_mods', { config: state.config }).catch(() => modList)
+    } catch (err) {
+      lastError = String(err)
+    }
+    paintControlCenter()
+    return
+  }
+  if (action === 'cancel-uninstall-mod') {
+    modUninstallConfirm = ''
+    paintControlCenter()
+    return
+  }
+  if (action === 'confirm-uninstall-mod') {
+    const fileName = modUninstallConfirm
+    modUninstallConfirm = ''
+    if (!fileName) return
+    try {
+      const res = await invoke<{ fileName: string }>('exjin_uninstall_local_mod', {
+        fileName,
+        useExtraModsDir: modUseExtra,
+        confirmed: true,
+      })
+      statusLine = `Uninstalled ${res.fileName}.`
+      modList = await invoke<ModList>('list_mods', { config: state.config }).catch(() => modList)
     } catch (err) {
       lastError = String(err)
     }
@@ -865,11 +1104,34 @@ function wireControls(host: HTMLElement): void {
       activeTab = btn.dataset.ccTab as ControlCenterTab
       lastError = ''
       statusLine = ''
+      modUninstallConfirm = ''
       void refreshActive()
     }
   })
   host.querySelectorAll<HTMLButtonElement>('[data-cc-action]').forEach(btn => {
     btn.onclick = () => { void runControlCenterAction(btn.dataset.ccAction!) }
+  })
+  host.querySelectorAll<HTMLButtonElement>('[data-cc-toggle-mod]').forEach(btn => {
+    btn.onclick = async () => {
+      lastError = ''
+      statusLine = ''
+      const modPathAttr = btn.dataset.ccToggleMod!
+      const enabled = btn.dataset.ccNextEnabled === 'true'
+      try {
+        await invoke('toggle_mod', { config: state.config, path: modPathAttr, enabled })
+        modList = await invoke<ModList>('list_mods', { config: state.config })
+        statusLine = `${enabled ? 'Enabled' : 'Disabled'} local mod.`
+      } catch (err) {
+        lastError = String(err)
+      }
+      paintControlCenter()
+    }
+  })
+  host.querySelectorAll<HTMLButtonElement>('[data-cc-uninstall-mod]').forEach(btn => {
+    btn.onclick = () => {
+      modUninstallConfirm = btn.dataset.ccUninstallMod ?? ''
+      paintControlCenter()
+    }
   })
   host.querySelectorAll<HTMLInputElement>('[data-cc-bucket]').forEach(box => {
     box.onchange = () => {
@@ -894,7 +1156,7 @@ function wireControls(host: HTMLElement): void {
   const prefWin = el<HTMLInputElement>('cc-pref-window')
   if (prefWin) prefWin.oninput = () => { runtimePrefs = { ...runtimePrefs, telemetryWindow: Number(prefWin.value) } }
   const modExtra = el<HTMLInputElement>('cc-mod-extra')
-  if (modExtra) modExtra.onchange = () => { modUseExtra = modExtra.checked }
+  if (modExtra) modExtra.onchange = () => { modUseExtra = modExtra.checked; modPreview = null; modManifest = null }
   const hashInput = el<HTMLInputElement>('cc-mod-hash')
   if (hashInput) hashInput.oninput = () => { modExpectedHash = hashInput.value }
   const modCons = el<HTMLInputElement>('cc-mod-consent')

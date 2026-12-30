@@ -12,12 +12,58 @@ export type RamTierLabel = 'unknown' | '< 16 GB' | '16 GB' | '32 GB+'
 export type EvidenceLevel = 'owner-control-baseline' | 'untested-starting-point' | 'unknown'
 export type BudgetSource = 'driver-reported' | 'estimated-reserve' | 'unavailable'
 
+export interface TelemetryAdvisorEvidence {
+  isStale?: boolean
+  windowKind?: string
+  timingIncomplete?: boolean
+  buildFingerprint?: string | null
+  nativeFps?: number | null
+  p50Ms?: number | null
+  p95Ms?: number | null
+  p99Ms?: number | null
+  bottleneck?: string | null
+  vramPeakMb?: number | null
+  vramBudgetMinMb?: number | null
+  sharedGpuMemMb?: number | null
+  ramFreeMinMb?: number | null
+  commitFreeMinMb?: number | null
+  processCommitMb?: number | null
+  fgMeasuredOverheadMb?: number | null
+  fgReservedBudgetMb?: number | null
+  demandPsoStalls?: number | null
+  lateResources?: number | null
+  missingResources?: number | null
+  residencyChurn?: number | null
+}
+
+export interface CpuWorkerAdvice {
+  recommendedSubrenderWorkers: number | null
+  shaderPrepHint: string
+  basis: string
+  advisoryOnly: true
+}
+
+export interface VramTierGuidance {
+  tier: Exclude<VramTierLabel, 'unknown'>
+  presetId: AdvisorRecommendation['presetId']
+  consoleHint: 'series-s' | 'series-x'
+  evidence: EvidenceLevel
+  summary: string
+}
+
+export interface AdvisorEvidenceSources {
+  vramBudget: 'measured' | 'estimated' | 'unavailable'
+  telemetry: 'measured' | 'stale' | 'incomplete' | 'unavailable'
+  fgOverhead: 'measured' | 'estimated' | 'unavailable'
+}
+
 export interface AdvisorContext {
   driverBudgetBytes?: number | null
   commitPressurePct?: number | null
   hybridCpu?: boolean | null
   pCores?: number | null
   eCores?: number | null
+  telemetry?: TelemetryAdvisorEvidence | null
 }
 
 export interface HardwareCapabilities {
@@ -60,6 +106,9 @@ export interface AdvisorRecommendation {
   presetId: 'max-fps' | 'performance' | 'rtx-6gb' | 'balanced' | 'quality' | 'ultra-quality'
   consoleHint: 'series-s' | 'series-x'
   evidence: EvidenceLevel
+  evidenceSources: AdvisorEvidenceSources
+  cpuWorkerAdvice: CpuWorkerAdvice
+  measuredFindings: string[]
   requiresConfirmation: true
   preservesProfile: true
   summary: string
@@ -67,6 +116,44 @@ export interface AdvisorRecommendation {
   proposedSettings: Values
   changes: SettingChangePreview[]
 }
+
+export const VRAM_TIER_GUIDANCE: readonly VramTierGuidance[] = [
+  {
+    tier: '4 GB',
+    presetId: 'max-fps',
+    consoleHint: 'series-s',
+    evidence: 'untested-starting-point',
+    summary: 'Conservative Series S baseline; keep Frame Generation off unless measured headroom exists.',
+  },
+  {
+    tier: '6 GB',
+    presetId: 'rtx-6gb',
+    consoleHint: 'series-s',
+    evidence: 'owner-control-baseline',
+    summary: 'Derived from RTX 3050 6 GB owner control baseline (untested on RTX 4050 and other 6 GB GPUs).',
+  },
+  {
+    tier: '8 GB',
+    presetId: 'balanced',
+    consoleHint: 'series-s',
+    evidence: 'untested-starting-point',
+    summary: 'Series S provides headroom; Series X or FG may tighten VRAM at 1440p/4K.',
+  },
+  {
+    tier: '10–12 GB',
+    presetId: 'quality',
+    consoleHint: 'series-x',
+    evidence: 'untested-starting-point',
+    summary: 'Verify driver-reported budget with Ray Reconstruction, FG, or 4K output.',
+  },
+  {
+    tier: '16 GB+',
+    presetId: 'ultra-quality',
+    consoleHint: 'series-x',
+    evidence: 'untested-starting-point',
+    summary: 'High-VRAM starting point; unverified until measured on target hardware.',
+  },
+]
 
 const GIB = 2 ** 30
 
@@ -244,6 +331,42 @@ function presetValuesForTier(
   }
 }
 
+export function computeCpuWorkerAdvice(
+  logicalCores: number,
+  ramTier: RamTierLabel,
+  hybridCpu?: boolean | null,
+  pCores?: number | null,
+  eCores?: number | null,
+): CpuWorkerAdvice {
+  if (!Number.isFinite(logicalCores) || logicalCores <= 0) {
+    return {
+      recommendedSubrenderWorkers: null,
+      shaderPrepHint: 'Unavailable until logical core count is detected.',
+      basis: 'CPU topology unavailable',
+      advisoryOnly: true,
+    }
+  }
+  const hasPE = !!hybridCpu && pCores != null && pCores > 0
+  const baseWorkers = hasPE
+    ? Math.max(1, Math.min(4, Math.floor(pCores! / 2)))
+    : Math.max(1, Math.min(4, Math.floor(logicalCores / 4)))
+  const workers = ramTier === '< 16 GB' ? Math.min(2, baseWorkers) : baseWorkers
+  const basis = hasPE
+    ? `${pCores}P / ${eCores ?? 0}E hybrid (${logicalCores} logical), RAM ${ramTier}`
+    : `${logicalCores} logical cores, RAM ${ramTier}`
+  const shaderPrepHint = ramTier === '< 16 GB'
+    ? 'Keep Balanced/Conservative shader preparation to limit commit spikes on <14 GB RAM.'
+    : hasPE
+      ? 'Prefer P-core-friendly worker counts and minimize background apps during shader prep.'
+      : 'Default Balanced shader preparation fits this core count.'
+  return {
+    recommendedSubrenderWorkers: workers,
+    shaderPrepHint,
+    basis,
+    advisoryOnly: true,
+  }
+}
+
 export function buildAdvisorRecommendation(
   hw: Hardware | undefined,
   currentValues: Values,
@@ -251,12 +374,26 @@ export function buildAdvisorRecommendation(
   ramBytes: number | null = null,
   context: AdvisorContext = {},
 ): AdvisorRecommendation | null {
-  const caps = analyzeHardwareCapabilities(hw, ramBytes, context.driverBudgetBytes ?? null)
+  const tel = context.telemetry ?? null
+  const telBudgetBytes = tel && !tel.isStale && tel.vramBudgetMinMb != null && tel.vramBudgetMinMb > 0
+    ? tel.vramBudgetMinMb * 1024 * 1024
+    : null
+  const effectiveDriverBudget = context.driverBudgetBytes ?? telBudgetBytes
+  const caps = analyzeHardwareCapabilities(hw, ramBytes, effectiveDriverBudget)
   const tier = classifyVramTier(caps.dedicatedVramGiB)
   if (tier === 'unknown') return null
 
   const base = presetValuesForTier(tier, caps)
   const warnings: string[] = []
+  const measuredFindings: string[] = []
+  const cpuWorkerAdvice = computeCpuWorkerAdvice(
+    caps.logicalCores,
+    caps.ramTier,
+    context.hybridCpu,
+    context.pCores,
+    context.eCores,
+  )
+
   if (caps.hybridHint) {
     warnings.push('Laptop/hybrid GPU detected: verify the dedicated GPU is active and monitor thermal/power limits.')
   }
@@ -276,6 +413,54 @@ export function buildAdvisorRecommendation(
     warnings.push(`Driver-reported GPU budget (${caps.estimatedUsableBudgetGiB.toFixed(2)} GiB) is below 85% of dedicated VRAM (${caps.dedicatedVramGiB.toFixed(2)} GiB); other apps or OS reservations are reducing headroom.`)
   }
 
+  let telemetrySource: AdvisorEvidenceSources['telemetry'] = 'unavailable'
+  let fgOverheadSource: AdvisorEvidenceSources['fgOverhead'] = 'unavailable'
+  if (tel) {
+    if (tel.isStale) {
+      telemetrySource = 'stale'
+      measuredFindings.push('Latest telemetry is stale (older than 1 hour) — treated as historical context only.')
+    } else if (tel.timingIncomplete) {
+      telemetrySource = 'incomplete'
+      measuredFindings.push('Latest telemetry window has incomplete timing/dropped spans — avoid treating execution figures as exact.')
+    } else if (tel.nativeFps != null || tel.vramPeakMb != null || tel.sharedGpuMemMb != null) {
+      telemetrySource = 'measured'
+    }
+
+    if (!tel.isStale) {
+      if (tel.nativeFps != null && tel.nativeFps < 24) {
+        measuredFindings.push(`Measured native FPS is ${tel.nativeFps.toFixed(1)} (< 24): stabilize native pacing before enabling Frame Generation.`)
+      }
+      if (tel.p99Ms != null && tel.p99Ms >= 50) {
+        measuredFindings.push(`Measured p99 frame time reached ${tel.p99Ms.toFixed(1)} ms (hitch/pacing pressure).`)
+      }
+      if (tel.bottleneck && !['Unavailable', 'Balanced'].includes(tel.bottleneck)) {
+        measuredFindings.push(`Latest window bottleneck classification: ${tel.bottleneck}.`)
+      }
+      if (tel.sharedGpuMemMb != null && tel.sharedGpuMemMb >= 512) {
+        measuredFindings.push(`Measured shared GPU memory spill peaked at ${tel.sharedGpuMemMb} MiB (dedicated VRAM overflow into system RAM).`)
+      }
+      if (tel.ramFreeMinMb != null && tel.ramFreeMinMb <= 1024) {
+        measuredFindings.push(`Measured minimum free physical RAM dropped to ${tel.ramFreeMinMb} MiB (critical memory pressure).`)
+      }
+      if (tel.processCommitMb != null && tel.commitFreeMinMb != null && tel.commitFreeMinMb <= 2048) {
+        measuredFindings.push(`Measured process commit hit ${tel.processCommitMb} MiB with only ${tel.commitFreeMinMb} MiB commit free.`)
+      }
+      if (tel.demandPsoStalls != null && tel.demandPsoStalls > 0) {
+        measuredFindings.push(`Measured ${tel.demandPsoStalls} demand pipeline stall(s) in session — complete shader preparation before benchmarking.`)
+      }
+      if ((tel.lateResources ?? 0) > 0 || (tel.missingResources ?? 0) > 0 || (tel.residencyChurn ?? 0) > 0) {
+        measuredFindings.push(`Measured streaming/residency pressure: late=${tel.lateResources ?? '—'}, missing=${tel.missingResources ?? '—'}, churn=${tel.residencyChurn ?? '—'}.`)
+      }
+      if (tel.fgMeasuredOverheadMb != null) {
+        fgOverheadSource = 'measured'
+        measuredFindings.push(`Measured Frame Generation memory overhead: ${tel.fgMeasuredOverheadMb} MiB.`)
+      } else if (tel.fgReservedBudgetMb != null && tel.fgReservedBudgetMb > 0) {
+        fgOverheadSource = 'estimated'
+        measuredFindings.push(`Frame Generation reserved budget (estimated, not measured overhead): ${tel.fgReservedBudgetMb} MiB.`)
+      }
+    }
+  }
+
   const pixels = parseOutputPixels(launch.resolution)
   if (pixels != null && pixels >= 3840 * 2160 && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
     warnings.push('4K output increases render target and Frame Generation buffer VRAM substantially on <= 8 GB GPUs.')
@@ -287,6 +472,7 @@ export function buildAdvisorRecommendation(
     warnings.push('Series X is currently saved with limited dedicated VRAM; switching to Series S is optional and requires your confirmation.')
   }
   if (currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation) && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
+    if (fgOverheadSource === 'unavailable') fgOverheadSource = 'estimated'
     warnings.push('Frame Generation adds estimated VRAM overhead (~250–650 MiB, varies by resolution/provider) and is left unchanged by this recommendation.')
   }
   if (currentValues.ray_reconstruction === 'on' && (tier === '4 GB' || tier === '6 GB')) {
@@ -319,6 +505,11 @@ export function buildAdvisorRecommendation(
     }))
     .filter(item => item.current !== item.proposed)
 
+  const vramBudgetSource: AdvisorEvidenceSources['vramBudget'] =
+    caps.budgetSource === 'driver-reported' ? 'measured'
+      : caps.budgetSource === 'estimated-reserve' ? 'estimated'
+        : 'unavailable'
+
   return {
     tier,
     ramTier: caps.ramTier,
@@ -327,6 +518,13 @@ export function buildAdvisorRecommendation(
     presetId: base.presetId,
     consoleHint: base.consoleHint,
     evidence: base.evidence,
+    evidenceSources: {
+      vramBudget: vramBudgetSource,
+      telemetry: telemetrySource,
+      fgOverhead: fgOverheadSource,
+    },
+    cpuWorkerAdvice,
+    measuredFindings,
     requiresConfirmation: true,
     preservesProfile: true,
     summary: base.summary,

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Original EXJIN module (Antigravity_FK, v0.1.10).
-// Safe local mod import validation, conflict/dependency/integrity checks,
-// non-execution guarantee, and read-only PortWatch descriptor adapter
-// (no unverified external PortWatch API calls are performed).
+// Safe local mod import validation, archive inspection, compatibility manifest
+// parsing, conflict/dependency/integrity checks, and non-execution guarantees.
+// No external mod catalog API or API key is required.
 
 import type { ModList } from '../mods'
 
 export type AllowedModExtension = '.dll' | '.asi' | '.luau' | '.zip'
+export type LocalModCategory = 'native' | 'script' | 'asset' | 'weather' | 'time-control' | 'other'
+export type RequiredModLoader = 'none' | 'native' | 'vise' | 'vise-luau'
 
 export interface LocalImportCandidate {
   fileName: string
@@ -48,20 +50,36 @@ export interface ModHealthReport {
   issues: ModHealthIssue[]
 }
 
-/** Read-only adapter shape for future verified PortWatch metadata integration. */
-export interface PortWatchDescriptor {
+/** Optional read-only compatibility metadata embedded inside local packages (`exjin-mod.json`). */
+export interface LocalModManifest {
+  schema: 'exjin.mod.manifest.v1'
   id: string
-  displayName: string
+  name: string
   version: string
-  verifiedSource: false
-  downloadUrl: null
-  notes: string
+  author?: string
+  category: LocalModCategory
+  requiredLoader: RequiredModLoader
+  minExjinVersion?: string
+  compatibleConsoles?: string[]
+  sha256?: string
+  notes?: string
 }
 
-export interface PortWatchIntegrationStatus {
-  available: false
-  reason: string
-  descriptors: PortWatchDescriptor[]
+export interface ArchiveEntryCandidate {
+  path: string
+  uncompressedBytes: number
+  compressedBytes: number
+  isSymlink?: boolean
+}
+
+export interface ArchiveInspectionResult {
+  safe: boolean
+  entryCount: number
+  totalUncompressedBytes: number
+  executableEntries: string[]
+  scriptEntries: string[]
+  errors: string[]
+  warnings: string[]
 }
 
 const MAX_MOD_IMPORT_BYTES = 128 * 1024 * 1024
@@ -237,15 +255,139 @@ export function analyzeModHealth(
   return { enabledCount, disabledCount, conflictCount, shadowedCount, issues }
 }
 
+const MAX_ARCHIVE_ENTRIES = 512
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+const MAX_COMPRESSION_RATIO = 100
+const VALID_CATEGORIES = new Set<LocalModCategory>(['native', 'script', 'asset', 'weather', 'time-control', 'other'])
+const VALID_LOADERS = new Set<RequiredModLoader>(['none', 'native', 'vise', 'vise-luau'])
+
 /**
- * PortWatch integration status: no verified public API contract is bundled in
- * this repository, so EXJIN intentionally refuses to guess or call unverified
- * endpoints. This returns a safe, read-only status descriptor.
+ * Parses an optional read-only `exjin-mod.json` compatibility manifest from a local package.
+ * Weather and time-control plugin categories are preserved as metadata only until
+ * verified runtime APIs exist — no in-game controls are fabricated or executed.
  */
-export function getPortWatchStatus(): PortWatchIntegrationStatus {
+export function parseModManifest(rawJson: string): { manifest: LocalModManifest | null; errors: string[]; warnings: string[] } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return { manifest: null, errors: ['Compatibility manifest JSON is malformed.'], warnings }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { manifest: null, errors: ['Compatibility manifest must be a JSON object.'], warnings }
+  }
+  const obj = parsed as Record<string, unknown>
+  const id = typeof obj.id === 'string' ? obj.id.trim() : ''
+  const name = typeof obj.name === 'string' ? obj.name.trim() : ''
+  const version = typeof obj.version === 'string' ? obj.version.trim() : ''
+  if (!id || !/^[a-zA-Z0-9._-]{2,64}$/.test(id)) {
+    errors.push('Manifest "id" must be 2–64 alphanumeric, dot, dash, or underscore characters.')
+  }
+  if (!name) errors.push('Manifest "name" is required.')
+  if (!version) errors.push('Manifest "version" is required.')
+  const categoryRaw = typeof obj.category === 'string' ? obj.category.trim().toLowerCase() : 'other'
+  const category: LocalModCategory = VALID_CATEGORIES.has(categoryRaw as LocalModCategory)
+    ? (categoryRaw as LocalModCategory)
+    : 'other'
+  const loaderRaw = typeof obj.requiredLoader === 'string' ? obj.requiredLoader.trim().toLowerCase() : 'none'
+  const requiredLoader: RequiredModLoader = VALID_LOADERS.has(loaderRaw as RequiredModLoader)
+    ? (loaderRaw as RequiredModLoader)
+    : 'none'
+  if (category === 'weather' || category === 'time-control') {
+    warnings.push(`Plugin category "${category}" is recorded as metadata only; authorized in-game controls require a verified runtime plugin interface.`)
+  }
+  const sha256 = typeof obj.sha256 === 'string' && SHA256_RE.test(obj.sha256.trim())
+    ? obj.sha256.trim().toLowerCase()
+    : undefined
+  if (typeof obj.sha256 === 'string' && obj.sha256.trim() && !sha256) {
+    errors.push('Manifest "sha256" must be a valid 64-character hex digest.')
+  }
+  if (errors.length) return { manifest: null, errors, warnings }
   return {
-    available: false,
-    reason: 'PortWatch integration is awaiting a verified, documented API specification. Use local import or trusted GitHub/Forgejo repository links.',
-    descriptors: [],
+    manifest: {
+      schema: 'exjin.mod.manifest.v1',
+      id,
+      name,
+      version,
+      author: typeof obj.author === 'string' ? obj.author.trim() : undefined,
+      category,
+      requiredLoader,
+      minExjinVersion: typeof obj.minExjinVersion === 'string' ? obj.minExjinVersion.trim() : undefined,
+      compatibleConsoles: Array.isArray(obj.compatibleConsoles)
+        ? obj.compatibleConsoles.filter((c): c is string => typeof c === 'string')
+        : undefined,
+      sha256,
+      notes: typeof obj.notes === 'string' ? obj.notes.trim() : undefined,
+    },
+    errors,
+    warnings,
+  }
+}
+
+/**
+ * Inspects archive entries for path traversal, drive/root escapes, symlinks,
+ * reserved Windows device names, zip-bomb ratios, and executable payloads.
+ */
+export function inspectArchiveEntries(entries: readonly ArchiveEntryCandidate[]): ArchiveInspectionResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const executableEntries: string[] = []
+  const scriptEntries: string[] = []
+  let totalUncompressedBytes = 0
+
+  if (entries.length > MAX_ARCHIVE_ENTRIES) {
+    errors.push(`Archive contains ${entries.length} entries (exceeds safety limit of ${MAX_ARCHIVE_ENTRIES}).`)
+  }
+
+  for (const entry of entries) {
+    const raw = entry.path
+    const normalized = raw.replace(/\\/g, '/')
+    if (entry.isSymlink) {
+      errors.push(`Archive entry "${raw}" is a symlink and is rejected.`)
+      continue
+    }
+    if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized) || /[\x00-\x1f\x7f]/.test(normalized)) {
+      errors.push(`Archive entry "${raw}" escapes the target directory or contains control characters.`)
+      continue
+    }
+    const parts = normalized.split('/').filter(Boolean)
+    if (parts.some(p => p === '..' || !isSafeModFileName(p).ok)) {
+      errors.push(`Archive entry "${raw}" contains unsafe path segments or a reserved Windows name.`)
+      continue
+    }
+    const uncomp = Math.max(0, entry.uncompressedBytes || 0)
+    const comp = Math.max(0, entry.compressedBytes || 0)
+    totalUncompressedBytes += uncomp
+    if (comp > 0 && uncomp / comp > MAX_COMPRESSION_RATIO && uncomp > 1024 * 1024) {
+      errors.push(`Archive entry "${raw}" has an excessive compression ratio (${Math.round(uncomp / comp)}:1).`)
+    }
+    const ext = fileExtension(parts[parts.length - 1] ?? '')
+    if (ext && ['.dll', '.asi', '.exe', '.bat', '.cmd', '.ps1'].includes(ext)) {
+      executableEntries.push(normalized)
+    } else if (ext === '.luau') {
+      scriptEntries.push(normalized)
+    }
+  }
+
+  if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+    errors.push(`Archive expands past the 256 MiB safety cap (${Math.round(totalUncompressedBytes / (1024 * 1024))} MiB).`)
+  }
+  if (executableEntries.length > 0) {
+    warnings.push(`Archive contains ${executableEntries.length} executable/native file(s): ${executableEntries.slice(0, 5).join(', ')}. Inspect before enabling.`)
+  }
+  if (scriptEntries.length > 0) {
+    warnings.push(`Archive contains ${scriptEntries.length} Luau script(s); requires VISE and vise-luau.asi.`)
+  }
+
+  return {
+    safe: errors.length === 0,
+    entryCount: entries.length,
+    totalUncompressedBytes,
+    executableEntries,
+    scriptEntries,
+    errors,
+    warnings,
   }
 }

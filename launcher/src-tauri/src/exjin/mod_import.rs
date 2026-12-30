@@ -263,6 +263,233 @@ pub fn import_local_mod_into(
     })
 }
 
+const MAX_ARCHIVE_ENTRIES: usize = 512;
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_COMPRESSION_RATIO: u64 = 100;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModPreview {
+    pub file_name: String,
+    pub mod_kind: &'static str,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub executable: bool,
+    pub scripted: bool,
+    pub conflict_exists: bool,
+    pub archive_safe: bool,
+    pub archive_entry_count: usize,
+    pub archive_uncompressed_bytes: u64,
+    pub archive_executables: Vec<String>,
+    pub archive_scripts: Vec<String>,
+    pub manifest_json: Option<String>,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModUninstallResult {
+    pub removed_path: String,
+    pub file_name: String,
+}
+
+fn is_safe_archive_path(raw: &str) -> bool {
+    let norm = raw.replace('\\', "/");
+    if norm.is_empty() || norm.starts_with('/') || norm.chars().any(char::is_control) {
+        return false;
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    for part in norm.split('/').filter(|p| !p.is_empty()) {
+        if part == ".." || !is_safe_filename(part) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read-only inspection of a local mod candidate (computes SHA-256, checks conflicts,
+/// inspects `.zip` entries for traversal/symlinks/zip bombs/executables, and reads
+/// optional `exjin-mod.json` metadata without extracting or executing anything).
+pub fn preview_local_mod_into(source_path: &str, trusted_dst_dir: &Path) -> Result<LocalModPreview, String> {
+    let src = Path::new(source_path.trim());
+    let file_name = validate_source_file(src)?;
+    let ext = allowed_extension(&file_name)
+        .ok_or_else(|| "Unsupported mod extension. Allowed: .dll, .asi, .luau, .zip.".to_owned())?;
+    let executable = matches!(ext.as_str(), "dll" | "asi");
+    let scripted = ext == "luau";
+    let mod_kind = if executable {
+        "executable"
+    } else if scripted {
+        "script"
+    } else {
+        "archive"
+    };
+
+    let mut file = File::open(src).map_err(|e| format!("Cannot open source mod: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut size_bytes = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("Failed reading mod: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        size_bytes = size_bytes.saturating_add(n as u64);
+        if size_bytes > MAX_MOD_BYTES {
+            return Err("File grew past 128 MiB safety cap.".into());
+        }
+        hasher.update(&buf[..n]);
+    }
+    let sha256 = format!("{:x}", hasher.finalize());
+
+    let conflict_exists = trusted_dst_dir.exists()
+        && fs::symlink_metadata(trusted_dst_dir.join(&file_name)).is_ok();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+    if executable {
+        warnings.push("Native binary mod (.dll/.asi) runs with full game permissions. Only import files you trust.".to_owned());
+    } else if scripted {
+        warnings.push("Luau script requires VISE and vise-luau.asi to load on next launch.".to_owned());
+    }
+    if conflict_exists {
+        warnings.push(format!("A file named \"{file_name}\" already exists in the destination mods folder."));
+    }
+
+    let mut archive_safe = true;
+    let mut archive_entry_count = 0usize;
+    let mut archive_uncompressed_bytes = 0u64;
+    let mut archive_executables = Vec::new();
+    let mut archive_scripts = Vec::new();
+    let mut manifest_json = None;
+
+    if ext == "zip" {
+        let zfile = File::open(src).map_err(|e| format!("Cannot reopen archive: {e}"))?;
+        let mut archive = zip::ZipArchive::new(zfile)
+            .map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+        archive_entry_count = archive.len();
+        if archive_entry_count > MAX_ARCHIVE_ENTRIES {
+            archive_safe = false;
+            errors.push(format!("Archive has {archive_entry_count} entries (limit {MAX_ARCHIVE_ENTRIES})."));
+        }
+        let inspect_limit = archive_entry_count.min(MAX_ARCHIVE_ENTRIES);
+        for i in 0..inspect_limit {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Failed reading archive entry {i}: {e}"))?;
+            let raw_name = entry.name().to_owned();
+            if entry.encrypted() {
+                archive_safe = false;
+                errors.push(format!("Encrypted archive entry \"{raw_name}\" is rejected."));
+                continue;
+            }
+            if entry.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+                archive_safe = false;
+                errors.push(format!("Symlink archive entry \"{raw_name}\" is rejected."));
+                continue;
+            }
+            if !is_safe_archive_path(&raw_name) {
+                archive_safe = false;
+                errors.push(format!("Unsafe archive entry path \"{raw_name}\" is rejected."));
+                continue;
+            }
+            let uncomp = entry.size();
+            let comp = entry.compressed_size();
+            archive_uncompressed_bytes = archive_uncompressed_bytes.saturating_add(uncomp);
+            if comp > 0 && uncomp / comp > MAX_COMPRESSION_RATIO && uncomp > 1024 * 1024 {
+                archive_safe = false;
+                errors.push(format!("Archive entry \"{raw_name}\" exceeds compression ratio safety cap."));
+            }
+            if archive_uncompressed_bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+                archive_safe = false;
+                errors.push("Archive exceeds 256 MiB uncompressed safety cap.".to_owned());
+                break;
+            }
+            let lower = raw_name.to_ascii_lowercase();
+            if lower.ends_with(".dll") || lower.ends_with(".asi") || lower.ends_with(".exe")
+                || lower.ends_with(".bat") || lower.ends_with(".cmd") || lower.ends_with(".ps1")
+            {
+                archive_executables.push(raw_name.clone());
+            } else if lower.ends_with(".luau") {
+                archive_scripts.push(raw_name.clone());
+            }
+            if manifest_json.is_none()
+                && (lower == "exjin-mod.json" || lower.ends_with("/exjin-mod.json"))
+                && uncomp <= 64 * 1024
+            {
+                let mut text = String::new();
+                if entry.take(64 * 1024).read_to_string(&mut text).is_ok() {
+                    manifest_json = Some(text);
+                }
+            }
+        }
+        if !archive_executables.is_empty() {
+            warnings.push(format!(
+                "Archive contains {} executable/native file(s): {}. Never auto-executed.",
+                archive_executables.len(),
+                archive_executables.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+
+    Ok(LocalModPreview {
+        file_name,
+        mod_kind,
+        size_bytes,
+        sha256,
+        executable,
+        scripted,
+        conflict_exists,
+        archive_safe,
+        archive_entry_count,
+        archive_uncompressed_bytes,
+        archive_executables,
+        archive_scripts,
+        manifest_json,
+        warnings,
+        errors,
+    })
+}
+
+/// Safely removes a single regular mod file from a validated backend mods directory.
+/// Rejects symlinks, junctions, directories, traversal, and unconfirmed requests.
+pub fn uninstall_local_mod_in(
+    trusted_dst_dir: &Path,
+    file_name: &str,
+    confirmed: bool,
+) -> Result<LocalModUninstallResult, String> {
+    if !confirmed {
+        return Err("Explicit confirmation is required before uninstalling a mod file.".into());
+    }
+    if !is_safe_filename(file_name) {
+        return Err("Invalid mod filename.".into());
+    }
+    validate_safe_absolute_dir(trusted_dst_dir, true)?;
+    let canon_dst = trusted_dst_dir
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve mods directory: {e}"))?;
+    let target = canon_dst.join(file_name);
+    if target.parent() != Some(canon_dst.as_path()) {
+        return Err("Uninstall path escaped mods folder.".into());
+    }
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|e| format!("Mod file not found: {e}"))?;
+    if is_link(&meta) {
+        return Err("Refusing to remove a symlink or reparse point.".into());
+    }
+    if !meta.is_file() {
+        return Err("Only regular mod files can be uninstalled from here.".into());
+    }
+    fs::remove_file(&target).map_err(|e| format!("Failed removing mod file: {e}"))?;
+    Ok(LocalModUninstallResult {
+        removed_path: target.display().to_string(),
+        file_name: file_name.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +588,57 @@ mod tests {
         };
         assert!(import_local_mod_into(&real_src, &base.join("mods-link")).is_err());
         assert!(import_local_mod_into(&real_src, &base.join("mods")).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn previews_zip_archives_and_requires_confirmed_uninstall() {
+        let base = std::env::temp_dir().join(format!("exjin-mod-prev-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("mods")).unwrap();
+
+        let good_zip = base.join("src/pack.zip");
+        {
+            let f = File::create(&good_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("exjin-mod.json", opts).unwrap();
+            zw.write_all(br#"{"id":"weather.demo","name":"Weather Demo","version":"1.0.0","category":"weather","requiredLoader":"vise-luau"}"#).unwrap();
+            zw.start_file("scripts/demo.luau", opts).unwrap();
+            zw.write_all(b"return true").unwrap();
+            zw.start_file("bin/plugin.asi", opts).unwrap();
+            zw.write_all(b"MZ").unwrap();
+            zw.finish().unwrap();
+        }
+        let preview = preview_local_mod_into(&good_zip.display().to_string(), &base.join("mods")).unwrap();
+        assert!(preview.archive_safe);
+        assert_eq!(preview.archive_entry_count, 3);
+        assert_eq!(preview.archive_executables, vec!["bin/plugin.asi"]);
+        assert_eq!(preview.archive_scripts, vec!["scripts/demo.luau"]);
+        assert!(preview.manifest_json.is_some());
+
+        let bad_zip = base.join("src/evil.zip");
+        {
+            let f = File::create(&bad_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.dll", opts).unwrap();
+            zw.write_all(b"bad").unwrap();
+            zw.finish().unwrap();
+        }
+        let bad = preview_local_mod_into(&bad_zip.display().to_string(), &base.join("mods")).unwrap();
+        assert!(!bad.archive_safe);
+        assert!(!bad.errors.is_empty());
+
+        let target = base.join("mods/keep.luau");
+        fs::write(&target, b"local x = 1").unwrap();
+        assert!(uninstall_local_mod_in(&base.join("mods"), "keep.luau", false).is_err());
+        assert!(uninstall_local_mod_in(&base.join("mods"), "../keep.luau", true).is_err());
+        assert!(target.exists());
+        let removed = uninstall_local_mod_in(&base.join("mods"), "keep.luau", true).unwrap();
+        assert_eq!(removed.file_name, "keep.luau");
+        assert!(!target.exists());
         let _ = fs::remove_dir_all(&base);
     }
 }
