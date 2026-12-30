@@ -1975,8 +1975,96 @@ progress,
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   background: color-mix(in srgb, var(--warn) 12%, transparent);
 }
+.cc-src-tag.est {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.cc-src-tag.hist {
+  color: var(--fg-subtle);
+  border-style: dashed;
+}
+.cc-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+}
+.cc-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font: 650 11px/1.2 var(--font-sans);
+  color: var(--fg-muted);
+}
+.cc-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 112px;
+  overflow: visible;
+}
+.cc-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font: 600 10px/1.2 var(--font-sans);
+  color: var(--fg-muted);
+}
+.cc-chart-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-inline-end: 4px;
+  vertical-align: -1px;
+}
+.cc-chart-swatch.p50 { background: var(--ok); }
+.cc-chart-swatch.p95 { background: var(--warn); }
+.cc-chart-swatch.p99 { background: var(--danger); }
+.cc-chart-swatch.avg { background: var(--accent); }
+.cc-chart-swatch.flagged {
+  background: transparent;
+  border: 1px dashed var(--fg-subtle);
+}
+.cc-contract-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cc-contract-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 140px) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg) 42%, transparent);
+  font: 500 11px/1.35 var(--font-sans);
+  color: var(--fg-muted);
+}
+.cc-contract-row strong {
+  color: var(--fg);
+  font-weight: 650;
+}
+.cc-prov-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font: 500 10.5px/1.3 var(--font-sans);
+  color: var(--fg-subtle);
+}
 @media (max-width: 520px) {
   .cc-grid { grid-template-columns: 1fr; }
+  .cc-contract-row { grid-template-columns: 1fr; gap: 4px; }
 }
 
 /* EXJIN v0.1.11 — Default (auto) reset button alongside numeric mipBias input */

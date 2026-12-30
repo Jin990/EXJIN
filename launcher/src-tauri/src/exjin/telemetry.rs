@@ -138,6 +138,13 @@ pub struct TelemetryWindow {
     pub repeated_metrics_only: bool,
     pub bottleneck: String,
     pub advisory_mode: Option<String>,
+    // MK dea6b5e additive diagnostics & verified frame-pacing contract fields.
+    pub prep_ms: Option<f64>,
+    pub pso_wait_ms: Option<f64>,
+    pub dominant_spike_cause: Option<String>,
+    pub gpu_exec_coverage_pct: Option<f64>,
+    pub frame_pacing_mode: Option<String>,
+    pub frame_pacing_effective: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -295,8 +302,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         native_fps,
         generated_fps: f64_opt("generated_fps"),
         displayed_fps: f64_opt("displayed_fps"),
-        low_1_fps: f64_opt("low_1_fps").or_else(|| f64_opt("one_pct_low_fps")),
-        low_0_1_fps: f64_opt("low_0_1_fps").or_else(|| f64_opt("point_one_pct_low_fps")),
+        low_1_fps: f64_opt("low_1_fps").or_else(|| f64_opt("low_1pct_fps")).or_else(|| f64_opt("one_pct_low_fps")),
+        low_0_1_fps: f64_opt("low_0_1_fps").or_else(|| f64_opt("low_01pct_fps")).or_else(|| f64_opt("point_one_pct_low_fps")),
         avg_ms: f64_opt("avg_ms").or_else(|| f64_opt("mean_ms")),
         p50_ms: f64_opt("p50_ms"),
         p95_ms: f64_opt("p95_ms"),
@@ -377,6 +384,12 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         repeated_metrics_only: false,
         bottleneck: String::new(),
         advisory_mode,
+        prep_ms: f64_opt("prep_ms"),
+        pso_wait_ms: f64_opt("pso_wait_ms"),
+        dominant_spike_cause: str_opt("spike_cause").or_else(|| str_opt("dominant_spike_cause")),
+        gpu_exec_coverage_pct: f64_opt("gpu_exec_coverage_pct"),
+        frame_pacing_mode: str_opt("frame_pacing_mode"),
+        frame_pacing_effective: str_opt("frame_pacing_effective"),
     };
     window.bottleneck = emitted_bottleneck.unwrap_or_else(|| classify_bottleneck(&window));
     Some(window)
@@ -880,6 +893,22 @@ INFO exjin-pulse: frames=300 real_fps=45.0 avg_ms=22.2 low_1_fps=31.5 low_0_1_fp
         assert_eq!(w.low_1_fps, Some(31.5));
         assert_eq!(w.low_0_1_fps, Some(24.0));
         assert_eq!(detect_translation_distrust("clean log"), (false, None));
+    }
+
+    #[test]
+    fn parses_mk_dea6b5e_frame_pacing_and_spike_fields() {
+        let line = "INFO exjin-pulse: schema_version=1 controller_mode=experimental frames=300 real_fps=28.0 \
+low_1pct_fps=14.5 low_01pct_fps=10.2 prep_ms=3.25 pso_wait_ms=0.50 spike_cause=present \
+gpu_exec_coverage_pct=100.0 frame_pacing_mode=adaptive frame_pacing_effective=adaptive_hold_yielded";
+        let w = parse_telemetry_line(line).expect("should parse MK dea6b5e line");
+        assert_eq!(w.low_1_fps, Some(14.5));
+        assert_eq!(w.low_0_1_fps, Some(10.2));
+        assert_eq!(w.prep_ms, Some(3.25));
+        assert_eq!(w.pso_wait_ms, Some(0.5));
+        assert_eq!(w.dominant_spike_cause.as_deref(), Some("present"));
+        assert_eq!(w.gpu_exec_coverage_pct, Some(100.0));
+        assert_eq!(w.frame_pacing_mode.as_deref(), Some("adaptive"));
+        assert_eq!(w.frame_pacing_effective.as_deref(), Some("adaptive_hold_yielded"));
     }
 }
 

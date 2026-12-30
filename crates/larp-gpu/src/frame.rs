@@ -766,14 +766,34 @@ pub(crate) extern "system" fn wait(
     let replay = unpaced();
     #[cfg(not(feature = "replay"))]
     let replay = false;
+    let base_adaptive = kind == FLIP && !replay && framepace::enabled();
+    let base_gate = kind == FLIP && !replay && cadence::enabled();
+    let fg_hint = kind == FLIP && (
+        crate::dlssfg::generator_effective()
+            || crate::xefg::presents()
+            || crate::dlssfg::OBSERVED.generating()
+    );
+    let sl_limit = kind == FLIP && crate::reflex::sl_limit_active();
+    let fp_controls = crate::exjin::resolve_pacing_controls(
+        crate::exjin::frame_pacing_mode(),
+        base_adaptive,
+        base_gate,
+        fg_hint,
+        sl_limit,
+        crate::exjin::adaptive_hold_suppressed(),
+        crate::exjin::telemetry_enabled(),
+    );
+    if kind == FLIP && !replay {
+        crate::exjin::record_frame_pacing_effective(fp_controls.effective);
+    }
     let pacing = Pacing {
         replay,
         rebase: flip_rebase(),
         catch_up: catch_up(),
-        adaptive: kind == FLIP && !replay && framepace::enabled(),
+        adaptive: kind == FLIP && !replay && fp_controls.allow_adaptive_flip,
     };
     let index = (kind as usize).min(EVENT_KINDS - 1);
-    let gate_enabled = kind == FLIP && !replay && cadence::enabled();
+    let gate_enabled = kind == FLIP && !replay && fp_controls.allow_present_gate;
     let (start, interval_us, generation, mut plan, now, pacer, reserve) = {
         let mut clock = clock();
         let now = Instant::now();

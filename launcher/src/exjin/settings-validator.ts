@@ -336,6 +336,44 @@ export function validateConfiguration(input: {
     })
   }
 
+  // 4c. Frame pacing, FPS limiter & sync stack audit
+  const frameRateRaw = get('frame_rate')
+  const frameRateNum = /^\d+$/.test(frameRateRaw) ? Number(frameRateRaw) : null
+  const framePacing = get('frame_pacing')
+  const vsyncVal = get('vsync')
+  const reflexVal = get('reflex')
+  if (frameRateNum != null && frameRateNum > 0 && vsyncVal === 'on' && (reflexVal === 'on' || reflexVal === 'boost')) {
+    findings.push({
+      id: 'frame-limiter-sync-stack',
+      severity: 'info',
+      category: 'performance',
+      keys: ['frame_rate', 'vsync', 'reflex'],
+      summary: 'Multiple pacing/sync controls active together',
+      explanation: `frame_rate (${frameRateNum}), vsync (on), and reflex (${reflexVal}) are all active. Combined limiters can interact unexpectedly; test with one primary cap if frame pacing fluctuates.`,
+    })
+  }
+  if (frameRateNum != null && frameRateNum > 0 && framePacing === 'off') {
+    findings.push({
+      id: 'frame-pacing-off-with-cap',
+      severity: 'info',
+      category: 'performance',
+      keys: ['frame_rate', 'frame_pacing'],
+      summary: 'Smooth frame pacing is off with an active FPS cap',
+      explanation: `With frame_rate=${frameRateNum} and frame_pacing=off, CPU-bound frames may alternate short/long intervals. Enable Smooth frame pacing (default) if pacing feels uneven.`,
+    })
+  }
+  if (fgActive && frameRateNum != null && frameRateNum > 0 && frameRateNum <= 40) {
+    findings.push({
+      id: 'frame-rate-low-with-fg',
+      severity: 'warning',
+      category: 'performance',
+      keys: ['frame_rate', 'frame_generation'],
+      summary: 'Low FPS cap combined with Frame Generation',
+      explanation: `A ${frameRateNum} FPS cap limits the native rate fed to Frame Generation, which can increase input latency and visual artifacts even when displayed FPS rises.`,
+      suggestedFix: 'Raise or clear the FPS cap, or test with Frame Generation Off.',
+    })
+  }
+
   // 5. Accurate configuration readback
   const readbackKeys: { key: string; source: ConfigReadbackEntry['source']; timing: TimingClass; saved: string }[] = [
     { key: 'console', source: 'launch.json', timing: 'next-launch', saved: launch.console ?? 'series-s' },
@@ -351,6 +389,7 @@ export function validateConfiguration(input: {
     { key: 'frame_generation', source: 'settings.ini', timing: fgGen === 'xess' ? 'next-launch' : 'live', saved: fg },
     { key: 'frame_generator', source: 'settings.ini', timing: fgGen === 'xess' ? 'next-launch' : 'live', saved: fgGen },
     { key: 'frame_rate', source: 'settings.ini', timing: 'live', saved: get('frame_rate') },
+    { key: 'frame_pacing', source: 'settings.ini', timing: 'live', saved: get('frame_pacing') },
   ]
 
   const readback: ConfigReadbackEntry[] = readbackKeys.map(item => {

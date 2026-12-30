@@ -770,13 +770,16 @@ struct Opened {
 }
 impl Opened {
     fn trust(&self, signature: [u8; 16]) -> Arc<Trust> {
-        let mut list = self.trusts.lock().unwrap();
-        if let Some((_, t)) = list.iter().find(|(s, _)| *s == signature) {
-            return t.clone();
+        let find =
+            |list: &Vec<([u8; 16], Arc<Trust>)>| list.iter().find(|(s, _)| *s == signature).map(|(_, t)| t.clone());
+        if let Some(t) = find(&self.trusts.lock().unwrap()) {
+            return t;
         }
-        // Hold the map lock across the one-time marker check so concurrent
-        // callers never construct duplicate Trust entries for the same profile.
         let trust = Arc::new(Trust::new(&self.root, key::SOURCES_DIGEST, signature));
+        let mut list = self.trusts.lock().unwrap();
+        if let Some(t) = find(&list) {
+            return t;
+        }
         list.push((signature, trust.clone()));
         trust
     }
@@ -797,18 +800,7 @@ impl Trust {
         ));
         let initially_rejected = Self::marker_blocks(&marker);
         if initially_rejected {
-            static WARNED: OnceLock<Mutex<std::collections::HashSet<(String, [u8; 16])>>> = OnceLock::new();
-            let key_id = (sources[..16].to_owned(), signature);
-            let first = WARNED
-                .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key_id);
-            if first {
-                tracing::warn!(signature=%key::hex(&signature), "shader cache: previously distrusted translation profile; using source-bound cache keys");
-            } else {
-                tracing::debug!(signature=%key::hex(&signature), "shader cache: previously distrusted translation profile; continuing with source-bound cache keys");
-            }
+            tracing::warn!(signature=%key::hex(&signature), "shader cache: previously distrusted translation profile; using source-bound cache keys");
         }
         Self {
             marker,

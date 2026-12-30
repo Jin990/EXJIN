@@ -115,6 +115,13 @@ pub struct Summary {
     pub max_pressure_level: u32,
     pub pressure_raises: u32,
     pub pressure_recoveries: u32,
+    /// Mean-of-slowest-1% low FPS (requires `frames >= 100`, else `None`).
+    pub low_1pct_fps: Option<f64>,
+    /// Mean-of-slowest-0.1% low FPS (requires `frames >= 1_000`, else `None`).
+    pub low_01pct_fps: Option<f64>,
+    /// Dominant wait accumulated strictly across `>=50 ms` hitch frames
+    /// (`"none"` when zero hitches, `"unknown"` when hitch waits are unmeasured).
+    pub hitch_spike_cause: &'static str,
 }
 
 fn fmt_opt_mb(v: Option<u32>) -> String {
@@ -282,6 +289,13 @@ impl FrameRing {
         let mut stalls_50ms = 0usize;
         let mut stalls_100ms = 0usize;
         let mut stalls_250ms = 0usize;
+        let mut hitch_gpu_wait: u128 = 0;
+        let mut hitch_present: u128 = 0;
+        let mut hitch_pso_wait: u128 = 0;
+        let mut hitch_residency: u128 = 0;
+        let mut hitch_thin_inline: u128 = 0;
+        let mut hitch_thin_sleep: u128 = 0;
+        let mut hitch_prep: u128 = 0;
 
         let mut vram_used_mb_peak: Option<u32> = None;
         let mut vram_budget_mb_min: Option<u32> = None;
@@ -316,6 +330,13 @@ impl FrameRing {
             }
             if s.dt_us >= STALL_50MS_US {
                 stalls_50ms += 1;
+                hitch_gpu_wait = hitch_gpu_wait.saturating_add(u128::from(s.gpu_wait_us));
+                hitch_present = hitch_present.saturating_add(u128::from(s.present_us));
+                hitch_pso_wait = hitch_pso_wait.saturating_add(u128::from(s.pso_wait_us));
+                hitch_residency = hitch_residency.saturating_add(u128::from(s.residency_us));
+                hitch_thin_inline = hitch_thin_inline.saturating_add(u128::from(s.thin_inline_us));
+                hitch_thin_sleep = hitch_thin_sleep.saturating_add(u128::from(s.thin_sleep_us));
+                hitch_prep = hitch_prep.saturating_add(u128::from(s.prep_us));
             }
             if s.dt_us >= STALL_100MS_US {
                 stalls_100ms += 1;
@@ -345,6 +366,42 @@ impl FrameRing {
         let n = self.len as f64;
         let mean_us = sum_dt as f64 / n;
         let real_fps = if mean_us > 0.0 { 1_000_000.0 / mean_us } else { 0.0 };
+
+        // Industry-standard 1% and 0.1% low FPS = 1e6 / mean(slowest k% intervals).
+        // Require at least 100 samples for 1% low and 1,000 samples for 0.1% low.
+        let tail_low_fps = |min_samples: usize, denom: usize| -> Option<f64> {
+            if self.len < min_samples {
+                return None;
+            }
+            let k = (self.len / denom).max(1);
+            let tail = &self.scratch_dt[self.len - k..];
+            let tail_sum: u128 = tail.iter().map(|&v| u128::from(v)).sum();
+            let tail_mean = tail_sum as f64 / k as f64;
+            (tail_mean > 0.0).then(|| 1_000_000.0 / tail_mean)
+        };
+        let low_1pct_fps = tail_low_fps(100, 100);
+        let low_01pct_fps = tail_low_fps(1_000, 1_000);
+
+        let hitch_spike_cause = if stalls_50ms == 0 {
+            "none"
+        } else {
+            let candidates = [
+                ("gpu_wait", hitch_gpu_wait),
+                ("present", hitch_present),
+                ("pso_wait", hitch_pso_wait),
+                ("residency", hitch_residency),
+                ("thin_inline", hitch_thin_inline),
+                ("thin_sleep", hitch_thin_sleep),
+                ("prep", hitch_prep),
+            ];
+            let mut best = ("unknown", 0u128);
+            for (name, val) in candidates {
+                if val > best.1 {
+                    best = (name, val);
+                }
+            }
+            best.0
+        };
 
         let avg_present_us = sum_present as f64 / n;
         let avg_prep_us = sum_prep as f64 / n;
@@ -407,6 +464,9 @@ impl FrameRing {
             max_pressure_level,
             pressure_raises: self.pressure_raises,
             pressure_recoveries: self.pressure_recoveries,
+            low_1pct_fps,
+            low_01pct_fps,
+            hitch_spike_cause,
         }
     }
 
@@ -565,5 +625,61 @@ mod tests {
         assert_eq!(s.max_us, u32::MAX);
         assert_eq!(s.median_delta_us, u32::MAX);
         assert_eq!(s.stalls_250ms, 1);
+    }
+
+    #[test]
+    fn exact_lows_require_sufficient_samples_and_use_tail_mean() {
+        let mut small = FrameRing::new(100);
+        for _ in 0..99 {
+            small.push(sample_dt(20_000));
+        }
+        let s99 = small.summarize();
+        assert_eq!(s99.low_1pct_fps, None);
+        assert_eq!(s99.low_01pct_fps, None);
+
+        small.push(sample_dt(100_000)); // slowest 1 of 100 = 100 ms -> 10.0 FPS
+        let s100 = small.summarize();
+        assert!((s100.low_1pct_fps.unwrap() - 10.0).abs() < 0.01);
+        assert_eq!(s100.low_01pct_fps, None);
+
+        let mut big = FrameRing::new(1_000);
+        for _ in 0..990 {
+            big.push(sample_dt(16_000));
+        }
+        for _ in 0..9 {
+            big.push(sample_dt(50_000));
+        }
+        big.push(sample_dt(200_000)); // slowest 1 of 1,000 = 200 ms -> 5.0 FPS
+        let s1000 = big.summarize();
+        // Slowest 10 mean = (9*50_000 + 200_000)/10 = 65_000 us -> 15.38 FPS
+        assert!((s1000.low_1pct_fps.unwrap() - (1_000_000.0 / 65_000.0)).abs() < 0.01);
+        assert!((s1000.low_01pct_fps.unwrap() - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn hitch_spike_cause_uses_hitch_frames_only() {
+        let mut ring = FrameRing::new(100);
+        // 95 fast frames dominated by gpu_wait (15 ms each = 1,425 ms total).
+        for _ in 0..95 {
+            ring.push(FrameSample {
+                dt_us: 20_000,
+                gpu_wait_us: 15_000,
+                pso_wait_us: 0,
+                ..FrameSample::default()
+            });
+        }
+        // 5 hitch frames dominated by pso_wait (200 ms each = 1,000 ms total).
+        for _ in 0..5 {
+            ring.push(FrameSample {
+                dt_us: 220_000,
+                gpu_wait_us: 5_000,
+                pso_wait_us: 200_000,
+                ..FrameSample::default()
+            });
+        }
+        let s = ring.summarize();
+        // Whole-window average would wrongly blame gpu_wait; hitch-only blames pso_wait!
+        assert!(s.avg_gpu_wait_us > s.avg_pso_wait_us);
+        assert_eq!(s.hitch_spike_cause, "pso_wait");
     }
 }

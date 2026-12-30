@@ -111,6 +111,16 @@ pub struct TelemetrySnapshotV1 {
     pub dropped_samples: u64,
     pub pulse_overhead_us: u64,
     pub applied_actions: Vec<String>,
+    // Phase 4 expanded diagnostics (strictly additive; None/"unknown" when unmeasured).
+    pub mean_ms: f64,
+    pub low_1pct_fps: Option<f64>,
+    pub low_01pct_fps: Option<f64>,
+    pub prep_ms: f64,
+    pub pso_wait_ms: f64,
+    pub dominant_spike_cause: &'static str,
+    pub gpu_exec_coverage_pct: Option<f64>,
+    pub frame_pacing_mode: &'static str,
+    pub frame_pacing_effective: &'static str,
 }
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
@@ -158,6 +168,12 @@ impl TelemetrySnapshotV1 {
     pub fn to_log_line(&self) -> String {
         let gen_fps = self.generated_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
         let disp_fps = self.displayed_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let low1 = self.low_1pct_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let low01 = self.low_01pct_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let cov = self.gpu_exec_coverage_pct.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
+        let fp_mode = if self.frame_pacing_mode.is_empty() { "default" } else { self.frame_pacing_mode };
+        let fp_eff = if self.frame_pacing_effective.is_empty() { "baseline" } else { self.frame_pacing_effective };
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
@@ -181,7 +197,9 @@ impl TelemetrySnapshotV1 {
              gpu_exec_mode={} gpu_exec_alignment={} gpu_exec_incomplete={} \
              gpu_exec_span_count={} gpu_exec_contention_drops={} \
              gpu_exec_min_frame={} gpu_exec_max_frame={} \
-             process_working_set_mb={} process_commit_mb={}",
+             process_working_set_mb={} process_commit_mb={} \
+             mean_ms={:.2} low_1pct_fps={} low_01pct_fps={} prep_ms={:.2} pso_wait_ms={:.2} \
+             spike_cause={} gpu_exec_coverage_pct={} frame_pacing_mode={} frame_pacing_effective={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -235,6 +253,15 @@ impl TelemetrySnapshotV1 {
             fmt_opt_u64(self.gpu_exec_max_frame),
             fmt_opt_u32(self.process_working_set_mb),
             fmt_opt_u32(self.process_commit_mb),
+            self.mean_ms,
+            low1,
+            low01,
+            self.prep_ms,
+            self.pso_wait_ms,
+            spike_cause,
+            cov,
+            fp_mode,
+            fp_eff,
         )
     }
 
@@ -243,6 +270,9 @@ impl TelemetrySnapshotV1 {
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
         let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
+        let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
+        let fp_mode = if self.frame_pacing_mode.is_empty() { "default" } else { self.frame_pacing_mode };
+        let fp_eff = if self.frame_pacing_effective.is_empty() { "baseline" } else { self.frame_pacing_effective };
         let actions: Vec<String> = self
             .applied_actions
             .iter()
@@ -253,12 +283,15 @@ impl TelemetrySnapshotV1 {
              \"window_id\":{},\"window_samples\":{},\"window_start_frame\":{},\
              \"window_end_frame\":{},\"window_mode\":\"{}\",\"warmup\":{},\
              \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\
+             \"mean_ms\":{:.2},\"low_1pct_fps\":{},\"low_01pct_fps\":{},\
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
-             \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\
+             \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\"dominant_spike_cause\":\"{}\",\
              \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
+             \"prep_ms\":{:.2},\"pso_wait_ms\":{:.2},\
              \"gpu_exec_ms\":{},\"compute_exec_ms\":{},\"gpu_exec_dropped_spans\":{},\
              \"gpu_exec_mode\":\"{}\",\"gpu_exec_alignment\":\"{}\",\"gpu_exec_incomplete\":{},\
              \"gpu_exec_span_count\":{},\"gpu_exec_contention_drops\":{},\
+             \"gpu_exec_coverage_pct\":{},\
              \"gpu_exec_min_frame\":{},\"gpu_exec_max_frame\":{},\
              \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
@@ -267,6 +300,7 @@ impl TelemetrySnapshotV1 {
              \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
              \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
+             \"frame_pacing_mode\":\"{}\",\"frame_pacing_effective\":\"{}\",\
              \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}]}}",
             self.schema_version,
             self.controller_mode.as_str(),
@@ -280,6 +314,9 @@ impl TelemetrySnapshotV1 {
             self.native_fps,
             json_opt_f64(self.generated_fps),
             json_opt_f64(self.displayed_fps),
+            self.mean_ms,
+            json_opt_f64(self.low_1pct_fps),
+            json_opt_f64(self.low_01pct_fps),
             self.p50_ms,
             self.p95_ms,
             self.p99_ms,
@@ -288,9 +325,12 @@ impl TelemetrySnapshotV1 {
             self.stalls_50,
             self.stalls_100,
             self.stalls_250,
+            json_escape(spike_cause),
             self.thin_inline_ms,
             self.thin_sleep_ms,
             self.thin_close_ms,
+            self.prep_ms,
+            self.pso_wait_ms,
             json_opt_f64(self.gpu_exec_ms),
             json_opt_f64(self.compute_exec_ms),
             self.gpu_exec_dropped_spans,
@@ -299,6 +339,7 @@ impl TelemetrySnapshotV1 {
             self.gpu_exec_incomplete,
             self.gpu_exec_span_count,
             self.gpu_exec_contention_drops,
+            json_opt_f64(self.gpu_exec_coverage_pct),
             json_opt_u64(self.gpu_exec_min_frame),
             json_opt_u64(self.gpu_exec_max_frame),
             self.gpu_wait_ms,
@@ -318,6 +359,8 @@ impl TelemetrySnapshotV1 {
             self.pressure_max,
             self.raises,
             self.recoveries,
+            json_escape(fp_mode),
+            json_escape(fp_eff),
             self.dropped_samples,
             self.pulse_overhead_us,
             actions.join(","),
@@ -372,6 +415,15 @@ mod tests {
             process_working_set_mb: Some(0),
             process_commit_mb: None,
             applied_actions: vec!["observe_only".into()],
+            mean_ms: 50.0,
+            low_1pct_fps: Some(14.5),
+            low_01pct_fps: Some(10.2),
+            prep_ms: 3.25,
+            pso_wait_ms: 0.50,
+            dominant_spike_cause: "present",
+            gpu_exec_coverage_pct: Some(100.0),
+            frame_pacing_mode: "adaptive",
+            frame_pacing_effective: "adaptive_hold_yielded",
             ..TelemetrySnapshotV1::default()
         };
         let line = s.to_log_line();
@@ -403,11 +455,29 @@ mod tests {
             "gpu_exec_max_frame=600",
             "process_working_set_mb=0",
             "process_commit_mb=unknown",
+            "mean_ms=50.00",
+            "low_1pct_fps=14.5",
+            "low_01pct_fps=10.2",
+            "prep_ms=3.25",
+            "pso_wait_ms=0.50",
+            "spike_cause=present",
+            "gpu_exec_coverage_pct=100.0",
+            "frame_pacing_mode=adaptive",
+            "frame_pacing_effective=adaptive_hold_yielded",
         ] {
             assert!(line.contains(required), "missing {required} in {line}");
         }
         let json = s.to_json();
         assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"mean_ms\":50.00"));
+        assert!(json.contains("\"low_1pct_fps\":14.50"));
+        assert!(json.contains("\"low_01pct_fps\":10.20"));
+        assert!(json.contains("\"prep_ms\":3.25"));
+        assert!(json.contains("\"pso_wait_ms\":0.50"));
+        assert!(json.contains("\"dominant_spike_cause\":\"present\""));
+        assert!(json.contains("\"gpu_exec_coverage_pct\":100.00"));
+        assert!(json.contains("\"frame_pacing_mode\":\"adaptive\""));
+        assert!(json.contains("\"frame_pacing_effective\":\"adaptive_hold_yielded\""));
         assert!(json.contains("\"window_id\":2"));
         assert!(json.contains("\"window_mode\":\"disjoint\""));
         assert!(json.contains("\"warmup\":false"));
