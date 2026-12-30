@@ -6,7 +6,7 @@ body:
     id: idea
     attributes:
       label: What would you like?
-      description: What it should do, why it would help, and how you would verify it without reducing visual quality or safety.
+      description: What it should do, why it would help, and how you would verify it without reducing visual quality or safety. Identify the build you tested and distinguish a proposed feature from existing experimental policy.
     validations:
       required: true
   - type: textarea

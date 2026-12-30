@@ -8,4 +8,4 @@ contact_links:
     about: Report potential vulnerabilities privately; do not post exploit details in issues.
   - name: Experimental Linux setup
     url: https://github.com/Jin990/EXJIN/blob/main/linux/README.md
-    about: Historical setup guidance; v0.1.10 has no published Linux package.
+    about: Historical setup guidance; v0.1.10 is Windows-only; v0.1.11 candidate Linux validation is not physical gameplay qualification.
