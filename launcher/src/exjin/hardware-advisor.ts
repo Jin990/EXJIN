@@ -31,8 +31,18 @@ export interface TelemetryAdvisorEvidence {
   p50Ms?: number | null
   p95Ms?: number | null
   p99Ms?: number | null
+  maxMs?: number | null
+  jitterMs?: number | null
+  stalls50?: number | null
+  stalls100?: number | null
+  stalls250?: number | null
   low1Fps?: number | null
   low01Fps?: number | null
+  gpuWaitMs?: number | null
+  presentMs?: number | null
+  thinInlineMs?: number | null
+  thinSleepMs?: number | null
+  fgMult?: number | null
   bottleneck?: string | null
   vramPeakMb?: number | null
   vramBudgetMinMb?: number | null
@@ -122,6 +132,7 @@ export interface AdvisorRecommendation {
   evidenceSources: AdvisorEvidenceSources
   cpuWorkerAdvice: CpuWorkerAdvice
   measuredFindings: string[]
+  pacingRecommendations: string[]
   requiresConfirmation: true
   preservesProfile: true
   summary: string
@@ -425,6 +436,7 @@ export function buildAdvisorRecommendation(
   const base = presetValuesForTier(tier, caps)
   const warnings: string[] = []
   const measuredFindings: string[] = []
+  const pacingRecommendations: string[] = []
   const cpuWorkerAdvice = computeCpuWorkerAdvice(
     caps.logicalCores,
     caps.ramTier,
@@ -432,6 +444,13 @@ export function buildAdvisorRecommendation(
     context.pCores,
     context.eCores,
   )
+
+  const fgActive = Boolean(currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation))
+  const frameRateRaw = currentValues.frame_rate ?? 'default'
+  const frameRateCap = /^\d+$/.test(frameRateRaw) ? Number(frameRateRaw) : null
+  const framePacingVal = currentValues.frame_pacing ?? 'default'
+  const vsyncVal = currentValues.vsync ?? 'default'
+  const reflexVal = currentValues.reflex ?? 'default'
 
   if (caps.hybridHint) {
     warnings.push('Laptop/hybrid GPU detected: verify the dedicated GPU is active and monitor thermal/power limits.')
@@ -448,16 +467,37 @@ export function buildAdvisorRecommendation(
   const commitPct = cleanFinite(context.commitPressurePct, 0, 100)
   if (commitPct != null && commitPct >= 80) {
     warnings.push(`High system commit pressure (${commitPct.toFixed(1)}%): reduce background memory usage before enabling Frame Generation or high texture budgets.`)
+    pacingRecommendations.push('Memory pressure: commit pressure is >= 80% — close background apps before testing Frame Generation or larger buffer heaps.')
   }
   if (caps.budgetSource === 'driver-reported' && caps.estimatedUsableBudgetGiB > 0 && caps.estimatedUsableBudgetGiB < caps.dedicatedVramGiB * 0.85) {
     warnings.push(`Driver-reported GPU budget (${caps.estimatedUsableBudgetGiB.toFixed(2)} GiB) is below 85% of dedicated VRAM (${caps.dedicatedVramGiB.toFixed(2)} GiB); other apps or OS reservations are reducing headroom.`)
+  }
+
+  // Configuration-based FPS limiter / sync conflict advice (never auto-applied).
+  if (frameRateCap != null && frameRateCap > 0 && vsyncVal === 'on' && (reflexVal === 'on' || reflexVal === 'boost')) {
+    pacingRecommendations.push(`Conflicting FPS limiters: frame_rate (${frameRateCap}), vsync (on), and reflex (${reflexVal}) are all active — compare with a single primary cap to reduce pacing jitter.`)
+  }
+  if (frameRateCap != null && frameRateCap > 0 && framePacingVal === 'off') {
+    pacingRecommendations.push(`FPS cap (${frameRateCap}) is active with Smooth frame pacing Off — re-enabling frame_pacing (default) can reduce alternating short/long frames.`)
+  }
+  if (fgActive && frameRateCap != null && frameRateCap > 0 && frameRateCap <= 40) {
+    pacingRecommendations.push(`Low FPS cap (${frameRateCap}) paired with Frame Generation — capping native frames this low can hurt input latency and artifact stability.`)
   }
 
   let telemetrySource: AdvisorEvidenceSources['telemetry'] = 'unavailable'
   let fgOverheadSource: AdvisorEvidenceSources['fgOverhead'] = 'unavailable'
   if (tel) {
     const nativeFps = cleanFinite(tel.nativeFps, 0, 1000)
+    const avgMs = cleanFinite(tel.avgMs, 0, 60_000)
+    const p50Ms = cleanFinite(tel.p50Ms, 0, 60_000)
+    const p95Ms = cleanFinite(tel.p95Ms, 0, 60_000)
     const p99Ms = cleanFinite(tel.p99Ms, 0, 60_000)
+    const jitterMs = cleanFinite(tel.jitterMs, 0, 60_000)
+    const stalls100 = cleanFinite(tel.stalls100, 0)
+    const stalls250 = cleanFinite(tel.stalls250, 0)
+    const low1Fps = cleanFinite(tel.low1Fps, 0, 1000)
+    const gpuWaitMs = cleanFinite(tel.gpuWaitMs, 0, 60_000)
+    const presentMs = cleanFinite(tel.presentMs, 0, 60_000)
     const vramPeakMb = cleanFinite(tel.vramPeakMb, 0, 1024 * 1024)
     const sharedGpuMemMb = cleanFinite(tel.sharedGpuMemMb, 0, 1024 * 1024)
     const sharedGpuBudgetMb = cleanFinite(tel.sharedGpuBudgetMb, 1, 1024 * 1024)
@@ -493,17 +533,51 @@ export function buildAdvisorRecommendation(
     }
 
     if (canTrustAsCurrent) {
+      const highFrameTime = (avgMs != null && avgMs >= 33.3) || (p50Ms != null && p50Ms >= 33.3) || (nativeFps != null && nativeFps < 30)
       if (nativeFps != null && nativeFps < 24) {
         measuredFindings.push(`Measured native FPS is ${nativeFps.toFixed(1)} (< 24): stabilize native pacing before enabling Frame Generation.`)
+        pacingRecommendations.push(`High frame time (native FPS ${nativeFps.toFixed(1)}): confirm driver/GPU clock state and review the recommended tier settings manually before enabling Frame Generation (never lowered automatically).`)
+      } else if (highFrameTime) {
+        const refMs = avgMs ?? p50Ms ?? (nativeFps != null && nativeFps > 0 ? 1000 / nativeFps : null)
+        pacingRecommendations.push(`High frame time${refMs != null ? ` (${refMs.toFixed(1)} ms${avgMs == null && p50Ms == null ? ' est.' : ' measured'})` : ''}: native rate is below 30 FPS — review upscaler mode, draw distance, or densities manually without enabling experimental flags.`)
       }
+
+      const p99Ratio = p50Ms != null && p50Ms > 0 && p99Ms != null ? p99Ms / p50Ms : null
+      const p95Ratio = p50Ms != null && p50Ms > 0 && p95Ms != null ? p95Ms / p50Ms : null
+      const lowRatio = nativeFps != null && nativeFps > 0 && low1Fps != null ? low1Fps / nativeFps : null
+      const unstablePacing = (p99Ratio != null && p99Ratio >= 1.8)
+        || (p95Ratio != null && p95Ratio >= 1.45)
+        || (jitterMs != null && jitterMs >= 6)
+        || (stalls100 != null && stalls100 > 0)
+        || (stalls250 != null && stalls250 > 0)
+        || (lowRatio != null && lowRatio < 0.55)
       if (p99Ms != null && p99Ms >= 50) {
         measuredFindings.push(`Measured p99 frame time reached ${p99Ms.toFixed(1)} ms (hitch/pacing pressure).`)
+      }
+      if (unstablePacing) {
+        const reasons: string[] = []
+        if (p99Ratio != null && p99Ratio >= 1.8) reasons.push(`p99/p50=${p99Ratio.toFixed(2)}×`)
+        if (p95Ratio != null && p95Ratio >= 1.45 && !(p99Ratio != null && p99Ratio >= 1.8)) reasons.push(`p95/p50=${p95Ratio.toFixed(2)}×`)
+        if (jitterMs != null && jitterMs >= 6) reasons.push(`jitter=${jitterMs.toFixed(1)} ms`)
+        if ((stalls100 ?? 0) > 0 || (stalls250 ?? 0) > 0) reasons.push(`hitches(>100/>250ms)=${stalls100 ?? 0}/${stalls250 ?? 0}`)
+        if (lowRatio != null && lowRatio < 0.55 && low1Fps != null) reasons.push(`1% low=${low1Fps.toFixed(1)} FPS`)
+        pacingRecommendations.push(`Unstable frame pacing (${reasons.join(', ')}): keep Smooth frame pacing enabled, test a steady FPS cap matching your sustained native rate, and complete shader preparation before re-measuring.`)
+      }
+
+      if (presentMs != null && presentMs >= 10) {
+        pacingRecommendations.push(`Elevated presentation wait (${presentMs.toFixed(2)} ms): inspect VSync, Frame Generation queueing, and active FPS limiters.`)
+      }
+      if (gpuWaitMs != null && gpuWaitMs >= 15) {
+        measuredFindings.push(`Measured GPU fence wait averaged ${gpuWaitMs.toFixed(2)} ms/frame.`)
       }
       if (tel.bottleneck && !['Unavailable', 'Balanced'].includes(tel.bottleneck)) {
         measuredFindings.push(`Latest window bottleneck classification: ${tel.bottleneck}.`)
       }
+      const vramNearBudget = vramPeakMb != null && telBudgetMb != null && vramPeakMb >= telBudgetMb * 0.9
+      if (vramNearBudget && vramPeakMb != null && telBudgetMb != null) {
+        pacingRecommendations.push(`Memory pressure (dedicated VRAM): peak ${vramPeakMb} MiB reached >= 90% of ${telBudgetMb} MiB driver budget — reduce texture detail or disable optional Frame Generation manually to restore headroom.`)
+      }
       if (sharedGpuMemMb != null && sharedGpuMemMb > 0) {
-        const vramNearBudget = vramPeakMb != null && telBudgetMb != null && vramPeakMb >= telBudgetMb * 0.9
         const sharedHighRatio = sharedGpuBudgetMb != null && sharedGpuMemMb > sharedGpuBudgetMb * 0.75
         if (vramNearBudget || sharedHighRatio) {
           measuredFindings.push(`Shared GPU memory (${sharedGpuMemMb} MiB) coincides with high memory pressure — likely VRAM spill into system RAM.`)
@@ -513,9 +587,11 @@ export function buildAdvisorRecommendation(
       }
       if (ramFreeMinMb != null && ramFreeMinMb <= 1024) {
         measuredFindings.push(`Measured minimum free physical RAM dropped to ${ramFreeMinMb} MiB (critical memory pressure).`)
+        pacingRecommendations.push(`Memory pressure (RAM): minimum free physical RAM hit ${ramFreeMinMb} MiB — close background apps or test EXJIN_PC_HEAP_MB=32 manually.`)
       }
       if (processCommitMb != null && commitFreeMinMb != null && commitFreeMinMb <= 2048) {
         measuredFindings.push(`Measured process commit hit ${processCommitMb} MiB with only ${commitFreeMinMb} MiB commit free.`)
+        pacingRecommendations.push(`Memory pressure (commit): ${commitFreeMinMb} MiB free commit headroom — reduce background commit usage before enabling Frame Generation.`)
       }
       if (psoStalls != null && psoStalls > 0) {
         measuredFindings.push(`Measured ${psoStalls} demand pipeline stall(s) in session — complete shader preparation before benchmarking.`)
@@ -526,9 +602,15 @@ export function buildAdvisorRecommendation(
       if (fgMeasured != null) {
         fgOverheadSource = 'measured'
         measuredFindings.push(`Measured Frame Generation memory overhead: ${fgMeasured} MiB.`)
+        if (fgMeasured >= 512 || (nativeFps != null && nativeFps < 30 && fgActive)) {
+          pacingRecommendations.push(`Frame Generation overhead (measured ${fgMeasured} MiB): compare against FG Off on the same scene to verify whether native pacing and VRAM headroom improve.`)
+        }
       } else if (fgReserved != null && fgReserved > 0) {
         fgOverheadSource = 'reserved-estimate'
         measuredFindings.push(`Frame Generation reserved budget (policy reservation, NOT measured overhead): ${fgReserved} MiB.`)
+        if (fgReserved >= 512 && (tier === '4 GB' || tier === '6 GB')) {
+          pacingRecommendations.push(`Frame Generation reserved budget (${fgReserved} MiB estimate, not measured) is significant on ${tier} VRAM — keep FG Off unless measured headroom confirms stability.`)
+        }
       }
     }
   }
@@ -543,7 +625,7 @@ export function buildAdvisorRecommendation(
   if (launch.console === 'series-x' && (tier === '4 GB' || tier === '6 GB')) {
     warnings.push('Series X is currently saved with limited dedicated VRAM; switching to Series S is optional and requires your confirmation.')
   }
-  if (currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation) && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
+  if (fgActive && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
     if (fgOverheadSource === 'unavailable') fgOverheadSource = 'reserved-estimate'
     warnings.push('Frame Generation adds estimated VRAM overhead (~250–650 MiB, varies by resolution/provider) and is left unchanged by this recommendation.')
   }
@@ -597,6 +679,7 @@ export function buildAdvisorRecommendation(
     },
     cpuWorkerAdvice,
     measuredFindings,
+    pacingRecommendations,
     requiresConfirmation: true,
     preservesProfile: true,
     summary: base.summary,

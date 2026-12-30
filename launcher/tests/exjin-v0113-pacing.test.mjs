@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+
+registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier.startsWith('.') && !specifier.endsWith('.ts') ? specifier + '.ts' : specifier, context)
+  },
+})
+
+const {
+  FRAME_PACING_CONTRACT,
+  isFlaggedTelemetrySample,
+  renderFrameTimeHistoryChart,
+} = await import('../src/exjin/frame-pacing.ts')
+
+const {
+  applyConfirmedRecommendation,
+  buildAdvisorRecommendation,
+} = await import('../src/exjin/hardware-advisor.ts')
+
+const { validateConfiguration } = await import('../src/exjin/settings-validator.ts')
+
+const RTX3050 = {
+  gpu: 'NVIDIA GeForce RTX 3050 6GB Laptop GPU',
+  arch: 'ampere',
+  vendorId: 0x10de,
+  vramBytes: 6 * 2 ** 30,
+  driverVersion: '572.16',
+  logicalCores: 12,
+}
+
+test('FRAME_PACING_CONTRACT marks only verified frame_pacing as supported', () => {
+  const byId = Object.fromEntries(FRAME_PACING_CONTRACT.map(e => [e.id, e]))
+  assert.equal(byId.default.status, 'supported')
+  assert.ok(byId.default.runtimeKey?.includes('frame_pacing'))
+  for (const unbacked of ['balanced', 'low-latency', 'experimental-adaptive']) {
+    assert.equal(byId[unbacked].status, 'unsupported', `${unbacked} must remain unsupported until MK ships a contract`)
+    assert.equal(byId[unbacked].runtimeKey, null)
+  }
+})
+
+test('renderFrameTimeHistoryChart handles empty, measured, estimated, flagged, outlier, and XSS inputs', () => {
+  const empty = renderFrameTimeHistoryChart([])
+  assert.equal(empty.renderedCount, 0)
+  assert.match(empty.html, /Unavailable/)
+
+  const nullChart = renderFrameTimeHistoryChart(null)
+  assert.equal(nullChart.renderedCount, 0)
+
+  const chart = renderFrameTimeHistoryChart([
+    { windowId: 'w1', windowKind: 'disjoint', nativeFps: 60, avgMs: 16.6, p50Ms: 16.2, p95Ms: 19.5, p99Ms: 22.1 },
+    { windowId: 'w2<script>', windowKind: 'disjoint', nativeFps: 30, p50Ms: 32.0, p95Ms: 41.0, p99Ms: 320.0, gpuExecDroppedSpans: 2 },
+    { windowId: 'w3', windowKind: 'rolling', nativeFps: 45, p50Ms: 22.0, p95Ms: 28.0, p99Ms: 35.0 },
+  ])
+  assert.equal(chart.renderedCount, 3)
+  assert.equal(chart.flaggedCount, 2)
+  assert.equal(chart.scaleMaxMs, 250)
+  assert.equal(chart.hasEstimatedPoints, true)
+  assert.match(chart.html, /<svg[^>]*role="img"/)
+  assert.match(chart.html, /16\.7/)
+  assert.match(chart.html, /33\.3/)
+  assert.match(chart.html, /capped at 250 ms/)
+  assert.match(chart.html, /stroke-dasharray="4 2"/)
+  assert.match(chart.html, /w2&lt;script&gt;/)
+  assert.doesNotMatch(chart.html, /w2<script>/)
+
+  const stale = renderFrameTimeHistoryChart([
+    { windowId: 'old1', windowKind: 'disjoint', nativeFps: 60, avgMs: 16.7, p50Ms: 16.5, p95Ms: 18.0, p99Ms: 20.0 },
+  ], true)
+  assert.equal(stale.flaggedCount, 1)
+  assert.match(stale.html, /Historical \/ stale/)
+
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', p50Ms: 16.5 }), false)
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'independent', startupLikely: true }), true)
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', duplicateWindow: true }), true)
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', overlappingWindow: true }), true)
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', lowSampleCount: true }), true)
+})
+
+test('settings-validator includes frame_pacing readback and FPS-limiter/sync conflict findings', () => {
+  const report = validateConfiguration({
+    values: {
+      frame_rate: '30',
+      vsync: 'on',
+      reflex: 'on',
+      frame_pacing: 'off',
+      frame_generation: '2x',
+      frame_generator: 'dlss',
+    },
+    launch: { console: 'series-s', resolution: '1920x1080' },
+    hardware: RTX3050,
+    activeRun: false,
+  })
+  const rb = report.readback.find(r => r.key === 'frame_pacing')
+  assert.ok(rb, 'frame_pacing should be in readback')
+  assert.equal(rb.saved, 'off')
+  assert.equal(rb.timing, 'live')
+
+  const ids = new Set(report.findings.map(f => f.id))
+  assert.ok(ids.has('frame-limiter-sync-stack'))
+  assert.ok(ids.has('frame-pacing-off-with-cap'))
+  assert.ok(ids.has('frame-rate-low-with-fg'))
+})
+
+test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, and VRAM pressure advice without auto-applying', async () => {
+  const rec = buildAdvisorRecommendation(
+    RTX3050,
+    {
+      frame_rate: '60',
+      vsync: 'on',
+      reflex: 'boost',
+      frame_pacing: 'off',
+      frame_generation: '2x',
+    },
+    { console: 'series-s', resolution: '1920x1080' },
+    16 * 2 ** 30,
+    {
+      driverBudgetBytes: 5120 * 2 ** 20,
+      commitPressurePct: 84.5,
+      telemetry: {
+        isStale: false,
+        windowKind: 'disjoint',
+        nativeFps: 27.0,
+        avgMs: 37.0,
+        p50Ms: 35.0,
+        p95Ms: 58.0,
+        p99Ms: 74.0,
+        jitterMs: 8.2,
+        stalls100: 2,
+        stalls250: 0,
+        low1Fps: 12.5,
+        presentMs: 14.5,
+        vramPeakMb: 4700,
+        vramBudgetMinMb: 5120,
+        sharedGpuMemMb: 0,
+        ramFreeMinMb: 900,
+        commitFreeMinMb: 1500,
+        processCommitMb: 16200,
+        fgMeasuredOverheadMb: 620,
+      },
+    },
+  )
+  assert.ok(rec)
+  const joined = rec.pacingRecommendations.join('\n')
+  assert.match(joined, /Conflicting FPS limiters/)
+  assert.match(joined, /Smooth frame pacing Off/)
+  assert.match(joined, /High frame time/)
+  assert.match(joined, /Unstable frame pacing/)
+  assert.match(joined, /Elevated presentation wait/)
+  assert.match(joined, /Memory pressure \(dedicated VRAM\)/)
+  assert.match(joined, /Memory pressure \(RAM\)/)
+  assert.match(joined, /Memory pressure \(commit\)/)
+  assert.match(joined, /measured 620 MiB/)
+  assert.equal(rec.evidenceSources.fgOverhead, 'measured')
+
+  // Reserved FG estimate stays distinguished from measured overhead.
+  const estRec = buildAdvisorRecommendation(
+    RTX3050,
+    { frame_generation: '2x' },
+    { console: 'series-s', resolution: '1920x1080' },
+    16 * 2 ** 30,
+    {
+      telemetry: {
+        isStale: false,
+        windowKind: 'disjoint',
+        nativeFps: 55,
+        p50Ms: 18,
+        p99Ms: 22,
+        fgReservedBudgetMb: 600,
+      },
+    },
+  )
+  assert.equal(estRec.evidenceSources.fgOverhead, 'reserved-estimate')
+  assert.match(estRec.pacingRecommendations.join('\n'), /estimate, not measured/)
+
+  // Stale / warmup telemetry never emits active measured pacing recommendations.
+  const staleRec = buildAdvisorRecommendation(
+    RTX3050,
+    {},
+    { console: 'series-s', resolution: '1920x1080' },
+    16 * 2 ** 30,
+    {
+      telemetry: {
+        isStale: true,
+        windowKind: 'disjoint',
+        nativeFps: 15,
+        p50Ms: 65,
+        p99Ms: 140,
+        vramPeakMb: 5000,
+        vramBudgetMinMb: 5120,
+      },
+    },
+  )
+  assert.equal(staleRec.evidenceSources.telemetry, 'stale')
+  assert.equal(staleRec.pacingRecommendations.length, 0)
+
+  // Unconfirmed apply never mutates settings.
+  let called = false
+  const applied = await applyConfirmedRecommendation(rec, false, async () => {
+    called = true
+    return true
+  })
+  assert.equal(applied, false)
+  assert.equal(called, false)
+})
+
+test('Control Center wires verified frame-pacing controls, diagnostics chart, and preserves invariants', () => {
+  const cc = readFileSync(new URL('../src/control-center.ts', import.meta.url), 'utf8')
+  for (const tok of [
+    'id="cc-frame-pacing"',
+    'id="cc-reset-pacing"',
+    'data-cc-action="reset-pacing-defaults"',
+    'Frame Pacing &amp; Sync',
+    'Frame Pacing &amp; Memory Advice',
+    'CPU Inline / Sleep / Close Delay',
+    'Residency Wait (Window)',
+    'Data provenance:',
+    'FRAME_PACING_CONTRACT',
+    'renderFrameTimeHistoryChart',
+    'prefs: { ...runtimePrefs, telemetryWindow: clampedWindow }',
+    'id="cc-reset-mipbias"',
+  ]) {
+    assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
+  }
+  assert.doesNotMatch(cc, /is-open/)
+  assert.doesNotMatch(cc, /option value="low-latency"/)
+  assert.doesNotMatch(cc, /option value="experimental-adaptive"/)
+  assert.doesNotMatch(cc, /option value="balanced".*pacing/i)
+})

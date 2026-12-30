@@ -12,7 +12,9 @@ import {
   assessCacheHealth,
   buildAdvisorRecommendation,
   formatCacheSize,
+  FRAME_PACING_CONTRACT,
   parseModManifest,
+  renderFrameTimeHistoryChart,
   sanitizeReportText,
   validateConfiguration,
   VRAM_TIER_GUIDANCE,
@@ -313,8 +315,18 @@ function buildAdvisorContext() {
       p50Ms: w.p50Ms,
       p95Ms: w.p95Ms,
       p99Ms: w.p99Ms,
+      maxMs: w.maxMs ?? null,
+      jitterMs: w.jitterMs ?? null,
+      stalls50: w.stalls50 ?? null,
+      stalls100: w.stalls100 ?? null,
+      stalls250: w.stalls250 ?? null,
       low1Fps: w.low1Fps ?? null,
       low01Fps: w.low01Fps ?? null,
+      gpuWaitMs: w.gpuWaitMs ?? null,
+      presentMs: w.presentMs ?? null,
+      thinInlineMs: w.thinInlineMs ?? null,
+      thinSleepMs: w.thinSleepMs ?? null,
+      fgMult: w.fgMult ?? null,
       bottleneck: w.bottleneck,
       vramPeakMb: w.vramPeakMb,
       vramBudgetMinMb: w.vramBudgetMinMb,
@@ -411,6 +423,15 @@ function renderAdvisorBody(): string {
       </div>
       ${rec ? `<p class="cc-muted">CPU/shader prep hint: ${esc(rec.cpuWorkerAdvice.shaderPrepHint)} (${esc(rec.cpuWorkerAdvice.basis)}; never applied automatically).</p>` : ''}
     </div>
+    ${rec?.pacingRecommendations.length ? `
+      <div class="cc-card">
+        <div class="cc-card-head">
+          <h3>Frame Pacing &amp; Memory Advice</h3>
+          <span class="cc-badge warn">Advisory only</span>
+        </div>
+        <ul class="cc-list warn">${rec.pacingRecommendations.map(item => `<li>${esc(item)}</li>`).join('')}</ul>
+        <p class="cc-muted">Evidence-based guidance only — EXJIN never lowers graphics quality or enables experimental flags automatically.</p>
+      </div>` : ''}
     ${rec?.measuredFindings.length ? `
       <div class="cc-card">
         <div class="cc-card-head">
@@ -456,6 +477,7 @@ function renderTelemetryBody(): string {
   const busy = isBusyProcess()
   const flaggedCount = telemetrySnap?.flaggedWindowCount ?? 0
   const reproCount = telemetrySnap?.reproducibleWindowCount ?? (telemetrySnap ? Math.max(0, telemetrySnap.windowCount - flaggedCount) : 0)
+  const historyChart = renderFrameTimeHistoryChart(telemetrySnap?.recent ?? (w ? [w] : []), !!telemetrySnap?.isStale)
   const framePctText = w && (w.p50Ms != null || w.p95Ms != null || w.p99Ms != null)
     ? `${w.p50Ms != null ? w.p50Ms.toFixed(1) : '—'} / ${w.p95Ms != null ? w.p95Ms.toFixed(1) : '—'} / ${w.p99Ms != null ? w.p99Ms.toFixed(1) : '—'} ms`
     : na()
@@ -474,6 +496,14 @@ function renderTelemetryBody(): string {
   const transBadge = transMode === 'deferred' || transMode === 'auto'
     ? lcBadge('experimental', 'Experimental')
     : lcBadge('active', 'Active')
+
+  const savedFramePacing = state.values.frame_pacing ?? 'default'
+  const savedFrameRate = state.values.frame_rate ?? 'default'
+  const savedVsync = state.values.vsync ?? 'default'
+  const savedReflex = state.values.reflex ?? 'default'
+  const effectivePolicyTag = w?.advisoryMode
+    ? `${esc(w.advisoryMode)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
+    : na()
 
   const gpuApprox = w?.gpuExecMode === 'list_span_approx' || w?.gpuExecAlignment === 'landed_window'
   const gpuIncomplete = !!w?.gpuExecIncomplete
@@ -505,23 +535,32 @@ function renderTelemetryBody(): string {
     : na()
   const avgFrameText = w?.avgMs != null
     ? `${msOrNa(w.avgMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`
-    : na()
+    : w && Number.isFinite(w.nativeFps) && w.nativeFps > 0
+      ? `${(1000 / w.nativeFps).toFixed(2)} ms <small class="cc-src-tag est">Estimated</small>`
+      : na()
+  const measuredOrHist = (valHtml: string) =>
+    telemetrySnap?.isStale ? `${valHtml} <small class="cc-src-tag hist">Historical</small>` : valHtml
   const pcHeap = runtimePrefs.pcHeapMb ?? 'auto'
   const rows = w ? [
-    metricRow(t('Native FPS'), `${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`),
-    metricRow(t('Generated FPS'), w.generatedFps != null ? `${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
-    metricRow(t('Displayed FPS'), w.displayedFps != null ? `${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow(t('Native FPS'), Number.isFinite(w.nativeFps) ? measuredOrHist(`${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
+    metricRow(t('Generated FPS'), w.generatedFps != null ? measuredOrHist(`${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
+    metricRow(t('Displayed FPS'), w.displayedFps != null ? measuredOrHist(`${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
     metricRow('1% / 0.1% Low FPS', lowFpsText),
     metricRow('Average Frame Time', avgFrameText),
     metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
+    metricRow('Frame Pacing (Requested / Runtime)', `<code>${esc(savedFramePacing)}</code> · ${effectivePolicyTag}`),
+    metricRow('CPU Inline / Sleep / Close Delay', (w.thinInlineMs != null || w.thinSleepMs != null || w.thinCloseMs != null)
+      ? `${w.thinInlineMs != null ? w.thinInlineMs.toFixed(2) : '—'} / ${w.thinSleepMs != null ? w.thinSleepMs.toFixed(2) : '—'} / ${w.thinCloseMs != null ? w.thinCloseMs.toFixed(2) : '—'} ms <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+      : na()),
     metricRow('Graphics Exec (GPU)', execTag(w.gpuExecMs)),
     metricRow('Compute Exec (GPU)', execTag(w.computeExecMs)),
     metricRow('GPU Timestamp Dropped Spans', w.gpuExecDroppedSpans != null ? `${w.gpuExecDroppedSpans}${w.gpuExecDroppedSpans > 0 ? ' <small class="cc-src-tag warn">Incomplete</small>' : ''}` : na()),
     metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('Residency Wait (Window)', w.residencyMs != null ? `${msOrNa(w.residencyMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
     metricRow(t('VRAM Peak / Budget Min'), w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : na()),
     metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
@@ -553,6 +592,14 @@ function renderTelemetryBody(): string {
           <button type="button" class="btn sm" data-cc-action="export-diag" ${busy ? 'disabled' : ''}>${tx('Export diagnostics')}</button>
         </div>
       </div>
+      <div class="cc-prov-row" aria-label="Data provenance legend">
+        <span>Data provenance:</span>
+        <small class="cc-src-tag">Measured</small>
+        <small class="cc-src-tag est">Estimated</small>
+        <small class="cc-src-tag hist">Historical</small>
+        <small class="cc-src-tag warn">Incomplete</small>
+        <span class="cc-na">Unavailable</span>
+      </div>
       ${telemetrySnap?.translationProfileDistrusted ? `<div class="cc-banner warn" role="status">Translation-profile distrust active${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''}: runtime is using source-bound shader cache keys. Log deduplication does <strong>not</strong> repair a distrusted profile.</div>` : ''}
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
       ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping / unverified).</div>` : ''}
@@ -570,11 +617,42 @@ function renderTelemetryBody(): string {
         </div>` : ''}
       ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
+      ${historyChart.html}
       ${w ? `<div class="cc-grid">${rows}</div>
         <p class="cc-muted">Adapter VRAM values reflect driver/DXGI measurements, not internal pool estimates. ${gpuApprox ? 'GPU command-list span timings (<code>list_span_approx</code> / <code>landed_window</code>) are approximate and can land 1–2 frames late — not exact per-pass GPU timers. ' : ''}Graphics/compute GPU times are marked Incomplete whenever spans or samples are dropped.</p>
         ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
         : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
+    </div>
+    <div class="cc-card">
+      <div class="cc-card-head">
+        <h3>Frame Pacing &amp; Sync</h3>
+        <button type="button" class="btn sm ghost" id="cc-reset-pacing" data-cc-action="reset-pacing-defaults" ${busy ? 'disabled' : ''}>Reset to defaults</button>
+      </div>
+      <div class="cc-field">
+        <label for="cc-frame-pacing">Smooth frame pacing (<code>frame_pacing</code> · requested: <code>${esc(savedFramePacing)}</code>) <span class="cc-lc-row">${lcBadge('active', 'Active · Live')}</span></label>
+        <select class="input" id="cc-frame-pacing" ${busy ? 'disabled' : ''}>
+          <option value="default"${savedFramePacing === 'default' ? ' selected' : ''}>Default (On — runtime smooth frame pacer)</option>
+          <option value="on"${savedFramePacing === 'on' ? ' selected' : ''}>On (keep frames evenly spaced below cap)</option>
+          <option value="off"${savedFramePacing === 'off' ? ' selected' : ''}>Off (lowest pacing delay; may alternate short/long frames)</option>
+        </select>
+        <p class="cc-muted">Applies live via <code>settings.ini [picture]</code>. If <code>LARP_FRAME_PACING</code> is set externally in the environment, the runtime locks this setting to the environment value.</p>
+      </div>
+      <div class="cc-grid">
+        ${metricRow('FPS Cap (frame_rate)', esc(savedFrameRate))}
+        ${metricRow('VSync / Reflex', `${esc(savedVsync)} / ${esc(savedReflex)}`)}
+        ${metricRow('EXJIN_MODE (Requested)', `<code>${esc(runtimePrefs.adaptivePolicy)}</code>`)}
+        ${metricRow('EXJIN_MODE (Last Runtime)', effectivePolicyTag)}
+      </div>
+      <div class="cc-contract-table" aria-label="Frame-pacing mode runtime contract status">
+        ${FRAME_PACING_CONTRACT.map(entry => `
+          <div class="cc-contract-row">
+            <strong>${esc(entry.modeName)}</strong>
+            <span>${entry.status === 'supported' ? lcBadge('active', 'Supported') : lcBadge('unsupported', 'Unsupported')}</span>
+            <span>${esc(entry.effectiveBehavior)} ${esc(entry.note)}</span>
+          </div>`).join('')}
+      </div>
+      <p class="cc-muted">Only verified runtime-backed controls are interactive. Balanced, Low Latency, and Experimental Adaptive remain read-only until MK ships a verified runtime contract.</p>
     </div>
     <div class="cc-card">
       <h3>${tx('Runtime Telemetry Opt-In')}</h3>
@@ -1030,6 +1108,29 @@ async function runControlCenterAction(action: string): Promise<void> {
     paintControlCenter()
     return
   }
+  if (action === 'reset-pacing-defaults') {
+    const prevPacing = state.values.frame_pacing
+    try {
+      await invoke('save_settings', { config: state.config, changes: { frame_pacing: 'default' } })
+      state.values.frame_pacing = 'default'
+      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
+        prefs: {
+          telemetryEnabled: runtimePrefs.telemetryEnabled,
+          adaptivePolicy: 'off',
+          translationMode: 'inherit',
+          pcHeapMb: 'auto',
+          telemetryWindow: 300,
+        },
+      })
+      statusLine = 'Reset frame_pacing to default (on), EXJIN_MODE=off, EXJIN_PC_HEAP_MB=auto, translation=inherit, window=300 frames.'
+    } catch (err) {
+      if (prevPacing === undefined) delete state.values.frame_pacing
+      else state.values.frame_pacing = prevPacing
+      lastError = String(err)
+    }
+    paintControlCenter()
+    return
+  }
   if (action === 'export-diag') {
     const advisorRec = buildAdvisorRecommendation(
       state.hardware,
@@ -1051,6 +1152,7 @@ async function runControlCenterAction(action: string): Promise<void> {
         budgetSource: advisorRec.budgetSource,
         evidence: advisorRec.evidence,
         evidenceSources: advisorRec.evidenceSources,
+        pacingRecommendations: advisorRec.pacingRecommendations,
       } : null,
       telemetryWindowHygiene: telemetrySnap ? {
         isStale: telemetrySnap.isStale,
@@ -1271,6 +1373,23 @@ function wireControls(host: HTMLElement): void {
   if (ccConfirm) ccConfirm.onchange = () => { cleanConfirmed = ccConfirm.checked; paintControlCenter() }
   const ccCompat = el<HTMLInputElement>('cc-cache-compat')
   if (ccCompat) ccCompat.onchange = () => { allowCompatibleDelete = ccCompat.checked; paintControlCenter() }
+  const ccFramePacing = el<HTMLSelectElement>('cc-frame-pacing')
+  if (ccFramePacing) ccFramePacing.onchange = async () => {
+    const next = ccFramePacing.value
+    const prev = state.values.frame_pacing
+    lastError = ''
+    statusLine = ''
+    try {
+      await invoke('save_settings', { config: state.config, changes: { frame_pacing: next } })
+      state.values.frame_pacing = next
+      statusLine = `Saved Smooth frame pacing: ${next} (live; LARP_FRAME_PACING env overrides if set).`
+    } catch (err) {
+      if (prev === undefined) delete state.values.frame_pacing
+      else state.values.frame_pacing = prev
+      lastError = String(err)
+    }
+    paintControlCenter()
+  }
   const prefTel = el<HTMLInputElement>('cc-pref-telemetry')
   if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
   const prefPol = el<HTMLSelectElement>('cc-pref-policy')
