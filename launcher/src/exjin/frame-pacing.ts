@@ -5,56 +5,87 @@
 // distinction between measured, estimated, historical, incomplete, and unavailable data.
 
 export type PacingContractStatus = 'supported' | 'unsupported'
+export type FramePacingModeId = 'default' | 'balanced' | 'low_latency' | 'adaptive'
 
 export interface FramePacingModeContract {
-  id: 'default' | 'balanced' | 'low-latency' | 'experimental-adaptive'
+  id: FramePacingModeId
   modeName: string
   status: PacingContractStatus
-  runtimeKey: string | null
+  experimental: boolean
+  restartRequired: boolean
+  runtimeKey: string
   effectiveBehavior: string
   note: string
 }
 
 /**
- * Contract verified directly against ss-kit/EXJIN-Test integration commit 27a6a5c:
- * - `crates/larp-game/src/settings.rs`: only binary live switch `frame_pacing` (on/off/default, env `LARP_FRAME_PACING`).
- * - `crates/larp-gpu/src/exjin.rs`: `EXJIN_MODE=off|observe|experimental` gates memory reserve & read-pool trimming, NOT frame-pacing extrapolation.
- * - `crates/larp-gpu/src/exjin/cadence.rs`: `PredictionMode::ExperimentalExtrapolation` has no env/INI reader.
+ * Verified directly against ss-kit/EXJIN-Test MK commit dea6b5eb91dbb392944db9a4f140d7a84297d4f1
+ * (`2888c5d` + `dea6b5e`):
+ * - `crates/larp-gpu/src/exjin.rs`: `EXJIN_FRAME_PACING_MODE=default|balanced|low_latency|adaptive` (OnceLock, restart required).
+ * - `crates/larp-gpu/src/frame.rs`: applies `resolve_pacing_controls` on the blocking FLIP wait path.
+ * - `crates/larp-gpu/src/host.rs`: applies `LowLatency` 2-buffer hint only when FG is off and neither Streamline nor `LARP_SWAPCHAIN_BUFFERS` overrides it.
+ * - `crates/larp-gpu/src/reflex.rs`: `sl_limit_active()` guards Reflex-off so yields happen only when Reflex is enabled.
  */
 export const FRAME_PACING_CONTRACT: readonly FramePacingModeContract[] = [
   {
     id: 'default',
     modeName: 'Default',
     status: 'supported',
-    runtimeKey: 'frame_pacing = on (default)',
-    effectiveBehavior: 'Live switch in settings.ini [picture] (env LARP_FRAME_PACING overrides).',
-    note: 'Smooth frame pacer enabled by default; keeps frames evenly spaced when below cap.',
+    experimental: false,
+    restartRequired: true,
+    runtimeKey: 'EXJIN_FRAME_PACING_MODE (unset)',
+    effectiveBehavior: 'Preserves exact upstream LARP_FRAME_PACING, LARP_PRESENT_GATE, and swap-chain buffers.',
+    note: 'Safe baseline; effective state reports baseline.',
   },
   {
     id: 'balanced',
     modeName: 'Balanced',
-    status: 'unsupported',
-    runtimeKey: null,
-    effectiveBehavior: 'Not wired in runtime 27a6a5c.',
-    note: 'Awaiting verified MK runtime contract before exposing a selector.',
+    status: 'supported',
+    experimental: false,
+    restartRequired: true,
+    runtimeKey: 'EXJIN_FRAME_PACING_MODE=balanced',
+    effectiveBehavior: 'Enables blocking-flip pacer and present gate; yields automatically to FG or active LARP_SL_REFLEX_LIMIT.',
+    note: 'Effective state reports flip_pacer, yielded_to_fg, or yielded_to_reflex_limit.',
   },
   {
-    id: 'low-latency',
+    id: 'low_latency',
     modeName: 'Low Latency',
-    status: 'unsupported',
-    runtimeKey: null,
-    effectiveBehavior: 'Not wired in runtime 27a6a5c.',
-    note: 'Use verified frame_pacing = off and/or NVIDIA Reflex (NVIDIA GPUs only) manually.',
+    status: 'supported',
+    experimental: false,
+    restartRequired: true,
+    runtimeKey: 'EXJIN_FRAME_PACING_MODE=low_latency',
+    effectiveBehavior: 'Disables blocking-flip hold and present gate; hints 2 swap-chain buffers when FG is off and no override is set.',
+    note: 'Effective state reports low_latency_direct.',
   },
   {
-    id: 'experimental-adaptive',
+    id: 'adaptive',
     modeName: 'Experimental Adaptive',
-    status: 'unsupported',
-    runtimeKey: null,
-    effectiveBehavior: 'Not wired in runtime 27a6a5c (EXJIN_MODE=experimental is memory-policy only).',
-    note: 'cadence.rs PredictionMode::ExperimentalExtrapolation has no user-facing env/INI reader.',
+    status: 'supported',
+    experimental: true,
+    restartRequired: true,
+    runtimeKey: 'EXJIN_FRAME_PACING_MODE=adaptive',
+    effectiveBehavior: 'Suppresses blocking-flip hold while exjin-pulse confirms PresentBound or GpuBound; restores when Balanced.',
+    note: 'Requires EXJIN_TELEMETRY=1 (otherwise falls back to fallback_missing_telemetry) and respects LARP_FRAME_PACING=0.',
   },
 ]
+
+const EFFECTIVE_PACING_DESCRIPTIONS: Record<string, string> = {
+  baseline: 'baseline (upstream default pacer untouched)',
+  flip_pacer: 'flip_pacer (blocking-flip pacer + present gate active)',
+  yielded_to_fg: 'yielded_to_fg (yielded automatically because Frame Generation owns flip)',
+  yielded_to_reflex_limit: 'yielded_to_reflex_limit (yielded automatically to active LARP_SL_REFLEX_LIMIT)',
+  low_latency_direct: 'low_latency_direct (blocking hold and present gate disabled)',
+  fallback_missing_telemetry: 'fallback_missing_telemetry (enable EXJIN_TELEMETRY=1 for adaptive mode)',
+  adaptive_hold_yielded: 'adaptive_hold_yielded (holding suppressed under PresentBound/GpuBound)',
+  adaptive_base_off: 'adaptive_base_off (LARP_FRAME_PACING=0 keeps adaptive hold off)',
+  adaptive_balanced: 'adaptive_balanced (holding active while window is Balanced)',
+}
+
+export function describeEffectivePacingState(raw: string | null | undefined): string | null {
+  if (!raw || !raw.trim()) return null
+  const key = raw.trim().toLowerCase()
+  return EFFECTIVE_PACING_DESCRIPTIONS[key] ?? raw.trim()
+}
 
 export interface FrameTimeHistorySample {
   windowId?: string | null

@@ -11,6 +11,7 @@ registerHooks({
 
 const {
   FRAME_PACING_CONTRACT,
+  describeEffectivePacingState,
   isFlaggedTelemetrySample,
   renderFrameTimeHistoryChart,
 } = await import('../src/exjin/frame-pacing.ts')
@@ -31,14 +32,25 @@ const RTX3050 = {
   logicalCores: 12,
 }
 
-test('FRAME_PACING_CONTRACT marks only verified frame_pacing as supported', () => {
+test('FRAME_PACING_CONTRACT matches MK dea6b5e verified EXJIN_FRAME_PACING_MODE contract', () => {
   const byId = Object.fromEntries(FRAME_PACING_CONTRACT.map(e => [e.id, e]))
-  assert.equal(byId.default.status, 'supported')
-  assert.ok(byId.default.runtimeKey?.includes('frame_pacing'))
-  for (const unbacked of ['balanced', 'low-latency', 'experimental-adaptive']) {
-    assert.equal(byId[unbacked].status, 'unsupported', `${unbacked} must remain unsupported until MK ships a contract`)
-    assert.equal(byId[unbacked].runtimeKey, null)
+  for (const id of ['default', 'balanced', 'low_latency', 'adaptive']) {
+    assert.ok(byId[id], `missing ${id}`)
+    assert.equal(byId[id].status, 'supported')
+    assert.equal(byId[id].restartRequired, true)
+    assert.ok(byId[id].runtimeKey.includes('EXJIN_FRAME_PACING_MODE'))
   }
+  assert.equal(byId.default.experimental, false)
+  assert.equal(byId.balanced.experimental, false)
+  assert.equal(byId.low_latency.experimental, false)
+  assert.equal(byId.adaptive.experimental, true)
+
+  assert.match(describeEffectivePacingState('yielded_to_fg') ?? '', /Frame Generation/)
+  assert.match(describeEffectivePacingState('yielded_to_reflex_limit') ?? '', /LARP_SL_REFLEX_LIMIT/)
+  assert.match(describeEffectivePacingState('fallback_missing_telemetry') ?? '', /EXJIN_TELEMETRY=1/)
+  assert.match(describeEffectivePacingState('adaptive_hold_yielded') ?? '', /PresentBound\/GpuBound/)
+  assert.equal(describeEffectivePacingState(null), null)
+  assert.equal(describeEffectivePacingState('  '), null)
 })
 
 test('renderFrameTimeHistoryChart handles empty, measured, estimated, flagged, outlier, and XSS inputs', () => {
@@ -206,26 +218,39 @@ test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, an
   assert.equal(called, false)
 })
 
-test('Control Center wires verified frame-pacing controls, diagnostics chart, and preserves invariants', () => {
+test('Control Center and Rust backend wire MK dea6b5e EXJIN_FRAME_PACING_MODE, spike cause, prep/PSO wait, and preserve invariants', () => {
   const cc = readFileSync(new URL('../src/control-center.ts', import.meta.url), 'utf8')
+  const rs = readFileSync(new URL('../src-tauri/src/exjin.rs', import.meta.url), 'utf8')
+  const tel = readFileSync(new URL('../src-tauri/src/exjin/telemetry.rs', import.meta.url), 'utf8')
   for (const tok of [
+    'id="cc-frame-pacing-mode"',
     'id="cc-frame-pacing"',
     'id="cc-reset-pacing"',
     'data-cc-action="reset-pacing-defaults"',
     'Frame Pacing &amp; Sync',
     'Frame Pacing &amp; Memory Advice',
     'CPU Inline / Sleep / Close Delay',
+    'CPU Prep / PSO Wait',
+    'Dominant Spike Cause',
     'Residency Wait (Window)',
+    'Effective Pacing State',
     'Data provenance:',
     'FRAME_PACING_CONTRACT',
+    'describeEffectivePacingState',
     'renderFrameTimeHistoryChart',
+    'EXJIN_FRAME_PACING_MODE',
+    'fallback_missing_telemetry',
+    'yielded_to_fg',
     'prefs: { ...runtimePrefs, telemetryWindow: clampedWindow }',
     'id="cc-reset-mipbias"',
   ]) {
     assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
   }
   assert.doesNotMatch(cc, /is-open/)
-  assert.doesNotMatch(cc, /option value="low-latency"/)
-  assert.doesNotMatch(cc, /option value="experimental-adaptive"/)
-  assert.doesNotMatch(cc, /option value="balanced".*pacing/i)
+  assert.ok(rs.includes('cmd.env("EXJIN_FRAME_PACING_MODE", fp);'))
+  assert.ok(tel.includes('f64_opt("low_1pct_fps")'))
+  assert.ok(tel.includes('f64_opt("low_01pct_fps")'))
+  assert.ok(tel.includes('str_opt("frame_pacing_effective")'))
+  assert.ok(tel.includes('f64_opt("gpu_exec_coverage_pct")'))
+  assert.ok(tel.includes('str_opt("spike_cause")'))
 })

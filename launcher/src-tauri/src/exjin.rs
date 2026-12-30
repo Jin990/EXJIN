@@ -50,6 +50,10 @@ pub struct ExjinRuntimePrefs {
     /// `"auto"` leaves the env var unset so adaptive sizing runs automatically.
     #[serde(default = "default_pc_heap_mb")]
     pub pc_heap_mb: String,
+    /// Verified runtime `EXJIN_FRAME_PACING_MODE` (`"default" | "balanced" | "low_latency" | "adaptive"`).
+    /// `"default"` leaves the env var unset to preserve exact upstream baseline behavior.
+    #[serde(default = "default_frame_pacing_mode")]
+    pub frame_pacing_mode: String,
 }
 
 fn default_policy_mode() -> String {
@@ -62,6 +66,10 @@ fn default_translation_mode() -> String {
 
 fn default_pc_heap_mb() -> String {
     "auto".to_owned()
+}
+
+fn default_frame_pacing_mode() -> String {
+    "default".to_owned()
 }
 
 fn translation_env_value(mode: &str) -> Option<&'static str> {
@@ -82,6 +90,15 @@ fn pc_heap_env_value(mode: &str) -> Option<&'static str> {
     }
 }
 
+fn frame_pacing_env_value(mode: &str) -> Option<&'static str> {
+    match mode {
+        "balanced" => Some("balanced"),
+        "low_latency" => Some("low_latency"),
+        "adaptive" => Some("adaptive"),
+        _ => None,
+    }
+}
+
 fn default_window() -> u64 {
     DEFAULT_TELEMETRY_WINDOW
 }
@@ -94,6 +111,7 @@ impl Default for ExjinRuntimePrefs {
             telemetry_window: DEFAULT_TELEMETRY_WINDOW,
             translation_mode: default_translation_mode(),
             pc_heap_mb: default_pc_heap_mb(),
+            frame_pacing_mode: default_frame_pacing_mode(),
         }
     }
 }
@@ -115,6 +133,12 @@ pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
         "64" => "64".to_owned(),
         "128" => "128".to_owned(),
         _ => default_pc_heap_mb(),
+    };
+    prefs.frame_pacing_mode = match prefs.frame_pacing_mode.trim().to_ascii_lowercase().as_str() {
+        "balanced" | "smooth" => "balanced".to_owned(),
+        "low_latency" | "low-latency" | "lowlatency" | "ll" => "low_latency".to_owned(),
+        "adaptive" | "experimental_adaptive" | "experimental" => "adaptive".to_owned(),
+        _ => default_frame_pacing_mode(),
     };
     prefs.telemetry_window = prefs
         .telemetry_window
@@ -142,6 +166,9 @@ pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     }
     if let Some(heap) = pc_heap_env_value(&prefs.pc_heap_mb) {
         cmd.env("EXJIN_PC_HEAP_MB", heap);
+    }
+    if let Some(fp) = frame_pacing_env_value(&prefs.frame_pacing_mode) {
+        cmd.env("EXJIN_FRAME_PACING_MODE", fp);
     }
     if prefs.telemetry_enabled {
         cmd.env("EXJIN_TELEMETRY", "1");
@@ -466,6 +493,7 @@ mod tests {
         assert_eq!(def.telemetry_window, 300);
         assert_eq!(def.translation_mode, "inherit");
         assert_eq!(def.pc_heap_mb, "auto");
+        assert_eq!(def.frame_pacing_mode, "default");
 
         let weird = sanitize_prefs(ExjinRuntimePrefs {
             telemetry_enabled: true,
@@ -473,10 +501,12 @@ mod tests {
             telemetry_window: 5,
             translation_mode: "unrecognized".into(),
             pc_heap_mb: "16".into(),
+            frame_pacing_mode: "bogus".into(),
         });
         assert_eq!(weird.adaptive_policy, "off");
         assert_eq!(weird.translation_mode, "inherit");
         assert_eq!(weird.pc_heap_mb, "auto");
+        assert_eq!(weird.frame_pacing_mode, "default");
         assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..def.clone() }).adaptive_policy, "observe");
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "experimental".into(), ..def }).adaptive_policy, "experimental");
@@ -488,6 +518,7 @@ mod tests {
         ).unwrap();
         assert_eq!(old.translation_mode, "inherit");
         assert_eq!(old.pc_heap_mb, "auto");
+        assert_eq!(old.frame_pacing_mode, "default");
         let dir = tempfile::tempdir().unwrap();
         for (choice, expected) in [
             ("inherit", None),
@@ -529,6 +560,26 @@ mod tests {
                 .and_then(|value| value.to_str());
             assert_eq!(actual, expected, "heap={heap}");
         }
+        for (fp, expected) in [
+            ("default", None),
+            ("balanced", Some("balanced")),
+            ("low-latency", Some("low_latency")),
+            ("low_latency", Some("low_latency")),
+            ("adaptive", Some("adaptive")),
+            ("unknown", None),
+        ] {
+            let prefs = ExjinRuntimePrefs {
+                frame_pacing_mode: fp.into(),
+                ..ExjinRuntimePrefs::default()
+            };
+            std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&prefs).unwrap()).unwrap();
+            let mut cmd = std::process::Command::new("unused-test-command");
+            apply_runtime_prefs_env(&mut cmd, dir.path());
+            let actual = cmd.get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("EXJIN_FRAME_PACING_MODE"))
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str());
+            assert_eq!(actual, expected, "frame_pacing_mode={fp}");
+        }
     }
-
 }
