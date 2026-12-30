@@ -22,6 +22,9 @@ export interface BenchmarkMetadata {
   cpuAvgPct?: number
   recordedAtIso?: string
   notes?: string
+  startupContaminated?: boolean
+  duplicateWindows?: number
+  excludeWarmupSamples?: number
 }
 
 export interface FrameTimeStats {
@@ -54,6 +57,20 @@ export interface BenchmarkComparison {
   deltaP99Ms: number
   deltaVramPeakMb: number | null
   summary: 'improved' | 'regressed' | 'mixed' | 'flat'
+}
+
+export function filterReproducibleFrameTimes(
+  nativeFrameTimesMs: number[],
+  excludeWarmupSamples = 0,
+): { kept: number[]; excludedWarmup: number; excludedInvalid: number } {
+  const valid = nativeFrameTimesMs.filter(v => Number.isFinite(v) && v > 0 && v < 60_000)
+  const excludedInvalid = nativeFrameTimesMs.length - valid.length
+  const drop = Math.max(0, Math.min(valid.length, Math.floor(excludeWarmupSamples)))
+  return {
+    kept: valid.slice(drop),
+    excludedWarmup: drop,
+    excludedInvalid,
+  }
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -107,10 +124,11 @@ export function createBenchmarkReport(
   if (!meta.authorized) {
     throw new Error('Benchmark report rejected: workload must be explicitly marked as lawful and authorized.')
   }
+  const filtered = filterReproducibleFrameTimes(nativeFrameTimesMs, meta.excludeWarmupSamples ?? 0)
   return {
     schema: 'exjin.bench.v1',
     meta: { ...meta },
-    stats: computeFrameTimeStats(nativeFrameTimesMs, meta.frameGenMultiplier),
+    stats: computeFrameTimeStats(filtered.kept, meta.frameGenMultiplier),
   }
 }
 
@@ -126,6 +144,15 @@ export function compareBenchmarkReports(
   if (baseline.meta.workload !== candidate.meta.workload) confounders.push('Workload differs')
   if (baseline.meta.upscaler !== candidate.meta.upscaler || baseline.meta.upscalerMode !== candidate.meta.upscalerMode) {
     confounders.push('Upscaler differs')
+  }
+  if (baseline.meta.startupContaminated || candidate.meta.startupContaminated) {
+    confounders.push('Startup/menu contamination flagged')
+  }
+  if ((baseline.meta.duplicateWindows ?? 0) > 0 || (candidate.meta.duplicateWindows ?? 0) > 0) {
+    confounders.push('Duplicate/overlapping telemetry windows flagged')
+  }
+  if (baseline.stats.samples < 60 || candidate.stats.samples < 60) {
+    confounders.push('Low sample count (<60 frames)')
   }
 
   const round1 = (n: number) => Number(n.toFixed(1))
