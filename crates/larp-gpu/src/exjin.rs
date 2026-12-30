@@ -200,9 +200,23 @@ fn query_windows_topology() -> Option<CpuTopology> {
 pub type HostMemoryFn = fn() -> Option<(u64, u64)>;
 
 static HOST_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
+static PROCESS_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
+static TRIM_READ_POOL_FN: OnceLock<fn()> = OnceLock::new();
 
 pub fn register_host_memory_provider(provider: HostMemoryFn) {
     let _ = HOST_MEM_FN.set(provider);
+}
+
+/// Registers an optional process memory provider `(working_set_bytes, commit_bytes)`
+/// polled on the background `exjin-pulse` thread.
+pub fn register_process_memory_provider(provider: HostMemoryFn) {
+    let _ = PROCESS_MEM_FN.set(provider);
+}
+
+/// Registers a bounded, lock-safe read-pool trim callback invoked only in
+/// `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals memory pressure.
+pub fn register_trim_read_pool(trim_fn: fn()) {
+    let _ = TRIM_READ_POOL_FN.set(trim_fn);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -432,6 +446,28 @@ pub fn shader_preload_allowed(ram_free_mb: Option<u32>, presentation_busy: bool)
     sched.next_job(ram_free_mb, presentation_busy).is_some()
 }
 
+fn should_trim_read_pool(
+    mode: ControllerMode,
+    action: MemoryAction,
+    ram_free_mb: Option<u32>,
+    commit_free_mb: Option<u32>,
+) -> bool {
+    if mode != ControllerMode::Experimental {
+        return false;
+    }
+    if matches!(
+        action,
+        MemoryAction::ReclaimCompletedUploads
+            | MemoryAction::TrimTempUploads
+            | MemoryAction::PausePreloads
+    ) {
+        return true;
+    }
+    let ram_low = ram_free_mb.is_some_and(|free| free < memory_policy::DEFAULT_RAM_FLOOR_MB);
+    let commit_low = commit_free_mb.is_some_and(|free| free < memory_policy::DEFAULT_COMMIT_FLOOR_MB);
+    ram_low || commit_low
+}
+
 fn pulse_producer() -> &'static PulseProducer {
     static PROD: OnceLock<PulseProducer> = OnceLock::new();
     PROD.get_or_init(|| {
@@ -451,6 +487,7 @@ fn pulse_producer() -> &'static PulseProducer {
                     PredictionMode::parse(std::env::var("EXJIN_PREDICTION").ok().as_deref()),
                 );
                 let mut last_mem = HostMemorySnapshot::default();
+                let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
                 let mut last_mem_at: Option<Instant> = None;
                 let mem_interval = ram_sample_interval();
 
@@ -469,19 +506,30 @@ fn pulse_producer() -> &'static PulseProducer {
                         let _ = processor.handle(msg);
                         break;
                     }
-                    // Refresh OS RAM/commit periodically on the background thread,
-                    // never on Present().
-                    if let Some(provider) = HOST_MEM_FN.get()
-                        && last_mem_at.is_none_or(|p| t0.saturating_duration_since(p) >= mem_interval)
+                    // Refresh OS RAM/commit and process memory periodically on
+                    // the background thread, never on Present().
+                    if last_mem_at.is_none_or(|p| t0.saturating_duration_since(p) >= mem_interval)
+                        && (HOST_MEM_FN.get().is_some() || PROCESS_MEM_FN.get().is_some())
                     {
                         last_mem_at = Some(t0);
-                        last_mem = match provider() {
-                            Some((r, c)) => HostMemorySnapshot {
-                                ram_free_mb: Some((r >> 20).min(u64::from(u32::MAX)) as u32),
-                                commit_free_mb: Some((c >> 20).min(u64::from(u32::MAX)) as u32),
-                            },
-                            None => HostMemorySnapshot::default(),
-                        };
+                        if let Some(provider) = HOST_MEM_FN.get() {
+                            last_mem = match provider() {
+                                Some((r, c)) => HostMemorySnapshot {
+                                    ram_free_mb: Some((r >> 20).min(u64::from(u32::MAX)) as u32),
+                                    commit_free_mb: Some((c >> 20).min(u64::from(u32::MAX)) as u32),
+                                },
+                                None => HostMemorySnapshot::default(),
+                            };
+                        }
+                        if let Some(provider) = PROCESS_MEM_FN.get() {
+                            last_proc = match provider() {
+                                Some((ws, commit)) => (
+                                    Some((ws >> 20).min(u64::from(u32::MAX)) as u32),
+                                    Some((commit >> 20).min(u64::from(u32::MAX)) as u32),
+                                ),
+                                None => (None, None),
+                            };
+                        }
                     }
                     let enriched = match msg {
                         PulseMsg::Frame(mut s) => {
@@ -508,7 +556,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
                             .unwrap_or_default();
-                        let _mem_action = mem_ctrl.step(MemorySample {
+                        let mem_action = mem_ctrl.step(MemorySample {
                             vram_used_mb: report.summary.vram_used_mb_peak.unwrap_or(0),
                             vram_effective_budget_mb: report.summary.vram_budget_mb_min.unwrap_or(0),
                             vram_shared_spill_mb: res.shared_used_mb.unwrap_or(0),
@@ -524,7 +572,16 @@ fn pulse_producer() -> &'static PulseProducer {
                         let mut actions = Vec::new();
                         if ctrl_mode == ControllerMode::Observe {
                             actions.push("observe_only".to_owned());
-                        } // Do not report a candidate policy as a verified applied action.
+                        } else if should_trim_read_pool(
+                            ctrl_mode,
+                            mem_action,
+                            report.summary.ram_free_mb_min,
+                            report.summary.commit_free_mb_min,
+                        ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
+                        {
+                            trim_fn();
+                            actions.push("read_pool_trimmed".to_owned());
+                        }
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                         LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
 
@@ -533,6 +590,12 @@ fn pulse_producer() -> &'static PulseProducer {
                             schema_version: TELEMETRY_SCHEMA_VERSION,
                             controller_mode: ctrl_mode,
                             frames: report.summary.frames as u64,
+                            window_id: report.window_id,
+                            window_samples: report.window_samples,
+                            window_start_frame: report.window_start_frame,
+                            window_end_frame: report.window_end_frame,
+                            window_mode: report.window_mode,
+                            warmup: report.warmup,
                             native_fps: cad.native_fps,
                             generated_fps: None, // No independent generated/presented frame counter yet.
                             displayed_fps: None,
@@ -547,6 +610,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             thin_inline_ms: report.summary.avg_thin_inline_us / 1e3,
                             thin_sleep_ms: report.summary.avg_thin_sleep_us / 1e3,
                             thin_close_ms: report.summary.avg_thin_close_us / 1e3,
+                            gpu_exec_ms: None, // Distinct from CPU fence wait (`gpu_wait_ms`); timestamps not wired yet.
                             gpu_wait_ms: report.summary.avg_gpu_wait_us / 1e3,
                             present_ms: report.summary.avg_present_us / 1e3,
                             residency_ms: report.summary.avg_residency_us / 1e3,
@@ -560,6 +624,8 @@ fn pulse_producer() -> &'static PulseProducer {
                             fg_memory_overhead_mb: None, // Untracked VRAM is not an FG-specific measurement.
                             ram_free_min_mb: report.summary.ram_free_mb_min,
                             commit_free_min_mb: report.summary.commit_free_mb_min,
+                            process_working_set_mb: last_proc.0,
+                            process_commit_mb: last_proc.1,
                             pressure_max: report.summary.max_pressure_level,
                             raises: report.summary.pressure_raises,
                             recoveries: report.summary.pressure_recoveries,
@@ -689,5 +755,57 @@ mod tests {
         assert_eq!(skip2, skip0 + 2);
         assert_eq!(rec2, rec0 + 1);
         assert!(!paused2);
+    }
+
+    #[test]
+    fn should_trim_read_pool_only_in_experimental_on_pressure() {
+        assert!(!should_trim_read_pool(
+            ControllerMode::Off,
+            MemoryAction::PausePreloads,
+            Some(512),
+            Some(512),
+        ));
+        assert!(!should_trim_read_pool(
+            ControllerMode::Observe,
+            MemoryAction::ReclaimCompletedUploads,
+            Some(512),
+            Some(512),
+        ));
+        assert!(!should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::Hold,
+            None,
+            None,
+        ));
+        assert!(!should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::Hold,
+            Some(8_192),
+            Some(8_192),
+        ));
+        assert!(should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::PausePreloads,
+            None,
+            None,
+        ));
+        assert!(should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::TrimTempUploads,
+            Some(8_192),
+            Some(8_192),
+        ));
+        assert!(should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::Hold,
+            Some(2_048),
+            None,
+        ));
+        assert!(should_trim_read_pool(
+            ControllerMode::Experimental,
+            MemoryAction::Hold,
+            None,
+            Some(2_048),
+        ));
     }
 }

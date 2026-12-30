@@ -3378,6 +3378,9 @@ static CARD_MEMORY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static CARD_MEMORY_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Published adapter dedicated physical VRAM (bytes) for lock-free readers.
 static ADAPTER_MEMORY: AtomicU64 = AtomicU64::new(0);
+/// Set with Release after `ADAPTER_MEMORY` is published during `Host` creation
+/// or `adapter_memory()` so `Some(0)` means measured zero (e.g. UMA) rather than unknown.
+static ADAPTER_MEMORY_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The first two of [`CARD_MEMORY`], with nothing asked of the driver.
 pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
@@ -3395,10 +3398,12 @@ pub(crate) fn card_memory_shared_seen() -> Option<u64> {
 }
 
 /// Last published adapter dedicated physical VRAM in bytes, with zero driver
-/// calls, locks, or lazy `host()` initialization.
+/// calls, locks, or lazy `host()` initialization. Returns `None` before adapter
+/// creation and `Some(0)` if the adapter genuinely reports zero dedicated VRAM.
 pub(crate) fn adapter_memory_seen() -> Option<u64> {
-    let bytes = ADAPTER_MEMORY.load(Ordering::Acquire);
-    (bytes != 0).then_some(bytes)
+    ADAPTER_MEMORY_SEEN
+        .load(Ordering::Acquire)
+        .then(|| ADAPTER_MEMORY.load(Ordering::Relaxed))
 }
 
 /// Last known swap-chain output extent `(width, height)`, with zero locks.
@@ -4597,6 +4602,8 @@ fn create(
             }
         }
         let (device, selected, desc) = select(usage)?;
+        ADAPTER_MEMORY.store(desc.DedicatedVideoMemory as u64, Ordering::Release);
+        ADAPTER_MEMORY_SEEN.store(true, Ordering::Release);
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
@@ -22527,6 +22534,8 @@ impl Meter {
                 crate::exjin::register_host_memory_provider(|| {
                     crate::ram::memory().map(|m| (m.free, m.commit_free))
                 });
+                crate::exjin::register_process_memory_provider(crate::ram::process_checked);
+                crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool);
                 let (vram_used_mb, vram_budget_mb) = crate::pager::pressure_sample()
                     .map_or((None, None), |(_, _, used, budget)| {
                         (
@@ -22553,6 +22562,7 @@ impl Meter {
                     ram_free_mb: None,
                     commit_free_mb: None,
                     pressure_level: crate::cardmem::pressure_level(),
+                    warmup: crate::pipeline::startup_active(),
                 });
             }
             self.adaptive_wait_us += h_us[HITCH_ADAPTIVE_WAIT];
@@ -23977,11 +23987,12 @@ impl Host {
                 .adapter
                 .as_ref()
                 .and_then(|a| unsafe { a.GetDesc1() }.ok())
-                .map_or(0, |d| d.DedicatedVideoMemory as u64);
-            if bytes != 0 {
-                ADAPTER_MEMORY.store(bytes, Ordering::Release);
+                .map(|d| d.DedicatedVideoMemory as u64);
+            if let Some(b) = bytes {
+                ADAPTER_MEMORY.store(b, Ordering::Release);
+                ADAPTER_MEMORY_SEEN.store(true, Ordering::Release);
             }
-            bytes
+            bytes.unwrap_or(0)
         })
     }
 

@@ -59,6 +59,8 @@ pub struct FrameSample {
     pub commit_free_mb: Option<u32>,
     /// Active card-memory pressure tier (0 = clear).
     pub pressure_level: u32,
+    /// True when recorded during startup/warmup phase.
+    pub warmup: bool,
 }
 
 /// Aggregated statistics over a window of recorded [`FrameSample`]s.
@@ -238,6 +240,18 @@ impl FrameRing {
         self.len = 0;
         self.prev_pressure = None;
         self.total_frames = 0;
+        self.pressure_raises = 0;
+        self.pressure_recoveries = 0;
+    }
+
+    /// Starts a new disjoint reporting window while keeping allocated capacity,
+    /// `total_frames`, and `prev_pressure` so boundary transitions are preserved.
+    pub fn clear_window(&mut self) {
+        self.buf.clear();
+        self.scratch_dt.clear();
+        self.scratch_delta.clear();
+        self.head = 0;
+        self.len = 0;
         self.pressure_raises = 0;
         self.pressure_recoveries = 0;
     }

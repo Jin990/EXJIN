@@ -3635,6 +3635,7 @@ struct LoadedJob {
     handle: u64,
     cell: Mutex<Option<LoadedDetile>>,
     landing: Arc<Landing>,
+    registered_at: Option<Instant>,
 }
 
 static PENDING_LOADED: Mutex<FastMap<usize, Arc<LoadedJob>>> = Mutex::new(FastMap::with_hasher(FastHash::new()));
@@ -3650,7 +3651,13 @@ impl LoadedJob {
     // owns the Arc (even while claimed), so its address cannot be reused.
     fn register(handle: u64, detile: LoadedDetile) -> Arc<Self> {
         let hosted = detile.hosted.clone();
-        let job = Arc::new(Self { handle, landing: detile.landing.clone(), cell: Mutex::new(Some(detile)) });
+        let registered_at = crate::exjin::telemetry_enabled().then(Instant::now);
+        let job = Arc::new(Self {
+            handle,
+            landing: detile.landing.clone(),
+            cell: Mutex::new(Some(detile)),
+            registered_at,
+        });
         {
             let mut pending = PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner());
             pending.insert(Arc::as_ptr(&hosted) as usize, job.clone());
@@ -3672,6 +3679,10 @@ impl LoadedJob {
 }
 
 fn remove_pending(hosted: &Arc<Hosted>, landing: &Arc<Landing>) -> Option<Arc<LoadedJob>> {
+    remove_pending_inner(hosted, landing, false)
+}
+
+fn remove_pending_inner(hosted: &Arc<Hosted>, landing: &Arc<Landing>, landed: bool) -> Option<Arc<LoadedJob>> {
     let mut pending = PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner());
     let key = Arc::as_ptr(hosted) as usize;
     // A late worker must not clear a replacement job's flag or entry.
@@ -3680,6 +3691,12 @@ fn remove_pending(hosted: &Arc<Hosted>, landing: &Arc<Landing>) -> Option<Arc<Lo
     }
     hosted.set_unlanded(false);
     let removed = pending.remove(&key);
+    if landed
+        && let Some(job) = removed.as_ref()
+        && let Some(at) = job.registered_at
+    {
+        crate::exjin::note_gpu_residency_us(at.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
+    }
     crate::exjin::note_pending_texture_loaded(pending.len() as u64);
     removed
 }
@@ -3720,6 +3737,7 @@ pub(crate) fn land_needed() {
             run_loaded_detile(job.handle, detile);
         } else if !job.landing.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
             LAND_TIMEOUTS.fetch_add(1, Relaxed);
+            crate::exjin::note_late_resource();
         }
     }
 }
@@ -3739,17 +3757,20 @@ fn send_loaded_detile(job: Arc<LoadedJob>) -> Result<(), Arc<LoadedJob>> {
 
 // Publication can unwind even while handling a failed detile. Always retire
 // this job and wake waiting readers after the last publication attempt.
-struct FinishLoaded<'a>(&'a LoadedDetile);
+struct FinishLoaded<'a> {
+    detile: &'a LoadedDetile,
+    landed: bool,
+}
 
 impl Drop for FinishLoaded<'_> {
     fn drop(&mut self) {
-        remove_pending(&self.0.hosted, &self.0.landing);
-        self.0.landing.finish();
+        remove_pending_inner(&self.detile.hosted, &self.detile.landing, self.landed);
+        self.detile.landing.finish();
     }
 }
 
 fn run_loaded_detile(handle: u64, job: LoadedDetile) {
-    let _finish = FinishLoaded(&job);
+    let mut finish = FinishLoaded { detile: &job, landed: false };
     let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if with_mips_read(|m| m.is_some_and(|m| record_ref(m, handle).is_ok())) {
             #[cfg(test)]
@@ -3757,16 +3778,21 @@ fn run_loaded_detile(handle: u64, job: LoadedDetile) {
                 return publish_loaded_detile(handle, &job, detile(&job), Readback::Unavailable);
             }
             let (upload, readback) = loaded_detile(job.texture, &job.shape, &job.hosted, &job.snapshot.0);
-            publish_loaded_detile(handle, &job, upload, readback);
+            return publish_loaded_detile(handle, &job, upload, readback);
         }
+        false
     }));
-    if finished.is_err() {
-        tracing::warn!(handle, "mips: loaded texture detiling panicked");
-        publish_loaded_detile(handle, &job, None, Readback::Unavailable);
+    match finished {
+        Ok(landed) => finish.landed = landed,
+        Err(_) => {
+            tracing::warn!(handle, "mips: loaded texture detiling panicked");
+            let _ = publish_loaded_detile(handle, &job, None, Readback::Unavailable);
+        }
     }
 }
 
-fn publish_loaded_detile(handle: u64, job: &LoadedDetile, upload: Option<Op>, readback: Readback<Hosted, Unsent>) {
+fn publish_loaded_detile(handle: u64, job: &LoadedDetile, upload: Option<Op>, readback: Readback<Hosted, Unsent>) -> bool {
+    let mut published = false;
     with_mips(|m| {
         if let Ok(r) = record(m, handle)
             && let Some(loading) = r.loaded.as_mut()
@@ -3780,11 +3806,13 @@ fn publish_loaded_detile(handle: u64, job: &LoadedDetile, upload: Option<Op>, re
                 let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
                 queued.ops.push(upload);
                 queued.show(handle, job.hosted.clone(), true);
+                published = true;
             } else {
                 failed_loaded(handle, r);
             }
         }
     });
+    published
 }
 
 fn failed_loaded(handle: u64, r: &mut Record) {
@@ -3943,6 +3971,7 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
             add(OBJECTS_MADE, 1);
             if hosted.unlanded() {
                 UNLANDED_VIEWS.fetch_add(1, Relaxed);
+                crate::exjin::note_late_resource();
                 needed(&hosted);
             }
             AtHandle::Loaded(texture.clone(), hosted.rest().0 as u32)
@@ -5076,7 +5105,7 @@ mod loaded_tests {
         assert!(remove_pending(&hosted, &Arc::new(Landing::default())).is_none());
         assert!(hosted.unlanded());
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _finish = FinishLoaded(&detile);
+            let _finish = FinishLoaded { detile: &detile, landed: false };
             panic!("publication failed");
         })).is_err());
         assert_removed(&hosted);

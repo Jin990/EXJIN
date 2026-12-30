@@ -215,6 +215,18 @@ pub struct PulseReport {
     pub summary: Summary,
     pub advice: ScheduleAdvice,
     pub mode: PolicyMode,
+    /// Monotonic 1-based reporting window identifier.
+    pub window_id: u64,
+    /// Exact number of frame samples included in this window.
+    pub window_samples: usize,
+    /// Inclusive first frame sequence index in this window.
+    pub window_start_frame: u64,
+    /// Inclusive last frame sequence index in this window.
+    pub window_end_frame: u64,
+    /// Window aggregation mode (`"disjoint"` — non-overlapping consecutive windows).
+    pub window_mode: &'static str,
+    /// Whether any sample in this window was recorded during startup/warmup.
+    pub warmup: bool,
 }
 
 /// Background state machine that aggregates frames, sorts percentiles, and
@@ -225,6 +237,9 @@ pub struct PulseProcessor {
     mode: PolicyMode,
     report_every: u64,
     since_report: u64,
+    frames_seen: u64,
+    window_start_frame: u64,
+    window_warmup: bool,
     reports_emitted: u64,
     plan: WorkerBudgetPlan,
 }
@@ -238,6 +253,9 @@ impl PulseProcessor {
             mode,
             report_every: report_every.clamp(30, 3_600),
             since_report: 0,
+            frames_seen: 0,
+            window_start_frame: 1,
+            window_warmup: false,
             reports_emitted: 0,
             plan,
         }
@@ -255,6 +273,10 @@ impl PulseProcessor {
     pub fn handle(&mut self, msg: PulseMsg) -> Option<PulseReport> {
         match msg {
             PulseMsg::Frame(sample) => {
+                self.frames_seen = self.frames_seen.saturating_add(1);
+                if sample.warmup {
+                    self.window_warmup = true;
+                }
                 self.ring.push(sample);
                 self.since_report = self.since_report.saturating_add(1);
                 if self.since_report < self.report_every {
@@ -271,15 +293,32 @@ impl PulseProcessor {
     }
 
     fn emit(&mut self) -> Option<PulseReport> {
-        self.since_report = 0;
         let summary = self.ring.summarize();
+        let window_samples = summary.frames;
+        let window_start_frame = self.window_start_frame;
+        let window_end_frame = self.frames_seen;
+        let warmup = self.window_warmup;
+        self.ring.clear_window();
+        self.since_report = 0;
+        self.window_start_frame = self.frames_seen.saturating_add(1);
+        self.window_warmup = false;
         let advice = if self.mode != PolicyMode::Off {
             self.pacing.observe(&summary)
         } else {
             ScheduleAdvice::KeepDefault
         };
         self.reports_emitted = self.reports_emitted.saturating_add(1);
-        Some(PulseReport { summary, advice, mode: self.mode })
+        Some(PulseReport {
+            summary,
+            advice,
+            mode: self.mode,
+            window_id: self.reports_emitted,
+            window_samples,
+            window_start_frame,
+            window_end_frame,
+            window_mode: "disjoint",
+            warmup,
+        })
     }
 
     /// Drains all currently queued messages without blocking.
@@ -410,5 +449,53 @@ mod tests {
         assert!(topo.is_hybrid());
         assert_eq!(parse_windows_topology_words(&words, words.len() * 8 + 8), None);
         assert_eq!(parse_windows_topology_words(&words, 0), None);
+    }
+
+    #[test]
+    fn disjoint_windows_do_not_overlap_and_preserve_boundary_pressure_transitions() {
+        let topo = CpuTopology { logical_cores: 12, p_cores: 4, e_cores: 8 };
+        let mut proc = PulseProcessor::new(topo, 0, PolicyMode::Observe, 30);
+
+        let mut w1 = None;
+        for i in 0..30u32 {
+            let sample = FrameSample {
+                dt_us: 20_000,
+                pressure_level: 0,
+                warmup: i == 0,
+                ..Default::default()
+            };
+            w1 = proc.handle(PulseMsg::Frame(sample));
+        }
+        let r1 = w1.expect("window 1 should emit at frame 30");
+        assert_eq!(r1.window_id, 1);
+        assert_eq!(r1.window_samples, 30);
+        assert_eq!(r1.window_start_frame, 1);
+        assert_eq!(r1.window_end_frame, 30);
+        assert_eq!(r1.window_mode, "disjoint");
+        assert!(r1.warmup);
+        assert_eq!(r1.summary.pressure_raises, 0);
+
+        let mut w2 = None;
+        for _ in 0..30 {
+            let sample = FrameSample {
+                dt_us: 50_000,
+                pressure_level: 2,
+                warmup: false,
+                ..Default::default()
+            };
+            w2 = proc.handle(PulseMsg::Frame(sample));
+        }
+        let r2 = w2.expect("window 2 should emit at frame 60");
+        assert_eq!(r2.window_id, 2);
+        assert_eq!(r2.window_samples, 30);
+        assert_eq!(r2.window_start_frame, 31);
+        assert_eq!(r2.window_end_frame, 60);
+        assert_eq!(r2.window_mode, "disjoint");
+        assert!(!r2.warmup);
+        // Must contain ONLY window 2's frames (50 ms), NOT window 1's 20 ms frames.
+        assert_eq!(r2.summary.min_us, 50_000);
+        assert_eq!(r2.summary.max_us, 50_000);
+        // Pressure raise 0 -> 2 across the window boundary must still be counted!
+        assert_eq!(r2.summary.pressure_raises, 1);
     }
 }

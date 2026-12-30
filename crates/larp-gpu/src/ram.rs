@@ -68,12 +68,17 @@ pub(crate) fn memory() -> Option<Memory> {
 
 /// The process' working set and committed private bytes (0 if unknown).
 pub(crate) fn process() -> (u64, u64) {
+    process_checked().unwrap_or((0, 0))
+}
+
+/// The process' working set and committed private bytes, `None` if the OS query fails.
+pub(crate) fn process_checked() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut p = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
     // SAFETY: our own process and a writable structure of the declared size.
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb) };
-    (p.WorkingSetSize as u64, p.PagefileUsage as u64)
+    (unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb) } != 0)
+        .then_some((p.WorkingSetSize as u64, p.PagefileUsage as u64))
 }
 
 /// Where memory given back under pressure came from. The driver cache has no

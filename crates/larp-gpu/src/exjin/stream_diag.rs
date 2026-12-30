@@ -75,8 +75,11 @@ pub struct StreamingDiagnostics {
     staging_refusals: AtomicU64,
     head_bypasses: AtomicU64,
     max_head_bypasses: AtomicU64,
+    late_seen: AtomicBool,
     late_resources: AtomicU64,
+    missing_seen: AtomicBool,
     missing_resources: AtomicU64,
+    churn_seen: AtomicBool,
     residency_churn: AtomicU64,
     tex_seen: AtomicBool,
     pending_tex_loaded: AtomicU64,
@@ -104,8 +107,11 @@ impl StreamingDiagnostics {
             staging_refusals: AtomicU64::new(0),
             head_bypasses: AtomicU64::new(0),
             max_head_bypasses: AtomicU64::new(0),
+            late_seen: AtomicBool::new(false),
             late_resources: AtomicU64::new(0),
+            missing_seen: AtomicBool::new(false),
             missing_resources: AtomicU64::new(0),
+            churn_seen: AtomicBool::new(false),
             residency_churn: AtomicU64::new(0),
             tex_seen: AtomicBool::new(false),
             pending_tex_loaded: AtomicU64::new(0),
@@ -132,14 +138,17 @@ impl StreamingDiagnostics {
     }
 
     pub fn note_late_resource(&self) {
+        self.late_seen.store(true, Relaxed);
         self.late_resources.fetch_add(1, Relaxed);
     }
 
     pub fn note_missing_resource(&self) {
+        self.missing_seen.store(true, Relaxed);
         self.missing_resources.fetch_add(1, Relaxed);
     }
 
     pub fn note_residency_churn(&self) {
+        self.churn_seen.store(true, Relaxed);
         self.residency_churn.fetch_add(1, Relaxed);
     }
 
@@ -217,9 +226,9 @@ impl StreamingDiagnostics {
             staging_refusals: self.staging_refusals.load(Relaxed),
             head_bypasses: self.head_bypasses.load(Relaxed),
             max_head_bypasses: self.max_head_bypasses.load(Relaxed),
-            late_resources: self.late_resources.load(Relaxed),
-            missing_resources: self.missing_resources.load(Relaxed),
-            residency_churn: self.residency_churn.load(Relaxed),
+            late_resources: self.late_seen.load(Relaxed).then(|| self.late_resources.load(Relaxed)),
+            missing_resources: self.missing_seen.load(Relaxed).then(|| self.missing_resources.load(Relaxed)),
+            residency_churn: self.churn_seen.load(Relaxed).then(|| self.residency_churn.load(Relaxed)),
             pending_tex_loaded: tex_seen.then(|| self.pending_tex_loaded.load(Relaxed)),
             pending_tex_loaded_peak: tex_seen.then(|| self.pending_tex_loaded_peak.load(Relaxed)),
             geo_last_batch_copies: geo_seen.then(|| self.geo_last_batch_copies.load(Relaxed)),
@@ -249,8 +258,11 @@ impl StreamingDiagnostics {
         self.staging_refusals.store(0, Relaxed);
         self.head_bypasses.store(0, Relaxed);
         self.max_head_bypasses.store(0, Relaxed);
+        self.late_seen.store(false, Relaxed);
         self.late_resources.store(0, Relaxed);
+        self.missing_seen.store(false, Relaxed);
         self.missing_resources.store(0, Relaxed);
+        self.churn_seen.store(false, Relaxed);
         self.residency_churn.store(0, Relaxed);
         self.tex_seen.store(false, Relaxed);
         self.pending_tex_loaded.store(0, Relaxed);
@@ -291,9 +303,9 @@ pub struct StreamingSnapshot {
     pub staging_refusals: u64,
     pub head_bypasses: u64,
     pub max_head_bypasses: u64,
-    pub late_resources: u64,
-    pub missing_resources: u64,
-    pub residency_churn: u64,
+    pub late_resources: Option<u64>,
+    pub missing_resources: Option<u64>,
+    pub residency_churn: Option<u64>,
     pub pending_tex_loaded: Option<u64>,
     pub pending_tex_loaded_peak: Option<u64>,
     pub geo_last_batch_copies: Option<u64>,
@@ -347,9 +359,9 @@ impl StreamingSnapshot {
             self.staging_refusals,
             self.head_bypasses,
             self.max_head_bypasses,
-            self.late_resources,
-            self.missing_resources,
-            self.residency_churn,
+            fmt_opt_u64(self.late_resources),
+            fmt_opt_u64(self.missing_resources),
+            fmt_opt_u64(self.residency_churn),
             fmt_opt_u64(self.pending_tex_loaded),
             fmt_opt_u64(self.pending_tex_loaded_peak),
             fmt_opt_u64(self.geo_last_batch_copies),
@@ -374,12 +386,18 @@ mod tests {
         assert_eq!(snap.bcpack_avg_ms, None);
         assert_eq!(snap.residency_avg_ms, None);
         assert_eq!(snap.queue_waiting, None);
+        assert_eq!(snap.late_resources, None);
+        assert_eq!(snap.missing_resources, None);
+        assert_eq!(snap.residency_churn, None);
         assert_eq!(snap.pending_tex_loaded, None);
         assert_eq!(snap.geo_last_batch_copies, None);
         let line = snap.to_log_line();
         assert!(line.contains("read_avg_ms=unknown"));
         assert!(line.contains("residency_avg_ms=unknown"));
         assert!(line.contains("q_wait=unknown"));
+        assert!(line.contains("late_resources=unknown"));
+        assert!(line.contains("missing_resources=unknown"));
+        assert!(line.contains("residency_churn=unknown"));
         assert!(line.contains("tex_pending=unknown"));
         assert!(line.contains("geo_last_copies=unknown"));
     }
@@ -424,9 +442,9 @@ mod tests {
         assert_eq!(s.staging_refusals, 1);
         assert_eq!(s.head_bypasses, 1);
         assert_eq!(s.max_head_bypasses, 3);
-        assert_eq!(s.late_resources, 1);
-        assert_eq!(s.missing_resources, 1);
-        assert_eq!(s.residency_churn, 1);
+        assert_eq!(s.late_resources, Some(1));
+        assert_eq!(s.missing_resources, Some(1));
+        assert_eq!(s.residency_churn, Some(1));
         assert_eq!(s.pending_tex_loaded, Some(2));
         assert_eq!(s.pending_tex_loaded_peak, Some(7));
         assert_eq!(s.geo_last_batch_copies, Some(2));

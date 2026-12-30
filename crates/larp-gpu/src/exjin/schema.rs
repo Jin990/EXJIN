@@ -44,6 +44,13 @@ pub struct TelemetrySnapshotV1 {
     pub schema_version: u32,
     pub controller_mode: ControllerMode,
     pub frames: u64,
+    // Disjoint reporting window metadata.
+    pub window_id: u64,
+    pub window_samples: usize,
+    pub window_start_frame: u64,
+    pub window_end_frame: u64,
+    pub window_mode: &'static str,
+    pub warmup: bool,
     // Separate native vs generated vs displayed frame rates.
     pub native_fps: f64,
     pub generated_fps: Option<f64>,
@@ -61,6 +68,8 @@ pub struct TelemetrySnapshotV1 {
     pub thin_inline_ms: f64,
     pub thin_sleep_ms: f64,
     pub thin_close_ms: f64,
+    /// Actual GPU execution time (ms) from timestamps, `None` when unmeasured.
+    pub gpu_exec_ms: Option<f64>,
     pub gpu_wait_ms: f64,
     pub present_ms: f64,
     pub residency_ms: f64,
@@ -74,6 +83,8 @@ pub struct TelemetrySnapshotV1 {
     pub fg_memory_overhead_mb: Option<u32>,
     pub ram_free_min_mb: Option<u32>,
     pub commit_free_min_mb: Option<u32>,
+    pub process_working_set_mb: Option<u32>,
+    pub process_commit_mb: Option<u32>,
     pub pressure_max: u32,
     pub raises: u32,
     pub recoveries: u32,
@@ -85,6 +96,10 @@ pub struct TelemetrySnapshotV1 {
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
     v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
+}
+
+fn fmt_opt_f64_2(v: Option<f64>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |n| format!("{n:.2}"))
 }
 
 fn json_opt_u32(v: Option<u32>) -> String {
@@ -116,6 +131,7 @@ impl TelemetrySnapshotV1 {
     pub fn to_log_line(&self) -> String {
         let gen_fps = self.generated_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
         let disp_fps = self.displayed_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
+        let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let actions = if self.applied_actions.is_empty() {
             "none".to_owned()
         } else {
@@ -130,7 +146,9 @@ impl TelemetrySnapshotV1 {
              vram_peak_mb={} vram_budget_min_mb={} shared_gpu_mem_mb={} \
              fg_backend={} fg_mult={} fg_reserve_mb={} fg_memory_overhead_mb={} \
              ram_free_min_mb={} commit_free_min_mb={} pressure_max={} raises={} recoveries={} \
-             dropped_samples={} pulse_overhead_us={} applied_actions={}",
+             dropped_samples={} pulse_overhead_us={} applied_actions={} \
+             window_id={} window_samples={} window_start_frame={} window_end_frame={} window_mode={} warmup={} \
+             gpu_exec_ms={} process_working_set_mb={} process_commit_mb={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -166,11 +184,21 @@ impl TelemetrySnapshotV1 {
             self.dropped_samples,
             self.pulse_overhead_us,
             actions,
+            self.window_id,
+            self.window_samples,
+            self.window_start_frame,
+            self.window_end_frame,
+            window_mode,
+            self.warmup,
+            fmt_opt_f64_2(self.gpu_exec_ms),
+            fmt_opt_u32(self.process_working_set_mb),
+            fmt_opt_u32(self.process_commit_mb),
         )
     }
 
     /// Emits a deterministic JSON document without external crate dependencies.
     pub fn to_json(&self) -> String {
+        let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
         let actions: Vec<String> = self
             .applied_actions
             .iter()
@@ -178,20 +206,29 @@ impl TelemetrySnapshotV1 {
             .collect();
         format!(
             "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"frames\":{},\
+             \"window_id\":{},\"window_samples\":{},\"window_start_frame\":{},\
+             \"window_end_frame\":{},\"window_mode\":\"{}\",\"warmup\":{},\
              \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
              \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\
              \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
-             \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
+             \"gpu_exec_ms\":{},\"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
              \"ram_free_min_mb\":{},\"commit_free_min_mb\":{},\
+             \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
              \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}]}}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
+            self.window_id,
+            self.window_samples,
+            self.window_start_frame,
+            self.window_end_frame,
+            json_escape(window_mode),
+            self.warmup,
             self.native_fps,
             json_opt_f64(self.generated_fps),
             json_opt_f64(self.displayed_fps),
@@ -206,6 +243,7 @@ impl TelemetrySnapshotV1 {
             self.thin_inline_ms,
             self.thin_sleep_ms,
             self.thin_close_ms,
+            json_opt_f64(self.gpu_exec_ms),
             self.gpu_wait_ms,
             self.present_ms,
             self.residency_ms,
@@ -218,6 +256,8 @@ impl TelemetrySnapshotV1 {
             json_opt_u32(self.fg_memory_overhead_mb),
             json_opt_u32(self.ram_free_min_mb),
             json_opt_u32(self.commit_free_min_mb),
+            json_opt_u32(self.process_working_set_mb),
+            json_opt_u32(self.process_commit_mb),
             self.pressure_max,
             self.raises,
             self.recoveries,
@@ -247,15 +287,24 @@ mod tests {
             schema_version: TELEMETRY_SCHEMA_VERSION,
             controller_mode: ControllerMode::Observe,
             frames: 300,
+            window_id: 2,
+            window_samples: 300,
+            window_start_frame: 301,
+            window_end_frame: 600,
+            window_mode: "disjoint",
+            warmup: false,
             native_fps: 20.0,
             generated_fps: Some(20.0),
             displayed_fps: Some(40.0),
+            gpu_exec_ms: None,
             fg_backend: "dlss",
             fg_effective_multiplier: 2,
             fg_reserve_mb: Some(180),
             fg_memory_overhead_mb: None,
             ram_free_min_mb: None,
             commit_free_min_mb: None,
+            process_working_set_mb: Some(0),
+            process_commit_mb: None,
             applied_actions: vec!["observe_only".into()],
             ..TelemetrySnapshotV1::default()
         };
@@ -270,13 +319,28 @@ mod tests {
             "ram_free_min_mb=unknown",
             "commit_free_min_mb=unknown",
             "applied_actions=observe_only",
+            "window_id=2",
+            "window_samples=300",
+            "window_start_frame=301",
+            "window_end_frame=600",
+            "window_mode=disjoint",
+            "warmup=false",
+            "gpu_exec_ms=unknown",
+            "process_working_set_mb=0",
+            "process_commit_mb=unknown",
         ] {
             assert!(line.contains(required), "missing {required} in {line}");
         }
         let json = s.to_json();
         assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"window_id\":2"));
+        assert!(json.contains("\"window_mode\":\"disjoint\""));
+        assert!(json.contains("\"warmup\":false"));
+        assert!(json.contains("\"gpu_exec_ms\":null"));
         assert!(json.contains("\"fg_memory_overhead_mb\":null"));
         assert!(json.contains("\"ram_free_min_mb\":null"));
+        assert!(json.contains("\"process_working_set_mb\":0"));
+        assert!(json.contains("\"process_commit_mb\":null"));
         assert!(json.contains("\"applied_actions\":[\"observe_only\"]"));
     }
 }
