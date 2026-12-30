@@ -371,7 +371,7 @@ pub(crate) fn close(list: &HostList) {
 
 /// [`close`] of `list`, whose marks are `zones`.
 fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
-    let mut m = zones.marks();
+    let m = &mut *zones.marks();
     let count = m.marks.len() as u32;
     if !m.on || count == 0 {
         return;

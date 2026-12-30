@@ -99,7 +99,18 @@ function drawUpdateUi(): void {
   const progress = el('update-progress')
   if (progress) {
     progress.hidden = !state.updateInstalling
-    if (state.updateInstalling) drawInstallProgress(progress)
+    if (state.updateInstalling) {
+      closeDropdown(document)
+      const cc = el('control-center-drawer')
+      if (cc?.classList.contains('open')) {
+        cc.classList.remove('open')
+        cc.setAttribute('aria-hidden', 'true')
+        el('cc-backdrop')?.classList.remove('open')
+        const frame = el('app-frame')
+        if (frame) frame.inert = false
+      }
+      drawInstallProgress(progress)
+    }
   }
   const banner = el('update-banner')
   if (!banner) return

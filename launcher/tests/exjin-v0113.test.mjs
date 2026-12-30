@@ -58,15 +58,15 @@ test('Advisor 2.0 validates telemetry ranges, separates historical/mismatched/in
   assert.ok(neutralShared.measuredFindings.some(f => /not proof of VRAM overflow/i.test(f)))
   assert.ok(neutralShared.measuredFindings.some(f => /policy reservation, NOT measured overhead/i.test(f)))
 
-  // Shared GPU memory WITH >=90% VRAM budget use reports likely VRAM spill.
+  // Shared GPU memory WITH >=90% DXGI adapter VRAM budget use reports likely VRAM spill.
   const spill = buildAdvisorRecommendation(baseHw, {}, { console: 'series-s', resolution: '1920x1080' }, 16 * GIB, {
     telemetry: {
       isStale: false,
       windowKind: 'disjoint',
       timingIncomplete: false,
       nativeFps: 16.6,
-      vramPeakMb: 4920,
-      vramBudgetMinMb: 5120,
+      adapterVramUsedMb: 4920,
+      adapterVramBudgetMb: 5120,
       sharedGpuMemMb: 1319,
       ramFreeMinMb: 376,
       commitFreeMinMb: 1200,
@@ -164,6 +164,7 @@ test('Local Mod Manager enforces preview binding, source-change rejection, Rust 
   assert.ok(exjinRs.includes('ModDestinationKind::ViseScript'))
 
   const cc = read('../src/control-center.ts')
+  const advSchema = read('../src/exjin/advanced-settings-schema.ts')
   for (const tok of [
     'resetModPreviewState()',
     'modPreviewSeq',
@@ -175,16 +176,14 @@ test('Local Mod Manager enforces preview binding, source-change rejection, Rust 
     'data-cc-toggle-vise',
     'stored-only',
     'id="cc-mod-dest"',
-    'id="cc-pref-heap"',
-    'EXJIN_PC_HEAP_MB',
     'Translation-profile distrust',
     '1% / 0.1% Low FPS',
     'Average Frame Time',
-    'Resource Budget Coordinator',
-    'Deadline-Aware Streaming Planner',
   ]) {
     assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
   }
+  assert.ok(!cc.includes('id="cc-pref-heap"'), 'PC Buffer Heap moved to Advanced Test Settings')
+  assert.ok(advSchema.includes('EXJIN_PC_HEAP_MB'))
 })
 
 test('cache-manager health, telemetry distrust detection, and update dialog locking work cleanly', () => {

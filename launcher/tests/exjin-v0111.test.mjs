@@ -32,11 +32,13 @@ test('Control Center uses .open class consistently with backdrop, inert, Escape,
 
 test('Control Center exposes MK 7b0e969 EXJIN_MODE options, frame-unit report interval, and schema v1 fields', () => {
   const cc = read('../src/control-center.ts')
-  assert.match(cc, /value="off".*Safe \/ Default \(off\)/)
-  assert.match(cc, /value="observe".*Diagnostic \/ Observe/)
-  assert.match(cc, /value="experimental".*Experimental/)
-  assert.match(cc, /id="cc-pref-window"[^>]*min="30"[^>]*max="3600"/)
-  assert.match(cc, /Report interval \(<strong>frames<\/strong>, 30–3600; default 300 frames — not seconds\)/)
+  const advSchema = read('../src/exjin/advanced-settings-schema.ts')
+  assert.match(advSchema, /id: 'adaptive_policy'/)
+  assert.match(advSchema, /value: 'off'/)
+  assert.match(advSchema, /value: 'observe'/)
+  assert.match(advSchema, /value: 'experimental'/)
+  assert.match(advSchema, /id: 'telemetry_window'/)
+  assert.match(advSchema, /30–3600 frames — NOT seconds/)
   assert.match(cc, /droppedSamples/)
   assert.match(cc, /pulseOverheadUs/)
   assert.match(cc, /fgBackend/)
@@ -163,15 +165,18 @@ test('Control Center exposes runtime streaming metrics and keeps missing values 
 
 test('Command-list translation selection is explicit and persisted to the launch environment', () => {
   const cc = read('../src/control-center.ts')
+  const advSchema = read('../src/exjin/advanced-settings-schema.ts')
+  const advPage = read('../src/pages/advanced-test.ts')
   const core = read('../src-tauri/src/exjin.rs')
   const runner = read('../src-tauri/src/process/runner.rs')
-  assert.ok(cc.includes('id="cc-pref-translation"'))
+  assert.ok(!cc.includes('id="cc-pref-translation"'), 'editable translation pref moved to Advanced Test Settings')
+  assert.ok(advSchema.includes("id: 'translation_mode'"))
   for (const choice of ['inherit', 'direct', 'deferred', 'auto']) {
-    assert.ok(cc.includes('value="' + choice + '"'))
+    assert.ok(advSchema.includes("value: '" + choice + "'"))
     assert.ok(core.includes('"' + choice + '"'))
   }
-  assert.ok(cc.includes('translationMode: prefTranslation.value'))
-  assert.ok(cc.includes('prefs: { ...runtimePrefs, telemetryWindow: clampedWindow }'))
+  assert.ok(advPage.includes("exjin_set_runtime_prefs"))
+  assert.ok(advSchema.includes('translationMode'))
   assert.ok(core.includes('cmd.env("LARP_DEFER_LISTS", mode)'))
   assert.ok(core.includes('translation_env_value(&prefs.translation_mode)'))
   assert.ok(core.includes('translation_choice_defaults_to_inherit_and_only_sets_known_values'))

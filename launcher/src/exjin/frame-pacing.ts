@@ -82,6 +82,10 @@ const EFFECTIVE_PACING_DESCRIPTIONS: Record<string, string> = {
   fallback_stale_telemetry: 'fallback_stale_telemetry (runtime telemetry stopped refreshing)',
 }
 
+export function isUnobservedPacingState(raw: string | null | undefined): boolean {
+  return raw != null && raw.trim().toLowerCase() === 'unobserved'
+}
+
 export function describeEffectivePacingState(raw: string | null | undefined): string | null {
   if (!raw || !raw.trim()) return null
   const key = raw.trim().toLowerCase()
@@ -89,10 +93,27 @@ export function describeEffectivePacingState(raw: string | null | undefined): st
   return EFFECTIVE_PACING_DESCRIPTIONS[key] ?? raw.trim()
 }
 
+/**
+ * Formats timestamped frame coverage strictly inside [0, 100]% so out-of-range
+ * values (>100% or negative) are flagged as invalid instead of misleading users.
+ */
+export function formatCoveragePct(raw: number | null | undefined): { text: string; valid: boolean; invalidOutOfRange: boolean } {
+  if (raw == null || !Number.isFinite(raw)) {
+    return { text: 'Unavailable', valid: false, invalidOutOfRange: false }
+  }
+  if (raw < 0 || raw > 100) {
+    return { text: `Invalid (${raw.toFixed(1)}% raw)`, valid: false, invalidOutOfRange: true }
+  }
+  return { text: `${raw.toFixed(1)}%`, valid: true, invalidOutOfRange: false }
+}
+
+const NON_STEADY_PHASES = new Set(['settings_transition', 'loading', 'pause', 'menu', 'mixed'])
+
 export interface FrameTimeHistorySample {
   windowId?: string | null
   windowIndex?: number
   windowKind?: string
+  windowPhase?: string | null
   nativeFps?: number | null
   avgMs?: number | null
   p50Ms?: number | null
@@ -132,6 +153,7 @@ export function isFlaggedTelemetrySample(sample: FrameTimeHistorySample): boolea
     || sample.gpuExecIncomplete
     || (sample.gpuExecDroppedSpans ?? 0) > 0
     || (sample.droppedSamples ?? 0) > 0
+    || (sample.windowPhase != null && NON_STEADY_PHASES.has(sample.windowPhase.toLowerCase()))
     || (sample.windowKind != null && !['disjoint', 'independent'].includes(sample.windowKind)),
   )
 }

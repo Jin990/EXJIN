@@ -46,7 +46,8 @@ function fixture() {
     esc: String, tx: String, document: { querySelector: selector => ({ focus: () => calls.push(selector === '.exjin-side-item.is-active' ? 'focus sidebar' : 'focus row') }) },
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
-    playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
+    ADVANCED_TEST_PAGE_TITLE: 'Advanced Test Settings',
+    playPage: page('play'), settingsPage: page('settings'), advancedTestPage: page('advanced-test'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
     modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
@@ -68,7 +69,7 @@ function fixture() {
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Saves', 'Mods', 'System', 'Logs'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'AdvancedTest', 'Saves', 'Mods', 'System', 'Logs'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }

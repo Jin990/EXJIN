@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14 — EXJIN Frame Pacing, Streaming & Advanced Settings Candidate
+
+- Add opt-in deadline-aware streaming, bounded pacing and memory policies with requested/effective diagnostics; preserve baseline defaults and native frame accounting.
+- Move experimental controls to Advanced Test Settings, simplify Control Center, and improve contextual descriptions, phase classification and bottleneck-aware advice.
+- Separate internal pool allocations from adapter memory telemetry and improve XeSS presentation diagnostics; preserve the existing shader pack, cache compatibility and official updater source.
+- Lighting controls remain limited to verified resolution settings; intensity and weather/time controls are unavailable. No hardware performance or visual improvement is claimed until controlled gameplay validation.
+
 ## 0.1.13 — EXJIN Performance & Memory Reliability Candidate
 
 - Preserve baseline heap policy in Off/Observe; Experimental enables tighten-only memory caps, measured headroom and net FG reserve accounting. Manual PC heap override is opt-in.
