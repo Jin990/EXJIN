@@ -64,8 +64,10 @@ async function refreshSaveSources(): Promise<void> {
   state.saveSources = null
   redrawSaves()
   // The backend also checks filesystem identity, including aliases and nested paths.
-  const find = async (previous: string[] | null) =>
-    (await findSaves(dataDir, extra, previous)).filter(src => src.dataDir !== dataDir)
+  const find = async (previous: string[] | null) => {
+    const found = await findSaves(dataDir, extra, previous)
+    return (Array.isArray(found) ? found : []).filter(src => src.dataDir !== dataDir)
+  }
   try {
     if (extra) {
       // The picked folder does not wait for the search.

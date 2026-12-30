@@ -16,6 +16,7 @@ export interface BenchmarkMetadata {
   upscaler: string
   upscalerMode: string
   frameGenMultiplier: number // 1 = off, 2 = 2x, 3 = 3x, 4 = 4x
+  frameGenProvider?: string
   vramPeakMb?: number
   vramBudgetMb?: number
   ramPeakMb?: number
@@ -24,6 +25,8 @@ export interface BenchmarkMetadata {
   notes?: string
   startupContaminated?: boolean
   duplicateWindows?: number
+  overlappingWindows?: number
+  windowMode?: 'independent' | 'rolling' | 'unknown'
   excludeWarmupSamples?: number
 }
 
@@ -35,7 +38,10 @@ export interface FrameTimeStats {
   p99Ms: number
   maxMs: number
   nativeAvgFps: number
-  generatedAvgFps: number // Legacy field: estimated total displayed FPS, not measured generated-only FPS.
+  /** Estimated total displayed FPS (`nativeAvgFps * frameGenMultiplier`), NOT measured. */
+  estimatedDisplayedAvgFps: number
+  /** @deprecated Legacy alias for estimatedDisplayedAvgFps; never measured generated-only FPS. */
+  generatedAvgFps: number
   onePercentLowFps: number
   pointOnePercentLowFps: number
   stallsOver33Ms: number
@@ -52,25 +58,32 @@ export interface BenchmarkReport {
 export interface BenchmarkComparison {
   comparable: boolean
   confounders: string[]
-  deltaNativeFps: number
-  deltaOnePercentLowFps: number
-  deltaP99Ms: number
+  deltaNativeFps: number | null
+  deltaOnePercentLowFps: number | null
+  deltaP99Ms: number | null
   deltaVramPeakMb: number | null
-  summary: 'improved' | 'regressed' | 'mixed' | 'flat'
+  summary: 'improved' | 'regressed' | 'mixed' | 'flat' | 'inconclusive'
 }
 
 export function filterReproducibleFrameTimes(
   nativeFrameTimesMs: number[],
   excludeWarmupSamples = 0,
 ): { kept: number[]; excludedWarmup: number; excludedInvalid: number } {
-  const valid = nativeFrameTimesMs.filter(v => Number.isFinite(v) && v > 0 && v < 60_000)
-  const excludedInvalid = nativeFrameTimesMs.length - valid.length
+  const safe = Array.isArray(nativeFrameTimesMs) ? nativeFrameTimesMs : []
+  const valid = safe.filter(v => Number.isFinite(v) && v > 0 && v < 60_000)
+  const excludedInvalid = safe.length - valid.length
   const drop = Math.max(0, Math.min(valid.length, Math.floor(excludeWarmupSamples)))
   return {
     kept: valid.slice(drop),
     excludedWarmup: drop,
     excludedInvalid,
   }
+}
+
+function normalizeFgMultiplier(value: number | undefined): number {
+  const n = Math.round(Number(value))
+  if (!Number.isFinite(n) || n <= 1) return 1
+  return Math.min(4, n)
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -83,22 +96,25 @@ export function computeFrameTimeStats(
   nativeFrameTimesMs: number[],
   frameGenMultiplier = 1,
 ): FrameTimeStats {
-  const valid = nativeFrameTimesMs.filter(v => Number.isFinite(v) && v > 0 && v < 60_000)
+  const safe = Array.isArray(nativeFrameTimesMs) ? nativeFrameTimesMs : []
+  const valid = safe.filter(v => Number.isFinite(v) && v > 0 && v < 60_000)
   if (!valid.length) {
     return {
       samples: 0, meanMs: 0, medianMs: 0, p95Ms: 0, p99Ms: 0, maxMs: 0,
-      nativeAvgFps: 0, generatedAvgFps: 0, onePercentLowFps: 0, pointOnePercentLowFps: 0,
+      nativeAvgFps: 0, estimatedDisplayedAvgFps: 0, generatedAvgFps: 0,
+      onePercentLowFps: 0, pointOnePercentLowFps: 0,
       stallsOver33Ms: 0, stallsOver50Ms: 0, stallsOver100Ms: 0,
     }
   }
   const sorted = [...valid].sort((a, b) => a - b)
   const totalMs = valid.reduce((sum, v) => sum + v, 0)
   const meanMs = totalMs / valid.length
-  const mult = Math.max(1, Math.min(4, Math.round(frameGenMultiplier || 1)))
+  const mult = normalizeFgMultiplier(frameGenMultiplier)
   const p99 = percentile(sorted, 99)
   const p999 = percentile(sorted, 99.9)
   const round2 = (n: number) => Number(n.toFixed(2))
   const round1 = (n: number) => Number(n.toFixed(1))
+  const estimatedDisplayed = round1((1000 / meanMs) * mult)
 
   return {
     samples: valid.length,
@@ -108,7 +124,8 @@ export function computeFrameTimeStats(
     p99Ms: round2(p99),
     maxMs: round2(sorted[sorted.length - 1]),
     nativeAvgFps: round1(1000 / meanMs),
-    generatedAvgFps: round1((1000 / meanMs) * mult),
+    estimatedDisplayedAvgFps: estimatedDisplayed,
+    generatedAvgFps: estimatedDisplayed,
     onePercentLowFps: round1(p99 > 0 ? 1000 / p99 : 0),
     pointOnePercentLowFps: round1(p999 > 0 ? 1000 / p999 : 0),
     stallsOver33Ms: valid.filter(v => v > 33.33).length,
@@ -137,6 +154,8 @@ export function compareBenchmarkReports(
   candidate: BenchmarkReport,
 ): BenchmarkComparison {
   const confounders: string[] = []
+  if (baseline.stats.samples <= 0) confounders.push('Baseline has no valid frame samples')
+  if (candidate.stats.samples <= 0) confounders.push('Candidate has no valid frame samples')
   if (baseline.meta.gpu !== candidate.meta.gpu) confounders.push('GPU differs')
   if (baseline.meta.driver !== candidate.meta.driver) confounders.push('Driver differs')
   if (baseline.meta.resolution !== candidate.meta.resolution) confounders.push('Resolution differs')
@@ -145,35 +164,54 @@ export function compareBenchmarkReports(
   if (baseline.meta.upscaler !== candidate.meta.upscaler || baseline.meta.upscalerMode !== candidate.meta.upscalerMode) {
     confounders.push('Upscaler differs')
   }
+  const baseFg = normalizeFgMultiplier(baseline.meta.frameGenMultiplier)
+  const candFg = normalizeFgMultiplier(candidate.meta.frameGenMultiplier)
+  if (baseFg !== candFg) {
+    const label = (m: number) => (m <= 1 ? 'Off' : `${m}x`)
+    confounders.push(`Frame Generation differs (${label(baseFg)} vs ${label(candFg)})`)
+  }
+  if ((baseline.meta.frameGenProvider ?? '').toLowerCase() !== (candidate.meta.frameGenProvider ?? '').toLowerCase()) {
+    confounders.push('Frame Generation provider differs')
+  }
   if (baseline.meta.startupContaminated || candidate.meta.startupContaminated) {
     confounders.push('Startup/menu contamination flagged')
   }
   if ((baseline.meta.duplicateWindows ?? 0) > 0 || (candidate.meta.duplicateWindows ?? 0) > 0) {
-    confounders.push('Duplicate/overlapping telemetry windows flagged')
+    confounders.push('Duplicate telemetry windows flagged')
   }
-  if (baseline.stats.samples < 60 || candidate.stats.samples < 60) {
+  if ((baseline.meta.overlappingWindows ?? 0) > 0 || (candidate.meta.overlappingWindows ?? 0) > 0) {
+    confounders.push('Overlapping telemetry windows flagged')
+  }
+  if (baseline.meta.windowMode === 'rolling' || candidate.meta.windowMode === 'rolling') {
+    confounders.push('Rolling telemetry windows may overlap across samples')
+  }
+  if ((baseline.stats.samples > 0 && baseline.stats.samples < 60) || (candidate.stats.samples > 0 && candidate.stats.samples < 60)) {
     confounders.push('Low sample count (<60 frames)')
   }
 
+  const hasSamples = baseline.stats.samples > 0 && candidate.stats.samples > 0
   const round1 = (n: number) => Number(n.toFixed(1))
   const round2 = (n: number) => Number(n.toFixed(2))
-  const deltaNativeFps = round1(candidate.stats.nativeAvgFps - baseline.stats.nativeAvgFps)
-  const deltaOnePercentLowFps = round1(candidate.stats.onePercentLowFps - baseline.stats.onePercentLowFps)
-  const deltaP99Ms = round2(candidate.stats.p99Ms - baseline.stats.p99Ms)
+  const deltaNativeFps = hasSamples ? round1(candidate.stats.nativeAvgFps - baseline.stats.nativeAvgFps) : null
+  const deltaOnePercentLowFps = hasSamples ? round1(candidate.stats.onePercentLowFps - baseline.stats.onePercentLowFps) : null
+  const deltaP99Ms = hasSamples ? round2(candidate.stats.p99Ms - baseline.stats.p99Ms) : null
   const deltaVramPeakMb = baseline.meta.vramPeakMb != null && candidate.meta.vramPeakMb != null
     ? Math.round(candidate.meta.vramPeakMb - baseline.meta.vramPeakMb)
     : null
 
-  const fpsUp = deltaNativeFps > 1.0 && deltaOnePercentLowFps >= 0
-  const fpsDown = deltaNativeFps < -1.0 || deltaOnePercentLowFps < -1.0
-  const summary: BenchmarkComparison['summary'] =
-    fpsUp && !fpsDown ? 'improved'
+  const comparable = confounders.length === 0
+  let summary: BenchmarkComparison['summary'] = 'inconclusive'
+  if (comparable && deltaNativeFps != null && deltaOnePercentLowFps != null) {
+    const fpsUp = deltaNativeFps > 1.0 && deltaOnePercentLowFps >= 0
+    const fpsDown = deltaNativeFps < -1.0 || deltaOnePercentLowFps < -1.0
+    summary = fpsUp && !fpsDown ? 'improved'
       : fpsDown && !fpsUp ? 'regressed'
         : fpsUp && fpsDown ? 'mixed'
           : 'flat'
+  }
 
   return {
-    comparable: confounders.length === 0,
+    comparable,
     confounders,
     deltaNativeFps,
     deltaOnePercentLowFps,

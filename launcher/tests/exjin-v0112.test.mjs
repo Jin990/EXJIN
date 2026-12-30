@@ -45,16 +45,24 @@ test('telemetry.rs parses MK v0.1.12 fields, preserves missing timings as None, 
     'pub late_resources: Option<u64>',
     'pub missing_resources: Option<u64>',
     'pub residency_churn: Option<u64>',
+    'pub window_id: Option<String>',
+    'pub sample_count: u64',
+    'pub start_frame: Option<u64>',
+    'pub end_frame: Option<u64>',
+    'pub window_kind: &\'static str',
     'pub startup_likely: bool',
     'pub low_sample_count: bool',
     'pub duplicate_window: bool',
+    'pub overlapping_window: bool',
+    'pub repeated_metrics_only: bool',
     'pub reproducible_window_count: usize',
     'pub flagged_window_count: usize',
-    'parses_mk_v0112_streaming_ram_hysteresis_and_missing_timings_as_none',
-    'flags_startup_and_duplicate_windows_for_reproducibility',
+    'parses_mk_v0112_streaming_ram_hysteresis_and_preserves_measured_zero',
+    'distinguishes_repeated_metrics_from_explicit_duplicates_and_overlapping_rolling_windows',
   ]) {
     assert.ok(telRs.includes(token), `telemetry.rs missing ${token}`)
   }
+  assert.match(telRs, /\} else if !has_breakdown \{\s*"Unavailable"\.to_owned\(\)/, 'missing breakdown fields must not classify as Balanced')
 })
 
 test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hygiene banners, and lifecycle badges', () => {
@@ -69,6 +77,9 @@ test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hy
     'GPU residency (n · avg / max)',
     'Late / missing / churn resources',
     'Window hygiene:',
+    'not proof of a duplicate window',
+    'overlapping frame bounds',
+    'Array.isArray(w.appliedActions)',
     'Advisory only',
     'Experimental',
     'Restart required',
@@ -130,27 +141,15 @@ test('hardware-advisor covers 4GB, RTX 3050 vs 4050 6GB, 8GB, 10-12GB, 16GB+, RA
   )
   assert.equal(caps12.budgetSource, 'driver-reported')
   assert.equal(caps12.estimatedUsableBudgetGiB, 10.5)
+  assert.equal(buildAdvisorRecommendation(undefined, {}, {}), null)
 })
 
-test('diagnostics-bench filters warmup samples and flags startup, duplicate, and low-sample confounders', () => {
+test('diagnostics-bench flags FG Off vs 2x, treats empty/non-comparable runs as inconclusive, and flags overlapping/rolling windows', () => {
   const filtered = filterReproducibleFrameTimes([200, 180, -1, 16.5, 16.8, 17.0], 2)
   assert.deepEqual(filtered, { kept: [16.5, 16.8, 17.0], excludedWarmup: 2, excludedInvalid: 1 })
+  assert.deepEqual(filterReproducibleFrameTimes(null, 2), { kept: [], excludedWarmup: 0, excludedInvalid: 0 })
 
-  const base = createBenchmarkReport({
-    exjinVersion: '0.1.11',
-    workload: 'scene-a',
-    authorized: true,
-    gpu: 'RTX 3050',
-    driver: '566.14',
-    resolution: '1920x1080',
-    consoleProfile: 'series-s',
-    upscaler: 'dlss',
-    upscalerMode: 'performance',
-    frameGenMultiplier: 1,
-    startupContaminated: true,
-    duplicateWindows: 1,
-  }, Array.from({ length: 40 }, () => 20))
-  const cand = createBenchmarkReport({
+  const common = {
     exjinVersion: '0.1.12',
     workload: 'scene-a',
     authorized: true,
@@ -160,21 +159,53 @@ test('diagnostics-bench filters warmup samples and flags startup, duplicate, and
     consoleProfile: 'series-s',
     upscaler: 'dlss',
     upscalerMode: 'performance',
-    frameGenMultiplier: 1,
-  }, Array.from({ length: 40 }, () => 18))
+  }
+  const samples80 = Array.from({ length: 80 }, () => 20)
 
-  const cmp = compareBenchmarkReports(base, cand)
-  assert.equal(cmp.comparable, false)
-  assert.ok(cmp.confounders.includes('Startup/menu contamination flagged'))
-  assert.ok(cmp.confounders.includes('Duplicate/overlapping telemetry windows flagged'))
-  assert.ok(cmp.confounders.includes('Low sample count (<60 frames)'))
+  // Defect 1: FG off vs FG 2x must NOT be comparable and must be inconclusive.
+  const fgOff = createBenchmarkReport({ ...common, frameGenMultiplier: 1 }, samples80)
+  const fg2x = createBenchmarkReport({ ...common, frameGenMultiplier: 2 }, samples80)
+  assert.equal(fg2x.stats.nativeAvgFps, 50)
+  assert.equal(fg2x.stats.estimatedDisplayedAvgFps, 100)
+  const fgCmp = compareBenchmarkReports(fgOff, fg2x)
+  assert.equal(fgCmp.comparable, false)
+  assert.equal(fgCmp.summary, 'inconclusive')
+  assert.ok(fgCmp.confounders.some(c => /Frame Generation differs/i.test(c)))
+
+  // Defect 2: Empty baseline vs valid candidate must be inconclusive with null deltas, NEVER 'improved'.
+  const emptyBase = createBenchmarkReport({ ...common, frameGenMultiplier: 1 }, [])
+  const validCand = createBenchmarkReport({ ...common, frameGenMultiplier: 1 }, Array.from({ length: 80 }, () => 16))
+  const emptyCmp = compareBenchmarkReports(emptyBase, validCand)
+  assert.equal(emptyCmp.comparable, false)
+  assert.equal(emptyCmp.summary, 'inconclusive')
+  assert.equal(emptyCmp.deltaNativeFps, null)
+  assert.equal(emptyCmp.deltaOnePercentLowFps, null)
+  assert.equal(emptyCmp.deltaP99Ms, null)
+
+  // Defect 4: Rolling / overlapping windows must be flagged non-comparable & inconclusive.
+  const rollingA = createBenchmarkReport({ ...common, frameGenMultiplier: 1, windowMode: 'rolling', overlappingWindows: 1 }, samples80)
+  const rollingB = createBenchmarkReport({ ...common, frameGenMultiplier: 1, windowMode: 'independent' }, Array.from({ length: 80 }, () => 15))
+  const rollCmp = compareBenchmarkReports(rollingA, rollingB)
+  assert.equal(rollCmp.comparable, false)
+  assert.equal(rollCmp.summary, 'inconclusive')
+  assert.ok(rollCmp.confounders.some(c => /Overlapping telemetry windows/i.test(c)))
+  assert.ok(rollCmp.confounders.some(c => /Rolling telemetry windows/i.test(c)))
+
+  // True valid independent comparison with identical FG config still reports improved.
+  const baseValid = createBenchmarkReport({ ...common, frameGenMultiplier: 1, windowMode: 'independent' }, samples80)
+  const candValid = createBenchmarkReport({ ...common, frameGenMultiplier: 1, windowMode: 'independent' }, Array.from({ length: 80 }, () => 16))
+  const okCmp = compareBenchmarkReports(baseValid, candValid)
+  assert.equal(okCmp.comparable, true)
+  assert.equal(okCmp.summary, 'improved')
+  assert.ok(okCmp.deltaNativeFps > 0)
 })
 
-test('settings-validator flags explicit visual/streaming overrides replacing Console Default', () => {
+test('settings-validator flags explicit visual/streaming overrides replacing Console Default and saves guards non-array IPC', () => {
   const report = validateConfiguration({
     values: {
       timecycle_quality: 'high',
       texture_streaming_quality: 'high',
+      tree_quality: 'high',
       gamma: '18',
       vignette: 'off',
     },
@@ -182,7 +213,11 @@ test('settings-validator flags explicit visual/streaming overrides replacing Con
   })
   const hit = report.findings.find(f => f.id === 'visual-streaming-overrides-active')
   assert.ok(hit)
-  assert.deepEqual(hit.keys, ['timecycle_quality', 'texture_streaming_quality', 'gamma', 'vignette'])
+  assert.deepEqual(hit.keys, ['timecycle_quality', 'texture_streaming_quality', 'tree_quality', 'gamma', 'vignette'])
+  assert.match(hit.explanation, /no defect is asserted/i)
+
+  const savesTs = read('../src/pages/saves.ts')
+  assert.match(savesTs, /Array\.isArray\(found\) \? found : \[\]/)
 })
 
 test('updater production pinning, cache retirement, and dashboard read-only contract stay intact', () => {

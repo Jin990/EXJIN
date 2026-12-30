@@ -110,9 +110,16 @@ interface TelemetryWindow {
   pendingTextureUpgrades?: number | null
   geometryUploadedMb?: number | null
   windowIndex?: number
+  windowId?: string | null
+  sampleCount?: number
+  startFrame?: number | null
+  endFrame?: number | null
+  windowKind?: string
   startupLikely?: boolean
   lowSampleCount?: boolean
   duplicateWindow?: boolean
+  overlappingWindow?: boolean
+  repeatedMetricsOnly?: boolean
   bottleneck: string
   advisoryMode: string | null
 }
@@ -350,7 +357,7 @@ function renderTelemetryBody(): string {
     metricRow('GPU Execution Time', w.gpuExecMs != null ? `${msOrNa(w.gpuExecMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
-    metricRow(t('Bottleneck'), esc(w.bottleneck)),
+    metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
     metricRow(t('VRAM Peak / Budget Min'), w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : na()),
     metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
     metricRow(t('FG Overhead (Actual)'), taggedMb(w.fgMeasuredOverheadMb, 'measured')),
@@ -382,12 +389,14 @@ function renderTelemetryBody(): string {
         </div>
       </div>
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
-      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate).</div>` : ''}
-      ${w?.startupLikely || w?.lowSampleCount || w?.duplicateWindow ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup-likely' : '', w.lowSampleCount ? 'low-sample (<60 frames)' : '', w.duplicateWindow ? 'duplicate/overlapping' : ''].filter(Boolean).join(', ')}.</p>` : ''}
+      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping).</div>` : ''}
+      ${w?.startupLikely || w?.lowSampleCount || w?.duplicateWindow || w?.overlappingWindow ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : ''].filter(Boolean).join(', ')}.</p>` : ''}
+      ${w?.repeatedMetricsOnly ? `<p class="cc-muted">Note: identical consecutive metrics without explicit window ID/bounds — not proof of a duplicate window.</p>` : ''}
+      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}</p>` : ''}
       ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
       ${w ? `<div class="cc-grid">${rows}</div>
-        ${w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
+        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
         : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
     </div>
