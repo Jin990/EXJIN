@@ -157,6 +157,22 @@ interface TelemetryWindow {
   framePacingEffective?: string | null
   internalVramMb?: number | null
   windowPhase?: string | null
+  // MK 8164eb6 true DXGI adapter-wide LOCAL VRAM usage, budget, and physical dedicated capacity
+  adapterVramUsedMb?: number | null
+  adapterVramBudgetMb?: number | null
+  adapterVramDedicatedMb?: number | null
+  // MK 8164eb6 GPU span overflow / skipped-list split (distinct from contention drops)
+  gpuExecOverflowDrops?: number | null
+  gpuExecSkippedLists?: number | null
+  // MK 8164eb6 XeSS FG PresentStatus raw measured counters (separate from derived FPS)
+  xefgPresents?: number | null
+  xefgUntagged?: number | null
+  xefgPauses?: number | null
+  xefgFailed?: number | null
+  xefgSleepMs?: number | null
+  xefgSleepMaxMs?: number | null
+  xefgLastResult?: number | null
+  xefgLastEnabled?: boolean | null
 }
 
 interface SessionTelemetrySnapshot {
@@ -359,6 +375,9 @@ function buildAdvisorContext() {
       windowPhase: w.windowPhase ?? null,
       framePacingEffective: w.framePacingEffective ?? null,
       internalVramMb: w.internalVramMb ?? null,
+      adapterVramUsedMb: w.adapterVramUsedMb ?? null,
+      adapterVramBudgetMb: w.adapterVramBudgetMb ?? null,
+      adapterVramDedicatedMb: w.adapterVramDedicatedMb ?? null,
     } : null,
   }
 }
@@ -378,10 +397,6 @@ function bytesOrNa(bytes: number | null | undefined): string {
 function msOrNa(val: number | null | undefined, digits = 1): string {
   if (val == null || !Number.isFinite(val)) return na()
   return `${val.toFixed(digits)} ms`
-}
-
-function lcBadge(kind: 'active' | 'advisory' | 'experimental' | 'restart' | 'unsupported', label: string): string {
-  return `<span class="cc-lc ${kind}">${esc(label)}</span>`
 }
 
 function taggedMb(val: number | null | undefined, source: 'measured' | 'estimated'): string {
@@ -506,23 +521,7 @@ function renderTelemetryBody(): string {
   const residencyText = w && (w.residencyCount != null || w.residencyAvgMs != null || w.residencyMaxMs != null)
     ? `${w.residencyCount ?? '—'} · ${w.residencyAvgMs != null ? w.residencyAvgMs.toFixed(2) : '—'} / ${w.residencyMaxMs != null ? w.residencyMaxMs.toFixed(2) : '—'} ms`
     : na()
-  const policyBadge = runtimePrefs.adaptivePolicy === 'experimental'
-    ? lcBadge('experimental', 'Experimental')
-    : runtimePrefs.adaptivePolicy === 'observe'
-      ? lcBadge('advisory', 'Advisory only')
-      : lcBadge('active', 'Active')
-  const transMode = runtimePrefs.translationMode ?? 'inherit'
-  const transBadge = transMode === 'deferred' || transMode === 'auto'
-    ? lcBadge('experimental', 'Experimental')
-    : lcBadge('active', 'Active')
-
-  const savedFramePacing = state.values.frame_pacing ?? 'default'
-  const savedFrameRate = state.values.frame_rate ?? 'default'
-  const savedVsync = state.values.vsync ?? 'default'
-  const savedReflex = state.values.reflex ?? 'default'
-  const savedFgActive = Boolean(state.values.frame_generation && !['default', 'off'].includes(state.values.frame_generation))
   const reqPacingMode: FramePacingModeId = runtimePrefs.framePacingMode ?? 'default'
-  const telemetryWillRun = runtimePrefs.telemetryEnabled || runtimePrefs.adaptivePolicy !== 'off'
   const effectivePolicyTag = w?.advisoryMode
     ? `${esc(w.advisoryMode)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
     : na()
@@ -533,9 +532,13 @@ function renderTelemetryBody(): string {
       ? `${esc(effectivePacingDecoded)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
       : na()
 
-  const gpuApprox = w?.gpuExecMode === 'list_span_approx' || w?.gpuExecAlignment === 'landed_window'
+  const gpuApprox = w?.gpuExecMode === 'list_span_approx'
+    || w?.gpuExecAlignment === 'landed_window'
+    || w?.gpuExecAlignment === 'recorded_frame_landed_window'
   const gpuIncomplete = !!w?.gpuExecIncomplete
     || (w?.gpuExecContentionDrops ?? 0) > 0
+    || (w?.gpuExecOverflowDrops ?? 0) > 0
+    || (w?.gpuExecSkippedLists ?? 0) > 0
     || (w?.gpuExecDroppedSpans ?? 0) > 0
     || (w?.droppedSamples ?? 0) > 0
     || !!w?.timingIncomplete
@@ -549,7 +552,7 @@ function renderTelemetryBody(): string {
   }
   const coverageInfo = formatCoveragePct(w?.gpuExecCoveragePct)
   const gpuSpanDetail = (() => {
-    if (w?.gpuExecSpanCount == null && w?.gpuExecDroppedSpans == null && w?.gpuExecContentionDrops == null && w?.gpuExecCoveragePct == null) return na()
+    if (w?.gpuExecSpanCount == null && w?.gpuExecDroppedSpans == null && w?.gpuExecContentionDrops == null && w?.gpuExecOverflowDrops == null && w?.gpuExecSkippedLists == null && w?.gpuExecCoveragePct == null) return na()
     const parts: string[] = []
     if (w?.gpuExecSpanCount != null) parts.push(`${w.gpuExecSpanCount} spans`)
     if (w?.gpuExecCoveragePct != null) {
@@ -557,13 +560,17 @@ function renderTelemetryBody(): string {
         ? `<small class="cc-src-tag warn">${esc(coverageInfo.text)}</small>`
         : `${esc(coverageInfo.text)} frame coverage`)
     }
-    if (w?.gpuExecDroppedSpans != null) parts.push(`${w.gpuExecDroppedSpans} dropped`)
+    if (w?.gpuExecOverflowDrops != null) parts.push(`${w.gpuExecOverflowDrops} overflow`)
     if (w?.gpuExecContentionDrops != null) parts.push(`${w.gpuExecContentionDrops} contention`)
+    if (w?.gpuExecSkippedLists != null) parts.push(`${w.gpuExecSkippedLists} skipped lists`)
+    if (w?.gpuExecDroppedSpans != null) parts.push(`${w.gpuExecDroppedSpans} dropped`)
     if (w?.gpuExecMinFrame != null && w?.gpuExecMaxFrame != null) parts.push(`frames ${w.gpuExecMinFrame}–${w.gpuExecMaxFrame}`)
     if (gpuIncomplete) parts.push('<small class="cc-src-tag warn">Incomplete</small>')
     return parts.join(' · ')
   })()
 
+  const measuredOrHist = (valHtml: string) =>
+    telemetrySnap?.isStale ? `${valHtml} <small class="cc-src-tag hist">Historical</small>` : valHtml
   const lowFpsText = w && (w.low1Fps != null || w.low01Fps != null)
     ? `${w.low1Fps != null ? w.low1Fps.toFixed(1) : '—'} / ${w.low01Fps != null ? w.low01Fps.toFixed(1) : '—'} <small class="cc-src-tag">${esc(t('Measured'))}</small>`
     : na()
@@ -572,21 +579,59 @@ function renderTelemetryBody(): string {
     : w && Number.isFinite(w.nativeFps) && w.nativeFps > 0
       ? `${(1000 / w.nativeFps).toFixed(2)} ms <small class="cc-src-tag est">Estimated</small>`
       : na()
-  const measuredOrHist = (valHtml: string) =>
-    telemetrySnap?.isStale ? `${valHtml} <small class="cc-src-tag hist">Historical</small>` : valHtml
-  const pcHeap = runtimePrefs.pcHeapMb ?? 'auto'
-  const rows = w ? [
+
+  // Strictly separate physical capacity, DXGI adapter LOCAL memory, legacy title pool, tracked pool, and shared NON_LOCAL memory.
+  const dxgiAdapterText = w?.adapterVramUsedMb != null
+    ? measuredOrHist(`${w.adapterVramUsedMb} / ${w.adapterVramBudgetMb ?? '—'} MiB <small class="cc-src-tag">${esc(t('Measured'))}</small>`)
+    : na()
+  const physDedicatedText = w?.adapterVramDedicatedMb != null
+    ? `${w.adapterVramDedicatedMb} MiB <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+    : state.hardware?.vramBytes
+      ? `${Math.round(state.hardware.vramBytes / (1024 * 1024))} MiB <small class="cc-src-tag">Hardware</small>`
+      : na()
+  const legacyPoolText = w?.vramPeakMb != null
+    ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag hist">Legacy pool</small>`
+    : na()
+  const streamingStatusText = w && (w.lateResources != null || w.missingResources != null || w.storageQueueWaiting != null || w.pendingTextureUpgrades != null)
+    ? `${(w.lateResources ?? 0) + (w.missingResources ?? 0) > 0 ? 'Active pressure' : 'Steady'} · ${w.pendingTextureUpgrades ?? 0} pending`
+    : na()
+  const xefgCountsText = w && (w.xefgPresents != null || w.xefgUntagged != null || w.xefgPauses != null || w.xefgFailed != null)
+    ? `${w.xefgPresents ?? '—'} presents · ${w.xefgUntagged ?? '—'} untagged · ${w.xefgPauses ?? '—'} pauses · ${w.xefgFailed ?? '—'} failed <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+    : na()
+  const xefgSleepText = w && (w.xefgSleepMs != null || w.xefgSleepMaxMs != null)
+    ? `${w.xefgSleepMs != null ? w.xefgSleepMs.toFixed(2) : '—'} / ${w.xefgSleepMaxMs != null ? w.xefgSleepMaxMs.toFixed(2) : '—'} ms <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+    : na()
+  const xefgStateText = w && (w.xefgLastEnabled != null || w.xefgLastResult != null)
+    ? `enabled=${w.xefgLastEnabled == null ? 'unknown' : String(w.xefgLastEnabled)} · result=${w.xefgLastResult ?? 'unknown'}`
+    : na()
+
+  const summaryRows = w ? [
     metricRow(t('Native FPS'), Number.isFinite(w.nativeFps) ? measuredOrHist(`${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
-    metricRow(t('Generated FPS'), w.generatedFps != null ? measuredOrHist(`${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
-    metricRow(t('Displayed FPS'), w.displayedFps != null ? measuredOrHist(`${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
+    metricRow(t('Generated FPS'), w.generatedFps != null ? measuredOrHist(`${w.generatedFps.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
+    metricRow(t('Displayed FPS'), w.displayedFps != null ? measuredOrHist(`${w.displayedFps.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
+    metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
+    metricRow('DXGI Adapter VRAM (Used / Budget)', dxgiAdapterText),
+    metricRow('Physical Dedicated VRAM', physDedicatedText),
+    metricRow('Shared GPU Memory (NON_LOCAL)', taggedMb(w.sharedGpuMemMb, 'measured')),
+    metricRow('RAM / Commit Free Min', `${w.ramFreeMinMb != null ? `${w.ramFreeMinMb} MiB` : '—'} / ${w.commitFreeMinMb != null ? `${w.commitFreeMinMb} MiB` : '—'}`),
+    metricRow('Streaming Status', streamingStatusText),
+    metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
+  ].join('') : ''
+
+  const detailRows = w ? [
     metricRow('1% / 0.1% Low FPS', lowFpsText),
     metricRow('Average Frame Time', avgFrameText),
-    metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
     metricRow('Dominant Spike Cause', w.dominantSpikeCause ? esc(w.dominantSpikeCause) : na()),
     metricRow('Window Phase / Event Tag', w.windowPhase ? `<code>${esc(w.windowPhase)}</code>` : `<span class="cc-na">Unavailable (awaiting event tags)</span>`),
-    metricRow('Frame Pacing (Requested / Effective)', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}${w.framePacingMode && w.framePacingMode !== reqPacingMode ? ` <small class="cc-src-tag hist">Session mode: ${esc(w.framePacingMode)}</small>` : ''}`),
+    metricRow('Frame Pacing (Requested / Effective)', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`),
+    metricRow('Legacy Title Pool (NOT DXGI)', legacyPoolText),
+    metricRow('Internal Pool Allocations (Tracked)', taggedMb(w.internalVramMb, 'measured')),
+    metricRow('Process Working Set / Commit', `${w.processWorkingSetMb != null ? `${w.processWorkingSetMb} MiB` : '—'} / ${w.processCommitMb != null ? `${w.processCommitMb} MiB` : '—'}`),
+    metricRow('XeSS FG PresentStatus (raw counts)', xefgCountsText),
+    metricRow('XeLL Sleep (avg / max)', xefgSleepText),
+    metricRow('XeSS FG Last State / Result', xefgStateText),
     metricRow('CPU Inline / Sleep / Close Delay', (w.thinInlineMs != null || w.thinSleepMs != null || w.thinCloseMs != null)
       ? `${w.thinInlineMs != null ? w.thinInlineMs.toFixed(2) : '—'} / ${w.thinSleepMs != null ? w.thinSleepMs.toFixed(2) : '—'} / ${w.thinCloseMs != null ? w.thinCloseMs.toFixed(2) : '—'} ms <small class="cc-src-tag">${esc(t('Measured'))}</small>`
       : na()),
@@ -595,21 +640,12 @@ function renderTelemetryBody(): string {
       : na()),
     metricRow('Graphics Exec (GPU)', execTag(w.gpuExecMs)),
     metricRow('Compute Exec (GPU)', execTag(w.computeExecMs)),
-    metricRow('GPU Timestamp Dropped Spans', w.gpuExecDroppedSpans != null ? `${w.gpuExecDroppedSpans}${w.gpuExecDroppedSpans > 0 ? ' <small class="cc-src-tag warn">Incomplete</small>' : ''}` : na()),
     metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Residency Wait (Window)', w.residencyMs != null ? `${msOrNa(w.residencyMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
-    metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
-    metricRow('Adapter VRAM Peak / Budget Min (DXGI)', w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
-    metricRow('Internal Pool Allocations (Tracked)', taggedMb(w.internalVramMb, 'measured')),
-    metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
     metricRow(t('FG Overhead (Actual)'), taggedMb(w.fgMeasuredOverheadMb, 'measured')),
     metricRow(t('FG Reserve (Budget)'), taggedMb(w.fgReservedBudgetMb, 'estimated')),
-    metricRow('Process Working Set', taggedMb(w.processWorkingSetMb, 'measured')),
-    metricRow('Process Commit', taggedMb(w.processCommitMb, 'measured')),
-    metricRow(t('RAM Free Min'), taggedMb(w.ramFreeMinMb, 'measured')),
-    metricRow(t('Commit Free Min'), taggedMb(w.commitFreeMinMb, 'measured')),
     metricRow(t('Pressure Max / Raises / Recoveries'), `${w.pressureMax} / ${w.raises} / ${w.recoveries}`),
     metricRow('Dropped / Pulse Overhead', `${w.droppedSamples ?? '—'} / ${w.pulseOverheadUs != null ? `${w.pulseOverheadUs} µs` : '—'}`),
     metricRow('RAM Preload Skips / Recoveries', w.preloadRamSkipped != null || w.preloadRamRecoveries != null ? `${w.preloadRamSkipped ?? '—'} / ${w.preloadRamRecoveries ?? '—'}` : na()),
@@ -632,123 +668,50 @@ function renderTelemetryBody(): string {
           <button type="button" class="btn sm" data-cc-action="export-diag" ${busy ? 'disabled' : ''}>${tx('Export diagnostics')}</button>
         </div>
       </div>
-      <div class="cc-prov-row" aria-label="Data provenance legend">
-        <span>Data provenance:</span>
-        <small class="cc-src-tag">Measured</small>
-        <small class="cc-src-tag est">Estimated</small>
-        <small class="cc-src-tag hist">Historical</small>
-        <small class="cc-src-tag warn">Incomplete</small>
-        <span class="cc-na">Unavailable</span>
-      </div>
-      ${telemetrySnap?.translationProfileDistrusted ? `<div class="cc-banner warn" role="status">Translation-profile distrust active${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''}: runtime is using source-bound shader cache keys. Log deduplication does <strong>not</strong> repair a distrusted profile.</div>` : ''}
+      ${telemetrySnap?.translationProfileDistrusted ? `<div class="cc-banner warn" role="status">Translation-profile distrust active${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''}: runtime is using source-bound shader cache keys.</div>` : ''}
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
-      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping / unverified).</div>` : ''}
-      ${w && (w.startupLikely || w.lowSampleCount || w.duplicateWindow || w.overlappingWindow || gpuIncomplete) ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : '', gpuIncomplete ? 'incomplete timing/dropped spans' : ''].filter(Boolean).join(', ')}.</p>` : ''}
-      ${w?.repeatedMetricsOnly ? `<p class="cc-muted">Note: identical consecutive metrics without explicit window ID/bounds — not proof of a duplicate window.</p>` : ''}
-      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>` : ''}
-      ${w && (w.nativeFps < 24 || (w.presentMs != null && w.presentMs >= 10) || (w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512) || (w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024)) ? `
+      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / loading / low-sample / duplicate / overlapping).</div>` : ''}
+      ${w && (w.nativeFps < 24 || (w.presentMs != null && w.presentMs >= 10) || (w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024)) ? `
         <div class="cc-banner warn" role="status">
           ${[
-            w.nativeFps < 24 ? `Low native FPS (${w.nativeFps.toFixed(1)}): check pacing/pressure before enabling Frame Generation.` : '',
+            w.nativeFps < 24 ? `Low native FPS (${w.nativeFps.toFixed(1)}): check pacing before enabling Frame Generation.` : '',
             w.presentMs != null && w.presentMs >= 10 ? `Elevated presentation wait (${w.presentMs.toFixed(2)} ms).` : '',
-            w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512 ? `Observed shared GPU memory (${w.sharedGpuMemMb} MiB) — verify dedicated VRAM vs budget before assuming overflow.` : '',
             w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024 ? `Critical physical RAM headroom (${w.ramFreeMinMb} MiB free).` : '',
           ].filter(Boolean).join(' ')}
         </div>` : ''}
-      ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
-      <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
       ${historyChart.html}
-      ${w ? `<div class="cc-grid">${rows}</div>
-        <p class="cc-muted">Adapter VRAM values reflect driver/DXGI measurements, not internal pool estimates. ${gpuApprox ? 'GPU command-list span timings (<code>list_span_approx</code> / <code>landed_window</code>) are approximate and can land 1–2 frames late — not exact per-pass GPU timers. ' : ''}Graphics/compute GPU times are marked Incomplete whenever spans or samples are dropped.</p>
-        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
-        : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
+      ${w ? `<div class="cc-grid">${summaryRows}</div>`
+        : `<div class="cc-empty">No telemetry loaded yet. Enable EXJIN Pulse telemetry in Advanced Test Settings to record diagnostics.</div>`}
+      ${w ? `
+      <details class="cc-details">
+        <summary>Detailed diagnostics &amp; raw counters</summary>
+        <div class="cc-prov-row" aria-label="Data provenance legend">
+          <span>Provenance:</span>
+          <small class="cc-src-tag">Measured</small>
+          <small class="cc-src-tag est">Derived / Est.</small>
+          <small class="cc-src-tag hist">Historical</small>
+          <small class="cc-src-tag warn">Incomplete</small>
+          <span class="cc-na">Unavailable</span>
+        </div>
+        <p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>
+        ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
+        <div class="cc-grid">${detailRows}</div>
+        <p class="cc-muted">Nonzero shared GPU memory (NON_LOCAL) alone is not proof of VRAM overflow. Legacy <code>vram_peak_mb</code> / <code>vram_budget_min_mb</code> reflect internal title pool readings, not DXGI adapter memory. Generated and Displayed FPS are derived strictly from measured XeSS <code>PresentStatus</code> ratios when active.</p>
+        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}
+      </details>` : ''}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
     </div>
-    <div class="cc-card">
+    <div class="cc-card cc-readonly-summary">
       <div class="cc-card-head">
-        <h3>Frame Pacing &amp; Sync</h3>
-        <button type="button" class="btn sm ghost" id="cc-reset-pacing" data-cc-action="reset-pacing-defaults" ${busy ? 'disabled' : ''}>Reset to defaults</button>
+        <h3>Runtime Test Configuration</h3>
+        <button type="button" class="btn sm primary" id="cc-open-advanced-test" data-cc-action="open-advanced-test">Open Advanced Test Settings</button>
       </div>
-      <div class="cc-field">
-        <label for="cc-frame-pacing-mode">Frame Pacing Mode (<code>EXJIN_FRAME_PACING_MODE</code> · requested: <code>${esc(reqPacingMode)}</code>) <span class="cc-lc-row">${reqPacingMode === 'adaptive' ? lcBadge('experimental', 'Experimental') : lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
-        <select class="input" id="cc-frame-pacing-mode" ${busy ? 'disabled' : ''}>
-          <option value="default"${reqPacingMode === 'default' ? ' selected' : ''}>Default (baseline — upstream pacer untouched)</option>
-          <option value="balanced"${reqPacingMode === 'balanced' ? ' selected' : ''}>Balanced (flip pacer + present gate; yields to FG / Reflex limit)</option>
-          <option value="low_latency"${reqPacingMode === 'low_latency' ? ' selected' : ''}>Low Latency (disable hold/gate; 2-buffer hint when FG off)</option>
-          <option value="adaptive"${reqPacingMode === 'adaptive' ? ' selected' : ''}>Experimental Adaptive (yield hold on Present/GPU bound via telemetry)</option>
-        </select>
-        <p class="cc-muted">Runtime-backed modes. Applies next game launch. Never changes graphics quality.</p>
-      </div>
-      ${reqPacingMode === 'adaptive' && !telemetryWillRun ? `<div class="cc-banner warn" role="status">Experimental Adaptive requires <code>EXJIN_TELEMETRY=1</code> or <code>EXJIN_MODE=observe|experimental</code> — otherwise runtime falls back to <code>fallback_missing_telemetry</code>.</div>` : ''}
-      ${reqPacingMode === 'adaptive' && savedFramePacing === 'off' ? `<div class="cc-banner warn" role="status">Smooth frame pacing (<code>frame_pacing</code>) is Off — Adaptive will report <code>adaptive_base_off</code> and leave holding disabled.</div>` : ''}
-      ${(reqPacingMode === 'balanced' || reqPacingMode === 'adaptive') && savedFgActive ? `<div class="cc-banner warn" role="status">Frame Generation is active — runtime automatically yields blocking-flip holding (<code>yielded_to_fg</code>) to avoid conflicting limiters.</div>` : ''}
-      ${reqPacingMode === 'low_latency' ? `<p class="cc-muted">Compatibility: 2 swap-chain buffer hint applies only when Frame Generation is off and neither Streamline nor <code>LARP_SWAPCHAIN_BUFFERS</code> overrides buffer depth.</p>` : ''}
-      <div class="cc-field">
-        <label for="cc-frame-pacing">Smooth frame pacing (<code>frame_pacing</code> · requested: <code>${esc(savedFramePacing)}</code>) <span class="cc-lc-row">${lcBadge('active', 'Active · Live')}</span></label>
-        <select class="input" id="cc-frame-pacing" ${busy ? 'disabled' : ''}>
-          <option value="default"${savedFramePacing === 'default' ? ' selected' : ''}>Default (On — runtime smooth frame pacer)</option>
-          <option value="on"${savedFramePacing === 'on' ? ' selected' : ''}>On (keep frames evenly spaced below cap)</option>
-          <option value="off"${savedFramePacing === 'off' ? ' selected' : ''}>Off (lowest pacing delay; may alternate short/long frames)</option>
-        </select>
-        <p class="cc-muted">Applies live via <code>settings.ini [picture]</code>. If <code>LARP_FRAME_PACING</code> is set externally in the environment, the runtime locks this setting to the environment value.</p>
-      </div>
+      <p class="cc-muted">Control Center is read-only. Manage telemetry, frame pacing mode, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
       <div class="cc-grid">
-        ${metricRow('Effective Pacing State', effectivePacingTag)}
-        ${metricRow('FPS Cap (frame_rate)', esc(savedFrameRate))}
-        ${metricRow('VSync / Reflex', `${esc(savedVsync)} / ${esc(savedReflex)}`)}
-        ${metricRow('EXJIN_MODE (Requested / Runtime)', `<code>${esc(runtimePrefs.adaptivePolicy)}</code> · ${effectivePolicyTag}`)}
-      </div>
-      <div class="cc-contract-table" aria-label="Frame-pacing mode runtime contract status">
-        ${FRAME_PACING_CONTRACT.map(entry => `
-          <div class="cc-contract-row">
-            <strong>${esc(entry.modeName)}</strong>
-            <span>${entry.experimental ? lcBadge('experimental', 'Experimental') : entry.status === 'supported' ? lcBadge('active', 'Supported') : lcBadge('unsupported', 'Unsupported')}</span>
-            <span><code>${esc(entry.runtimeKey)}</code> — ${esc(entry.effectiveBehavior)} ${esc(entry.note)}</span>
-          </div>`).join('')}
-      </div>
-    </div>
-    <div class="cc-card">
-      <h3>${tx('Runtime Telemetry Opt-In')}</h3>
-      <p class="cc-muted">Controls map strictly to verified runtime consumers. Defaults stay Safe / Off / Auto and apply on the next game launch.</p>
-      <label class="cc-check">
-        <input type="checkbox" id="cc-pref-telemetry" ${runtimePrefs.telemetryEnabled ? 'checked' : ''}>
-        <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></span>
-      </label>
-      <div class="cc-field">
-        <label for="cc-pref-policy"><code>EXJIN_MODE</code> (Scheduling &amp; memory policy) <span class="cc-lc-row">${policyBadge}${lcBadge('restart', 'Restart required')}</span></label>
-        <select class="input" id="cc-pref-policy">
-          <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
-          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (observation-only logging)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve, read_pool_trimmed and memory caps)</option>
-        </select>
-      </div>
-      <div class="cc-field">
-        <label for="cc-pref-heap">PC Buffer Heap (<code>EXJIN_PC_HEAP_MB</code> · requested: <code>${esc(pcHeap)}</code>) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
-        <select class="input" id="cc-pref-heap">
-          <option value="auto"${pcHeap === 'auto' ? ' selected' : ''}>Auto (baseline sizing; Experimental may reduce ReadBack/Shared heaps)</option>
-          <option value="32"${pcHeap === '32' ? ' selected' : ''}>32 MiB (lowest host commit overhead)</option>
-          <option value="64"${pcHeap === '64' ? ' selected' : ''}>64 MiB (balanced)</option>
-          <option value="128"${pcHeap === '128' ? ' selected' : ''}>128 MiB (high headroom)</option>
-        </select>
-      </div>
-      <div class="cc-field">
-        <label for="cc-pref-translation">Command-list translation (A/B testing) <span class="cc-lc-row">${transBadge}${lcBadge('restart', 'Restart required')}</span></label>
-        <select class="input" id="cc-pref-translation">
-          <option value="inherit"${transMode === 'inherit' ? ' selected' : ''}>Runtime default (direct unless externally overridden)</option>
-          <option value="direct"${transMode === 'direct' ? ' selected' : ''}>Direct</option>
-          <option value="deferred"${transMode === 'deferred' ? ' selected' : ''}>Deferred (experimental comparison)</option>
-          <option value="auto"${transMode === 'auto' ? ' selected' : ''}>Auto (experimental comparison)</option>
-        </select>
-        <p class="cc-muted">Applies next game launch. Keep graphics settings identical when comparing modes.</p>
-      </div>
-      <div class="cc-field">
-        <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
-        <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
-      </div>
-      <p class="cc-muted">Resource Budget Coordinator: active in Experimental only (tighten-only upload spares and ReadBack/Shared heap caps). ${lcBadge('advisory', 'Advisory only')} Preload recommendation · Deadline-Aware Streaming Planner (not connected to storage queue).</p>
-      <p class="cc-muted">Unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (only untested <code>lens_flares_screen_res_div_exponent</code> BrightPass &le;270px resolution shift exists — NOT intensity; gamma is not substituted).</p>
-      <div class="cc-actions">
-        <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
+        ${metricRow('Telemetry', runtimePrefs.telemetryEnabled ? 'On (next launch)' : 'Off (default)')}
+        ${metricRow('Adaptive Policy', `<code>${esc(runtimePrefs.adaptivePolicy)}</code> · ${effectivePolicyTag}`)}
+        ${metricRow('Frame Pacing Mode', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`)}
+        ${metricRow('PC Buffer Heap / Translation', `<code>${esc(runtimePrefs.pcHeapMb ?? 'auto')}</code> / <code>${esc(runtimePrefs.translationMode ?? 'inherit')}</code>`)}
       </div>
     </div>`
 }
@@ -1148,41 +1111,9 @@ async function runControlCenterAction(action: string): Promise<void> {
     paintControlCenter()
     return
   }
-  if (action === 'save-prefs') {
-    try {
-      const clampedWindow = Math.max(30, Math.min(3600, Math.round(Number(runtimePrefs.telemetryWindow) || 300)))
-      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
-        prefs: { ...runtimePrefs, telemetryWindow: clampedWindow },
-      })
-      statusLine = `Saved runtime prefs (telemetry=${runtimePrefs.telemetryEnabled ? 'on' : 'off'}, mode=${runtimePrefs.adaptivePolicy}, pacing=${runtimePrefs.framePacingMode ?? 'default'}, pcHeap=${runtimePrefs.pcHeapMb ?? 'auto'}, translation=${runtimePrefs.translationMode ?? 'inherit'}, window=${runtimePrefs.telemetryWindow} frames). Applies next launch.`
-    } catch (err) {
-      lastError = String(err)
-    }
-    paintControlCenter()
-    return
-  }
-  if (action === 'reset-pacing-defaults') {
-    const prevPacing = state.values.frame_pacing
-    try {
-      await invoke('save_settings', { config: state.config, changes: { frame_pacing: 'default' } })
-      state.values.frame_pacing = 'default'
-      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
-        prefs: {
-          telemetryEnabled: runtimePrefs.telemetryEnabled,
-          adaptivePolicy: 'off',
-          translationMode: 'inherit',
-          pcHeapMb: 'auto',
-          framePacingMode: 'default',
-          telemetryWindow: 300,
-        },
-      })
-      statusLine = 'Reset frame_pacing=default (on), EXJIN_FRAME_PACING_MODE=default, EXJIN_MODE=off, EXJIN_PC_HEAP_MB=auto, translation=inherit, window=300 frames.'
-    } catch (err) {
-      if (prevPacing === undefined) delete state.values.frame_pacing
-      else state.values.frame_pacing = prevPacing
-      lastError = String(err)
-    }
-    paintControlCenter()
+  if (action === 'open-advanced-test') {
+    closeControlCenter(false)
+    window.dispatchEvent(new CustomEvent('exjin:navigate-tab', { detail: { tab: 'AdvancedTest' } }))
     return
   }
   if (action === 'export-diag') {
@@ -1219,6 +1150,34 @@ async function runControlCenterAction(action: string): Promise<void> {
         buildFingerprint: latest?.buildFingerprint ?? null,
         sessionId: latest?.sessionId ?? null,
         timingIncomplete: latest?.timingIncomplete ?? null,
+      } : null,
+      memorySeparation: latest ? {
+        adapterVramDedicatedMb: latest.adapterVramDedicatedMb ?? null,
+        adapterVramUsedMb: latest.adapterVramUsedMb ?? null,
+        adapterVramBudgetMb: latest.adapterVramBudgetMb ?? null,
+        legacyPoolVramPeakMb: latest.vramPeakMb ?? null,
+        legacyPoolVramBudgetMb: latest.vramBudgetMinMb ?? null,
+        internalTrackedVramMb: latest.internalVramMb ?? null,
+        sharedGpuMemNonLocalMb: latest.sharedGpuMemMb ?? null,
+      } : null,
+      xefgPresentStatus: latest ? {
+        presents: latest.xefgPresents ?? null,
+        untagged: latest.xefgUntagged ?? null,
+        pauses: latest.xefgPauses ?? null,
+        failed: latest.xefgFailed ?? null,
+        sleepAvgMs: latest.xefgSleepMs ?? null,
+        sleepMaxMs: latest.xefgSleepMaxMs ?? null,
+        lastResult: latest.xefgLastResult ?? null,
+        lastEnabled: latest.xefgLastEnabled ?? null,
+        derivedGeneratedFps: latest.generatedFps ?? null,
+        derivedDisplayedFps: latest.displayedFps ?? null,
+      } : null,
+      gpuSpanDrops: latest ? {
+        alignment: latest.gpuExecAlignment ?? null,
+        overflowDrops: latest.gpuExecOverflowDrops ?? null,
+        contentionDrops: latest.gpuExecContentionDrops ?? null,
+        skippedLists: latest.gpuExecSkippedLists ?? null,
+        totalDroppedSpans: latest.gpuExecDroppedSpans ?? null,
       } : null,
       lightingContract: LIGHTING_CONTRACT.map(c => ({ id: c.id, status: c.status, runtimeKey: c.runtimeKey })),
       runtimePrefs,
@@ -1429,52 +1388,6 @@ function wireControls(host: HTMLElement): void {
   if (ccConfirm) ccConfirm.onchange = () => { cleanConfirmed = ccConfirm.checked; paintControlCenter() }
   const ccCompat = el<HTMLInputElement>('cc-cache-compat')
   if (ccCompat) ccCompat.onchange = () => { allowCompatibleDelete = ccCompat.checked; paintControlCenter() }
-  const ccFramePacingMode = el<HTMLSelectElement>('cc-frame-pacing-mode')
-  if (ccFramePacingMode) ccFramePacingMode.onchange = async () => {
-    const next = ccFramePacingMode.value as FramePacingModeId
-    const prev = runtimePrefs
-    lastError = ''
-    statusLine = ''
-    try {
-      runtimePrefs = await invoke<ExjinRuntimePrefs>('exjin_set_runtime_prefs', {
-        prefs: { ...runtimePrefs, framePacingMode: next },
-      })
-      statusLine = `Saved EXJIN_FRAME_PACING_MODE=${runtimePrefs.framePacingMode ?? 'default'} (applies next game launch).`
-    } catch (err) {
-      runtimePrefs = prev
-      lastError = String(err)
-    }
-    paintControlCenter()
-  }
-  const ccFramePacing = el<HTMLSelectElement>('cc-frame-pacing')
-  if (ccFramePacing) ccFramePacing.onchange = async () => {
-    const next = ccFramePacing.value
-    const prev = state.values.frame_pacing
-    lastError = ''
-    statusLine = ''
-    try {
-      await invoke('save_settings', { config: state.config, changes: { frame_pacing: next } })
-      state.values.frame_pacing = next
-      statusLine = `Saved Smooth frame pacing: ${next} (live; LARP_FRAME_PACING env overrides if set).`
-    } catch (err) {
-      if (prev === undefined) delete state.values.frame_pacing
-      else state.values.frame_pacing = prev
-      lastError = String(err)
-    }
-    paintControlCenter()
-  }
-  const prefTel = el<HTMLInputElement>('cc-pref-telemetry')
-  if (prefTel) prefTel.onchange = () => { runtimePrefs = { ...runtimePrefs, telemetryEnabled: prefTel.checked } }
-  const prefPol = el<HTMLSelectElement>('cc-pref-policy')
-  if (prefPol) prefPol.onchange = () => { runtimePrefs = { ...runtimePrefs, adaptivePolicy: prefPol.value as ExjinRuntimePrefs['adaptivePolicy'] } }
-  const prefHeap = el<HTMLSelectElement>('cc-pref-heap')
-  if (prefHeap) prefHeap.onchange = () => { runtimePrefs = { ...runtimePrefs, pcHeapMb: prefHeap.value as ExjinRuntimePrefs['pcHeapMb'] } }
-  const prefTranslation = el<HTMLSelectElement>('cc-pref-translation')
-  if (prefTranslation) prefTranslation.onchange = () => {
-    runtimePrefs = { ...runtimePrefs, translationMode: prefTranslation.value as ExjinRuntimePrefs['translationMode'] }
-  }
-  const prefWin = el<HTMLInputElement>('cc-pref-window')
-  if (prefWin) prefWin.oninput = () => { runtimePrefs = { ...runtimePrefs, telemetryWindow: Number(prefWin.value) } }
   const modDest = el<HTMLSelectElement>('cc-mod-dest')
   if (modDest) modDest.onchange = () => {
     modDestKind = modDest.value as ModDestinationKind

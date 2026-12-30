@@ -82,8 +82,14 @@ pub struct TelemetryWindow {
     /// Presentation wait duration (`present_ms`).
     pub present_ms: Option<f64>,
     pub residency_ms: Option<f64>,
+    /// Legacy title/internal texture pool peak reading (NOT DXGI adapter-wide VRAM).
     pub vram_peak_mb: Option<u32>,
+    /// Legacy title/internal texture pool budget minimum (NOT DXGI adapter-wide VRAM).
     pub vram_budget_min_mb: Option<u32>,
+    // MK 8164eb6 true DXGI adapter-wide LOCAL VRAM usage, budget, and physical dedicated capacity.
+    pub adapter_vram_used_mb: Option<u32>,
+    pub adapter_vram_budget_mb: Option<u32>,
+    pub adapter_vram_dedicated_mb: Option<u32>,
     /// Measured FG memory delta (actual), `None` unless emitted by runtime.
     pub fg_measured_overhead_mb: Option<u32>,
     /// Policy-reserved FG budget (estimated), separate from actual overhead.
@@ -102,6 +108,18 @@ pub struct TelemetryWindow {
     pub fg_backend: Option<String>,
     pub fg_mult: Option<u32>,
     pub applied_actions: Vec<String>,
+    // MK 8164eb6 GPU span overflow / skipped-list split (distinct from contention drops).
+    pub gpu_exec_overflow_drops: Option<u64>,
+    pub gpu_exec_skipped_lists: Option<u64>,
+    // MK 8164eb6 XeSS FG PresentStatus raw measured counters (separate from derived generated/displayed FPS).
+    pub xefg_presents: Option<u64>,
+    pub xefg_untagged: Option<u64>,
+    pub xefg_pauses: Option<u64>,
+    pub xefg_failed: Option<u64>,
+    pub xefg_sleep_ms: Option<f64>,
+    pub xefg_sleep_max_ms: Option<f64>,
+    pub xefg_last_result: Option<i32>,
+    pub xefg_last_enabled: Option<bool>,
     // Session-cumulative runtime measurements (MK v0.1.11 / v0.1.12), not per-window estimates.
     pub demand_pso_stalls: Option<u64>,
     pub demand_pso_max_ms: Option<u64>,
@@ -236,6 +254,7 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
     };
     let u64_opt = |k: &str| kv.get(k).and_then(|v| if is_missing(v) { None } else { v.parse::<u64>().ok() });
     let u32_opt = |k: &str| kv.get(k).and_then(|v| if is_missing(v) { None } else { v.parse::<u32>().ok() });
+    let i32_opt = |k: &str| kv.get(k).and_then(|v| if is_missing(v) { None } else { v.parse::<i32>().ok() });
     let f64_opt = |k: &str| {
         kv.get(k).and_then(|v| {
             if is_missing(v) {
@@ -251,6 +270,19 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
             .map(|s| (*s).to_owned())
     };
     let bool_opt = |k: &str| kv.get(k).map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let bool_opt_strict = |k: &str| {
+        kv.get(k).and_then(|v| {
+            if is_missing(v) {
+                None
+            } else {
+                match v.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => Some(true),
+                    "0" | "false" | "no" => Some(false),
+                    _ => None,
+                }
+            }
+        })
+    };
 
     let frames = u64_opt("frames")?;
     let sample_count = u64_opt("window_samples")
@@ -332,6 +364,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         gpu_exec_max_frame: u64_opt("gpu_exec_max_frame"),
         timing_incomplete: bool_opt("gpu_exec_incomplete").unwrap_or(false)
             || u64_opt("gpu_exec_contention_drops").unwrap_or(0) > 0
+            || u64_opt("gpu_exec_overflow_drops").unwrap_or(0) > 0
+            || u64_opt("gpu_exec_skipped_lists").unwrap_or(0) > 0
             || u64_opt("gpu_exec_dropped_spans").unwrap_or(0) > 0
             || dropped_samples.unwrap_or(0) > 0
             || explicit_warmup
@@ -341,6 +375,9 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         residency_ms: f64_opt("residency_ms"),
         vram_peak_mb: u32_opt("vram_peak_mb"),
         vram_budget_min_mb: u32_opt("vram_budget_min_mb"),
+        adapter_vram_used_mb: u32_opt("adapter_vram_used_mb"),
+        adapter_vram_budget_mb: u32_opt("adapter_vram_budget_mb"),
+        adapter_vram_dedicated_mb: u32_opt("adapter_vram_dedicated_mb"),
         fg_measured_overhead_mb: u32_opt("fg_memory_overhead_mb").or_else(|| u32_opt("fg_overhead_mb")),
         fg_reserved_budget_mb: u32_opt("fg_reserve_mb"),
         shared_gpu_mem_mb: u32_opt("shared_gpu_mem_mb").or_else(|| u32_opt("shared_gpu_mb")),
@@ -357,6 +394,16 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         fg_backend,
         fg_mult,
         applied_actions,
+        gpu_exec_overflow_drops: u64_opt("gpu_exec_overflow_drops"),
+        gpu_exec_skipped_lists: u64_opt("gpu_exec_skipped_lists"),
+        xefg_presents: u64_opt("xefg_presents"),
+        xefg_untagged: u64_opt("xefg_untagged"),
+        xefg_pauses: u64_opt("xefg_pauses"),
+        xefg_failed: u64_opt("xefg_failed"),
+        xefg_sleep_ms: f64_opt("xefg_sleep_ms"),
+        xefg_sleep_max_ms: f64_opt("xefg_sleep_max_ms"),
+        xefg_last_result: i32_opt("xefg_last_result"),
+        xefg_last_enabled: bool_opt_strict("xefg_last_enabled"),
         demand_pso_stalls: u64_opt("demand_pso_stalls"),
         demand_pso_max_ms: u64_opt("demand_pso_max_ms"),
         preload_ram_skipped: u64_opt("preload_ram_skipped"),
@@ -930,6 +977,60 @@ internal_vram_mb=3100 window_phase=settings_transition frame_pacing_effective=un
         let missing = parse_telemetry_line("INFO exjin-pulse: frames=300 real_fps=32.0").unwrap();
         assert_eq!(missing.internal_vram_mb, None);
         assert_eq!(missing.window_phase, None);
+    }
+
+    #[test]
+    fn parses_mk_8164eb6_dxgi_xefg_and_span_split_fields() {
+        // Exact format emitted by MK 8164eb6 crates/larp-gpu/src/exjin/schema.rs::to_log_line()
+        let line = "INFO exjin-pulse: schema_version=1 controller_mode=observe frames=300 real_fps=28.5 \
+generated_fps=28.5 displayed_fps=57.0 p50_ms=34.2 p95_ms=42.8 p99_ms=51.4 max_ms=68.0 jitter_ms=3.1 \
+stalls_50=4 stalls_100=0 stalls_250=0 thin_inline_ms=1.20 thin_sleep_ms=0.40 thin_close_ms=0.50 \
+gpu_wait_ms=18.20 present_ms=4.10 residency_ms=0.30 vram_peak_mb=3820 vram_budget_min_mb=4600 \
+shared_gpu_mem_mb=620 fg_backend=xefg fg_mult=2 fg_reserve_mb=480 fg_memory_overhead_mb=unknown \
+ram_free_min_mb=4200 commit_free_min_mb=6100 pressure_max=1 raises=0 recoveries=0 \
+dropped_samples=0 pulse_overhead_us=140 applied_actions=observe_only window_id=3 window_samples=300 \
+window_start_frame=601 window_end_frame=900 window_mode=disjoint warmup=false \
+gpu_exec_ms=26.40 compute_exec_ms=1.80 gpu_exec_dropped_spans=5 gpu_exec_mode=list_span_approx \
+gpu_exec_alignment=recorded_frame_landed_window gpu_exec_incomplete=true gpu_exec_span_count=280 \
+gpu_exec_contention_drops=2 gpu_exec_min_frame=601 gpu_exec_max_frame=900 \
+process_working_set_mb=6400 process_commit_mb=12200 mean_ms=35.09 low_1pct_fps=19.4 low_01pct_fps=14.7 \
+prep_ms=2.10 pso_wait_ms=0.00 spike_cause=gpu_wait gpu_exec_coverage_pct=93.3 \
+frame_pacing_mode=balanced frame_pacing_effective=yielded_to_fg gpu_exec_overflow_drops=3 \
+gpu_exec_skipped_lists=7 adapter_vram_used_mb=4912 adapter_vram_budget_mb=5280 \
+adapter_vram_dedicated_mb=6001 xefg_presents=300 xefg_untagged=2 xefg_pauses=1 xefg_failed=0 \
+xefg_sleep_ms=4.25 xefg_sleep_max_ms=11.50 xefg_last_result=-2147024809 xefg_last_enabled=true";
+        let w = parse_telemetry_line(line).expect("should parse MK 8164eb6 line");
+        // Legacy internal texture pool readings preserved separately from DXGI adapter VRAM
+        assert_eq!(w.vram_peak_mb, Some(3820));
+        assert_eq!(w.vram_budget_min_mb, Some(4600));
+        assert_eq!(w.adapter_vram_used_mb, Some(4912));
+        assert_eq!(w.adapter_vram_budget_mb, Some(5280));
+        assert_eq!(w.adapter_vram_dedicated_mb, Some(6001));
+        // GPU span drop split & alignment
+        assert_eq!(w.gpu_exec_alignment.as_deref(), Some("recorded_frame_landed_window"));
+        assert_eq!(w.gpu_exec_overflow_drops, Some(3));
+        assert_eq!(w.gpu_exec_contention_drops, Some(2));
+        assert_eq!(w.gpu_exec_skipped_lists, Some(7));
+        assert!(w.timing_incomplete);
+        // XeSS FG PresentStatus raw counters + negative HRESULT + tri-state bool
+        assert_eq!(w.xefg_presents, Some(300));
+        assert_eq!(w.xefg_untagged, Some(2));
+        assert_eq!(w.xefg_pauses, Some(1));
+        assert_eq!(w.xefg_failed, Some(0));
+        assert_eq!(w.xefg_sleep_ms, Some(4.25));
+        assert_eq!(w.xefg_sleep_max_ms, Some(11.50));
+        assert_eq!(w.xefg_last_result, Some(-2147024809));
+        assert_eq!(w.xefg_last_enabled, Some(true));
+        // Unknown stays None, never coerced to 0 or false
+        let unk = parse_telemetry_line(
+            "INFO exjin-pulse: frames=300 real_fps=30.0 adapter_vram_used_mb=unknown \
+xefg_presents=unknown xefg_last_result=unknown xefg_last_enabled=unknown",
+        )
+        .unwrap();
+        assert_eq!(unk.adapter_vram_used_mb, None);
+        assert_eq!(unk.xefg_presents, None);
+        assert_eq!(unk.xefg_last_result, None);
+        assert_eq!(unk.xefg_last_enabled, None);
     }
 }
 

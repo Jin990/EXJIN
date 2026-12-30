@@ -16,6 +16,7 @@ import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { resetPlaytime } from './pages/settings-launcher-rows'
 import { resetRemap } from './pages/remap'
+import { advancedTestPage } from './pages/advanced-test'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
@@ -73,9 +74,12 @@ import { connectViews, type Page } from './views'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
+const ADVANCED_TEST_PAGE_TITLE = 'Advanced Test Settings'
+
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
+  AdvancedTest: { label: ADVANCED_TEST_PAGE_TITLE, icon: icons.spark, page: advancedTestPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
@@ -139,7 +143,7 @@ function startBootSplash(): void {
 }
 
 function getPageTitleHtml(): string {
-  return esc(state.tab === 'Play' ? playHeading()[0] : t(state.tab))
+  return esc(state.tab === 'Play' ? playHeading()[0] : state.tab === 'AdvancedTest' ? 'Advanced Test Settings' : t(state.tab))
 }
 
 function getTopbarSubtitle(): string {
@@ -148,6 +152,8 @@ function getTopbarSubtitle(): string {
       return playHeading()[1]
     case 'System':
       return ''
+    case 'AdvancedTest':
+      return 'Experimental runtime controls and verified contract status'
     case 'Settings':
       // Launcher writes load at startup; only the in-game F10 menu applies changes live.
       if (state.process?.active && state.process.kind === 'play') {
@@ -672,6 +678,7 @@ function normalizeTab(value: string): Tab {
     case 'Benchmark': return 'System' // Legacy navigation resolves to Health.
     case 'Play':
     case 'Settings':
+    case 'AdvancedTest':
     case 'Saves':
     case 'Mods':
     case 'System':
@@ -1084,10 +1091,10 @@ function mountShell(): void {
   const websiteTitle = 'EXJIN · GitHub'
   const brandMark = `<img class="brand-mark" width="36" height="36" src="/brand/exjin-logo.png" data-tauri-drag-region alt="EXJIN" draggable="false">`
   const appVersion = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.9'
-  const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '') =>
-    `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${tx(label)}">
+  const sideItem = (key: string, label: string, icon: string, attrs: string, extra = '', translate = true) =>
+    `<button type="button" class="exjin-side-item" data-side-key="${key}" ${attrs} title="${translate ? tx(label) : esc(label)}">
       <span class="side-icon" aria-hidden="true">${icon}</span>
-      <span class="side-label">${tx(label)}</span>
+      <span class="side-label">${translate ? tx(label) : esc(label)}</span>
       ${extra}
     </button>`
   closeDropdown(app)
@@ -1115,6 +1122,7 @@ function mountShell(): void {
             ${sideItem('settings:graphics', 'Graphics', icons.shaders, 'data-jump-settings="graphics"')}
             ${sideItem('settings:display', 'Display', icons.settings, 'data-jump-settings="display"')}
             ${sideItem('settings:advanced', 'Performance', icons.spark, 'data-jump-settings="advanced"')}
+            ${sideItem('AdvancedTest', 'Advanced Test Settings', icons.settings, 'data-tab="AdvancedTest"', '', false)}
             ${sideItem('settings:controls', 'Controls', icons.setup, 'data-jump-settings="controls"')}
             ${sideItem('settings:game', 'Game', icons.play, 'data-jump-settings="game"')}
           </div>
@@ -1253,7 +1261,16 @@ function mountShell(): void {
   app.onkeydown = event => {
     if ((event.target as Element).closest('#update-menu, #rail-update-btn, #update-banner, [data-action="previous-versions"]')) guardRepeat(event)
   }
+  if (!exjinNavWired) {
+    exjinNavWired = true
+    window.addEventListener('exjin:navigate-tab', event => {
+      const detail = (event as CustomEvent<{ tab?: string }>).detail
+      if (detail?.tab) selectTab(detail.tab, true)
+    })
+  }
 }
+
+let exjinNavWired = false
 
 function playBrandIntro(): void {
   splashDismissRequested = true

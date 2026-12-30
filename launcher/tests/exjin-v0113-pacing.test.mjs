@@ -147,7 +147,9 @@ test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, an
         stalls250: 0,
         low1Fps: 12.5,
         presentMs: 14.5,
-        vramPeakMb: 4700,
+        adapterVramUsedMb: 4700,
+        adapterVramBudgetMb: 5120,
+        vramPeakMb: 3600,
         vramBudgetMinMb: 5120,
         sharedGpuMemMb: 0,
         ramFreeMinMb: 900,
@@ -164,7 +166,7 @@ test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, an
   assert.match(joined, /High frame time/)
   assert.match(joined, /Unstable frame pacing/)
   assert.match(joined, /Elevated presentation wait/)
-  assert.match(joined, /Memory pressure \(dedicated VRAM\)/)
+  assert.match(joined, /Memory pressure \(DXGI adapter VRAM\)/)
   assert.match(joined, /Memory pressure \(RAM\)/)
   assert.match(joined, /Memory pressure \(commit\)/)
   assert.match(joined, /measured 620 MiB/)
@@ -203,8 +205,8 @@ test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, an
         nativeFps: 15,
         p50Ms: 65,
         p99Ms: 140,
-        vramPeakMb: 5000,
-        vramBudgetMinMb: 5120,
+        adapterVramUsedMb: 5000,
+        adapterVramBudgetMb: 5120,
       },
     },
   )
@@ -223,32 +225,28 @@ test('buildAdvisorRecommendation produces evidence-based pacing, FG, limiter, an
 
 test('Control Center and Rust backend wire MK dea6b5e EXJIN_FRAME_PACING_MODE, spike cause, prep/PSO wait, and preserve invariants', () => {
   const cc = readFileSync(new URL('../src/control-center.ts', import.meta.url), 'utf8')
+  const advSchema = readFileSync(new URL('../src/exjin/advanced-settings-schema.ts', import.meta.url), 'utf8')
   const rs = readFileSync(new URL('../src-tauri/src/exjin.rs', import.meta.url), 'utf8')
   const tel = readFileSync(new URL('../src-tauri/src/exjin/telemetry.rs', import.meta.url), 'utf8')
   for (const tok of [
-    'id="cc-frame-pacing-mode"',
-    'id="cc-frame-pacing"',
-    'id="cc-reset-pacing"',
-    'data-cc-action="reset-pacing-defaults"',
-    'Frame Pacing &amp; Sync',
     'Frame Pacing &amp; Memory Advice',
     'CPU Inline / Sleep / Close Delay',
     'CPU Prep / PSO Wait',
     'Dominant Spike Cause',
     'Residency Wait (Window)',
-    'Effective Pacing State',
-    'Data provenance:',
-    'FRAME_PACING_CONTRACT',
+    'Provenance:',
     'describeEffectivePacingState',
     'renderFrameTimeHistoryChart',
-    'EXJIN_FRAME_PACING_MODE',
-    'fallback_missing_telemetry',
-    'yielded_to_fg',
-    'prefs: { ...runtimePrefs, telemetryWindow: clampedWindow }',
+    'open-advanced-test',
     'id="cc-reset-mipbias"',
   ]) {
     assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
   }
+  assert.ok(!cc.includes('id="cc-frame-pacing-mode"'), 'editable frame pacing moved to Advanced Test Settings')
+  assert.ok(advSchema.includes("id: 'frame_pacing_mode'"))
+  assert.ok(advSchema.includes("id: 'frame_pacing'"))
+  assert.ok(advSchema.includes('EXJIN_FRAME_PACING_MODE'))
+  assert.ok(advSchema.includes('yielded_to_fg'))
   assert.doesNotMatch(cc, /is-open/)
   assert.ok(rs.includes('cmd.env("EXJIN_FRAME_PACING_MODE", fp);'))
   assert.ok(tel.includes('f64_opt("low_1pct_fps")'))

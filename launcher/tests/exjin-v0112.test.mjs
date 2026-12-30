@@ -87,10 +87,10 @@ test('telemetry.rs parses MK v0.1.12 fields, preserves missing timings as None, 
 
 test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hygiene banners, and lifecycle badges', () => {
   const cc = read('../src/control-center.ts')
+  const advSchema = read('../src/exjin/advanced-settings-schema.ts')
   for (const label of [
     'Graphics Exec (GPU)',
     'Compute Exec (GPU)',
-    'GPU Timestamp Dropped Spans',
     'GPU Span Coverage / Mode',
     'list_span_approx',
     'landed_window',
@@ -98,27 +98,23 @@ test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hy
     'Incomplete',
     'GPU Fence Wait',
     'Presentation Wait',
-    'Process Working Set',
-    'Process Commit',
+    'Process Working Set / Commit',
     'RAM Preload Skips / Recoveries',
     'GPU residency (n · avg / max)',
     'Late / missing / churn resources',
     'Window hygiene:',
-    'not proof of a duplicate window',
-    'overlapping frame bounds',
     'Array.isArray(w.appliedActions)',
-    'read_pool_trimmed',
-    'Bloom &amp; Glare',
-    'lens_flares_screen_res_div_exponent',
-    'Advisory only',
-    'Experimental',
-    'Restart required',
-    'Unsupported',
     'msOrNa',
     'Budget Source',
+    'DXGI Adapter VRAM (Used / Budget)',
+    'Legacy Title Pool (NOT DXGI)',
+    'Open Advanced Test Settings',
   ]) {
     assert.ok(cc.includes(label), `control-center.ts missing ${label}`)
   }
+  assert.ok(advSchema.includes('lens_flares_screen_res_div_exponent'))
+  assert.ok(advSchema.includes("id: 'bloom_intensity'"))
+  assert.ok(advSchema.includes("id: 'glare_intensity'"))
   assert.ok(!cc.includes('Live GPU timestamp export'), 'outdated unsupported GPU timestamp export text should be removed')
 })
 

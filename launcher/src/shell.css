@@ -2106,7 +2106,7 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   width: min(460px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);
   overflow-y: auto;
-  z-index: 70;
+  z-index: 120;
   padding: 20px 22px;
   border-radius: var(--r);
   border: 1px solid var(--line);

@@ -62,6 +62,10 @@ export interface TelemetryAdvisorEvidence {
   windowPhase?: string | null
   framePacingEffective?: string | null
   internalVramMb?: number | null
+  // MK 8164eb6 true DXGI adapter-wide LOCAL VRAM usage, budget, and physical dedicated capacity
+  adapterVramUsedMb?: number | null
+  adapterVramBudgetMb?: number | null
+  adapterVramDedicatedMb?: number | null
 }
 
 export interface CpuWorkerAdvice {
@@ -409,7 +413,9 @@ export function buildAdvisorRecommendation(
   context: AdvisorContext = {},
 ): AdvisorRecommendation | null {
   const tel = context.telemetry ?? null
-  const telBudgetMb = cleanFinite(tel?.vramBudgetMinMb, 1, 1024 * 1024)
+  const dxgiBudgetMb = cleanFinite(tel?.adapterVramBudgetMb, 1, 1024 * 1024)
+  const legacyPoolBudgetMb = cleanFinite(tel?.vramBudgetMinMb, 1, 1024 * 1024)
+  const telBudgetMb = dxgiBudgetMb
   const buildMismatch = !!(
     tel?.buildFingerprint
     && tel.expectedBuildFingerprint
@@ -506,6 +512,7 @@ export function buildAdvisorRecommendation(
     const low1Fps = cleanFinite(tel.low1Fps, 0, 1000)
     const gpuWaitMs = cleanFinite(tel.gpuWaitMs, 0, 60_000)
     const presentMs = cleanFinite(tel.presentMs, 0, 60_000)
+    const dxgiUsedMb = cleanFinite(tel.adapterVramUsedMb, 0, 1024 * 1024)
     const vramPeakMb = cleanFinite(tel.vramPeakMb, 0, 1024 * 1024)
     const sharedGpuMemMb = cleanFinite(tel.sharedGpuMemMb, 0, 1024 * 1024)
     const sharedGpuBudgetMb = cleanFinite(tel.sharedGpuBudgetMb, 1, 1024 * 1024)
@@ -536,7 +543,7 @@ export function buildAdvisorRecommendation(
     } else if (tel.timingIncomplete || isInvalidWindow) {
       telemetrySource = 'incomplete'
       measuredFindings.push('Latest window is incomplete/warmup/low-sample or unverified — avoid treating execution figures as exact gameplay baselines.')
-    } else if (nativeFps != null || vramPeakMb != null || sharedGpuMemMb != null) {
+    } else if (nativeFps != null || dxgiUsedMb != null || vramPeakMb != null || sharedGpuMemMb != null) {
       telemetrySource = 'measured'
     }
 
@@ -591,24 +598,26 @@ export function buildAdvisorRecommendation(
       }
       const queueWaiting = cleanFinite(tel.storageQueueWaiting, 0)
       const hasStreamingPressure = (lateRes ?? 0) > 0 || (missingRes ?? 0) > 0 || (churnRes ?? 0) > 0 || (queueWaiting ?? 0) > 0
-      const vramNearBudget = vramPeakMb != null && telBudgetMb != null && vramPeakMb >= telBudgetMb * 0.9
+      const vramNearBudget = dxgiUsedMb != null && dxgiBudgetMb != null && dxgiUsedMb >= dxgiBudgetMb * 0.9
       const sharedHighRatio = sharedGpuMemMb != null && sharedGpuBudgetMb != null && sharedGpuMemMb > sharedGpuBudgetMb * 0.75
       const confirmedSpill = (sharedGpuMemMb != null && sharedGpuMemMb > 0 && (vramNearBudget || sharedHighRatio))
       const confirmedHostPressure = (ramFreeMinMb != null && ramFreeMinMb <= 1024)
         || (processCommitMb != null && commitFreeMinMb != null && commitFreeMinMb <= 2048)
 
-      if (vramNearBudget && vramPeakMb != null && telBudgetMb != null) {
+      if (vramNearBudget && dxgiUsedMb != null && dxgiBudgetMb != null) {
         if (confirmedSpill || confirmedHostPressure || hasStreamingPressure) {
-          pacingRecommendations.push(`Memory pressure (dedicated VRAM): peak ${vramPeakMb} MiB reached >= 90% of ${telBudgetMb} MiB driver budget alongside ${[confirmedSpill ? 'shared spillover' : '', hasStreamingPressure ? 'streaming/residency activity' : '', confirmedHostPressure ? 'tight RAM/commit headroom' : ''].filter(Boolean).join(', ')} — optional and reversible changes (texture detail or FG Off) may restore headroom.`)
+          pacingRecommendations.push(`Memory pressure (DXGI adapter VRAM): usage ${dxgiUsedMb} MiB reached >= 90% of ${dxgiBudgetMb} MiB driver budget alongside ${[confirmedSpill ? 'shared spillover' : '', hasStreamingPressure ? 'streaming/residency activity' : '', confirmedHostPressure ? 'tight RAM/commit headroom' : ''].filter(Boolean).join(', ')} — optional and reversible changes (texture detail or FG Off) may restore headroom.`)
         } else {
-          measuredFindings.push(`Dedicated VRAM peak (${vramPeakMb} MiB) is near driver budget (${telBudgetMb} MiB) with no confirmed spillover, RAM pressure, or streaming stalls — do not lower texture quality, draw distance, or disable Frame Generation from budget proximity alone.`)
+          measuredFindings.push(`DXGI adapter VRAM usage (${dxgiUsedMb} MiB) is near driver budget (${dxgiBudgetMb} MiB) with no confirmed spillover, RAM pressure, or streaming stalls — do not lower texture quality, draw distance, or disable Frame Generation from budget proximity alone.`)
         }
+      } else if (dxgiUsedMb == null && vramPeakMb != null) {
+        measuredFindings.push(`Legacy title/internal texture pool peak (${vramPeakMb} MiB${legacyPoolBudgetMb != null ? ` / ${legacyPoolBudgetMb} MiB pool budget` : ''}) is reported without DXGI adapter-wide VRAM — not treated as driver adapter pressure.`)
       }
       if (sharedGpuMemMb != null && sharedGpuMemMb > 0) {
         if (confirmedSpill) {
           measuredFindings.push(`Shared GPU memory (${sharedGpuMemMb} MiB) coincides with high memory pressure — likely VRAM spill into system RAM.`)
         } else {
-          measuredFindings.push(`Observed shared GPU memory: ${sharedGpuMemMb} MiB (not proof of VRAM overflow without >=90% dedicated budget use or >75% shared budget use).`)
+          measuredFindings.push(`Observed shared GPU memory: ${sharedGpuMemMb} MiB (not proof of VRAM overflow without >=90% DXGI adapter budget use or >75% shared budget use).`)
         }
       }
       if (ramFreeMinMb != null && ramFreeMinMb <= 1024) {

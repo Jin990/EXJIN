@@ -25,6 +25,23 @@ const {
   buildAdvisorRecommendation,
 } = await import('../src/exjin/hardware-advisor.ts')
 
+const {
+  ADVANCED_CATEGORIES,
+  ADVANCED_SETTINGS_SCHEMA,
+  buildNextPrefs,
+  countModifiedAdvancedSettings,
+  defaultAdvancedPrefs,
+  getAdvancedSetting,
+  resolveEffectiveValue,
+  resolveRequestedValue,
+  validateAdvancedSettingValue,
+} = await import('../src/exjin/advanced-settings-schema.ts')
+
+const {
+  renderAdvancedSettingRow,
+  renderContextInspector,
+} = await import('../src/exjin/control-renderer.ts')
+
 const RTX3050 = {
   gpu: 'NVIDIA GeForce RTX 3050 6GB Laptop GPU',
   arch: 'ampere',
@@ -80,8 +97,8 @@ test('coverage percentage validation rejects >100% and negative values and prese
   assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', windowPhase: 'steady_gameplay' }), false)
 })
 
-test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, streaming, and non-gameplay phases', () => {
-  // Near-budget VRAM alone (no spill, no host pressure, no streaming stalls): MUST NOT recommend lowering textures/FG/draw distance.
+test('Hardware Advisor distinguishes true DXGI near-budget VRAM, legacy pool readings, presentation, streaming, and non-gameplay phases', () => {
+  // True DXGI near-budget VRAM alone (no spill, no host pressure, no streaming stalls): MUST NOT recommend lowering textures/FG/draw distance.
   const calm = buildAdvisorRecommendation(
     RTX3050,
     { frame_generation: '2x' },
@@ -95,8 +112,8 @@ test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, strea
         nativeFps: 50,
         p50Ms: 20,
         p99Ms: 24,
-        vramPeakMb: 4700,
-        vramBudgetMinMb: 5120,
+        adapterVramUsedMb: 4700,
+        adapterVramBudgetMb: 5120,
         sharedGpuMemMb: 0,
         ramFreeMinMb: 4096,
         commitFreeMinMb: 8192,
@@ -105,7 +122,28 @@ test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, strea
   )
   assert.ok(calm)
   assert.ok(calm.measuredFindings.some(f => /do not lower texture quality, draw distance, or disable Frame Generation/i.test(f)))
-  assert.ok(!calm.pacingRecommendations.some(p => /Memory pressure \(dedicated VRAM\)/i.test(p)))
+  assert.ok(!calm.pacingRecommendations.some(p => /Memory pressure \(DXGI adapter VRAM\)/i.test(p)))
+
+  // Legacy title/internal pool readings alone (no DXGI fields) must NOT be mislabeled as DXGI adapter pressure.
+  const legacyOnly = buildAdvisorRecommendation(
+    RTX3050,
+    {},
+    { console: 'series-s', resolution: '1920x1080' },
+    16 * 2 ** 30,
+    {
+      telemetry: {
+        isStale: false,
+        windowKind: 'disjoint',
+        nativeFps: 44,
+        vramPeakMb: 4950,
+        vramBudgetMinMb: 5120,
+        sharedGpuMemMb: 400,
+      },
+    },
+  )
+  assert.ok(legacyOnly.measuredFindings.some(f => /Legacy title\/internal texture pool peak.*not treated as driver adapter pressure/i.test(f)))
+  assert.ok(!legacyOnly.pacingRecommendations.some(p => /Memory pressure \(DXGI adapter VRAM\)/i.test(p)))
+  assert.ok(!legacyOnly.measuredFindings.some(f => /likely VRAM spill/i.test(f)))
 
   // Presentation bottleneck points to sync/limiters/FG queue, not textures.
   const present = buildAdvisorRecommendation(
@@ -140,8 +178,8 @@ test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, strea
         nativeFps: 45,
         p50Ms: 22,
         p99Ms: 29,
-        vramPeakMb: 3200,
-        vramBudgetMinMb: 5120,
+        adapterVramUsedMb: 3200,
+        adapterVramBudgetMb: 5120,
         storageQueueWaiting: 4,
         lateResources: 2,
         dominantSpikeCause: 'residency',
@@ -165,8 +203,8 @@ test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, strea
         nativeFps: 10,
         p50Ms: 90,
         p99Ms: 210,
-        vramPeakMb: 5000,
-        vramBudgetMinMb: 5120,
+        adapterVramUsedMb: 5000,
+        adapterVramBudgetMb: 5120,
       },
     },
   )
@@ -174,27 +212,141 @@ test('Hardware Advisor distinguishes near-budget VRAM alone, presentation, strea
   assert.equal(transition.pacingRecommendations.length, 0)
 })
 
-test('v0.1.14 source invariants across Graphics, Control Center, and Rust telemetry parser', () => {
+test('Advanced Test Settings schema covers all 7 categories, validates inputs, preserves honest status, and renders no checkboxes', () => {
+  assert.deepEqual(
+    ADVANCED_CATEGORIES.map(c => c.id),
+    [
+      'frame_pacing',
+      'rendering_streaming',
+      'memory',
+      'shaders_pipelines',
+      'lighting_post',
+      'weather_time',
+      'experimental_runtime',
+    ],
+  )
+
+  // Every lighting and weather/time setting remains honestly unsupported until MK provides verified consumers.
+  for (const id of [
+    'bloom_intensity',
+    'glare_intensity',
+    'light_scattering_intensity',
+    'lens_flare_intensity',
+    'weather_override',
+    'weather_preset',
+    'time_override',
+    'time_preset',
+  ]) {
+    const def = getAdvancedSetting(id)
+    assert.ok(def, `missing schema entry ${id}`)
+    assert.equal(def.lifecycle, 'unsupported')
+    assert.equal(def.runtimeKey, null)
+    assert.equal(validateAdvancedSettingValue(id, 'low').ok, false)
+  }
+
+  // Lens flare resolution shift remains strictly separate from intensity.
+  const flareRes = getAdvancedSetting('lens_flares_screen_res_div_exponent')
+  assert.ok(flareRes)
+  assert.equal(flareRes.category, 'rendering_streaming')
+  assert.equal(flareRes.lifecycle, 'live')
+  assert.match(flareRes.purpose, /NOT flare, bloom, or glare intensity/i)
+
+  // Validation & prefs transitions preserve unrelated fields.
+  const defaults = defaultAdvancedPrefs()
+  assert.equal(countModifiedAdvancedSettings(defaults, {}), 0)
+  const p1 = buildNextPrefs(defaults, 'pc_heap_mb', '64')
+  const p2 = buildNextPrefs(p1, 'telemetry_enabled', 'on')
+  const p3 = buildNextPrefs(p2, 'telemetry_window', '600')
+  assert.equal(p3.pcHeapMb, '64')
+  assert.equal(p3.telemetryEnabled, true)
+  assert.equal(p3.telemetryWindow, 600)
+  assert.equal(resolveRequestedValue(getAdvancedSetting('pc_heap_mb'), p3, {}), '64')
+  assert.equal(countModifiedAdvancedSettings(p3, {}), 3)
+  assert.equal(validateAdvancedSettingValue('telemetry_window', '10').ok, false)
+  assert.equal(validateAdvancedSettingValue('telemetry_window', '5000').ok, false)
+  assert.equal(validateAdvancedSettingValue('telemetry_window', '600').ok, true)
+  assert.equal(validateAdvancedSettingValue('frame_pacing_mode', 'bogus').ok, false)
+  assert.equal(validateAdvancedSettingValue('frame_pacing_mode', 'balanced').ok, true)
+
+  // Effective state never claims unobserved pacing is active.
+  const effUnobs = resolveEffectiveValue(getAdvancedSetting('frame_pacing_mode'), 'balanced', { framePacingEffective: 'unobserved' })
+  assert.equal(effUnobs.provenance, 'unobserved')
+  assert.match(effUnobs.text, /Unobserved/i)
+
+  // Shared control renderer emits radiogroup/switch, never ordinary checkboxes.
+  for (const s of ADVANCED_SETTINGS_SCHEMA) {
+    const html = renderAdvancedSettingRow(s, resolveRequestedValue(s, defaults, {}), null, false, false)
+    assert.ok(!html.includes('type="checkbox"'), `${s.id} must not render an ordinary checkbox`)
+  }
+  const inspector = renderContextInspector(getAdvancedSetting('frame_pacing_mode'), 'low_latency', 'default', null)
+  assert.match(inspector, /Option: Low Latency/)
+  assert.match(inspector, /Requested vs Effective/)
+  assert.match(inspector, /Hovering or focusing a choice never applies it/)
+})
+
+test('v0.1.14 source invariants across Graphics, simplified Control Center, updater z-index, and MK 8164eb6 Rust telemetry parser', () => {
   const cc = readFileSync(new URL('../src/control-center.ts', import.meta.url), 'utf8')
   const settingsTs = readFileSync(new URL('../src/pages/settings.ts', import.meta.url), 'utf8')
+  const shellCss = readFileSync(new URL('../src/shell.css', import.meta.url), 'utf8')
   const telRs = readFileSync(new URL('../src-tauri/src/exjin/telemetry.rs', import.meta.url), 'utf8')
+  const updatesTs = readFileSync(new URL('../src/updates.ts', import.meta.url), 'utf8')
 
+  // Control Center is simplified & read-only, with expandable detailed diagnostics and true DXGI/XeSS labels.
   for (const tok of [
     'isUnobservedPacingState',
     'formatCoveragePct',
     'Window Phase / Event Tag',
     'GPU Span Coverage / Mode',
     'frame coverage',
-    'Adapter VRAM Peak / Budget Min (DXGI)',
+    'DXGI Adapter VRAM (Used / Budget)',
+    'Legacy Title Pool (NOT DXGI)',
     'Internal Pool Allocations (Tracked)',
+    'XeSS FG PresentStatus (raw counts)',
+    'XeLL Sleep (avg / max)',
+    'open-advanced-test',
+    'cc-details',
     'Awaiting FLIP',
     'lightingContract',
+    'memorySeparation',
+    'xefgPresentStatus',
+    'gpuSpanDrops',
   ]) {
     assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
   }
+  for (const removed of ['id="cc-pref-telemetry"', 'id="cc-pref-policy"', 'id="cc-pref-heap"', 'id="cc-pref-translation"', 'id="cc-pref-window"', 'id="cc-frame-pacing-mode"', 'id="cc-frame-pacing"']) {
+    assert.ok(!cc.includes(removed), `control-center.ts must not retain editable ${removed}`)
+  }
+
+  // Update progress overlay sits strictly above dropdowns (z-index 100) and drawers (z-index 55).
+  const progZ = Number(shellCss.match(/#update-progress\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
+  const dropZ = Number(shellCss.match(/\.dropdown-list\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
+  assert.ok(progZ > dropZ, `expected #update-progress z-index (${progZ}) > .dropdown-list z-index (${dropZ})`)
+  assert.ok(updatesTs.includes('closeDropdown(document)'))
+
+  // Graphics lighting contract card stays wired without duplicating controls.
   assert.ok(settingsTs.includes('renderLightingPostProcessingCard'))
   assert.ok(settingsTs.includes('lighting-restore-btn'))
   assert.ok(settingsTs.includes('lighting-open-overrides-btn'))
-  assert.ok(telRs.includes('internal_vram_mb'))
-  assert.ok(telRs.includes('window_phase'))
+
+  // Rust telemetry parser includes MK 8164eb6 DXGI, XeSS FG PresentStatus, and split GPU span drop fields.
+  for (const field of [
+    'internal_vram_mb',
+    'window_phase',
+    'adapter_vram_used_mb',
+    'adapter_vram_budget_mb',
+    'adapter_vram_dedicated_mb',
+    'gpu_exec_overflow_drops',
+    'gpu_exec_skipped_lists',
+    'xefg_presents',
+    'xefg_untagged',
+    'xefg_pauses',
+    'xefg_failed',
+    'xefg_sleep_ms',
+    'xefg_sleep_max_ms',
+    'xefg_last_result',
+    'xefg_last_enabled',
+    'parses_mk_8164eb6_dxgi_xefg_and_span_split_fields',
+  ]) {
+    assert.ok(telRs.includes(field), `telemetry.rs missing ${field}`)
+  }
 })
