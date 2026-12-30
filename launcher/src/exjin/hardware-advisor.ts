@@ -7,8 +7,18 @@
 import type { Hardware, LaunchOptions, Values } from '../types'
 
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'unknown'
-export type VramTierLabel = 'unknown' | '4 GB' | '6 GB' | '8 GB' | '12 GB' | '16 GB+'
+export type VramTierLabel = 'unknown' | '4 GB' | '6 GB' | '8 GB' | '10–12 GB' | '16 GB+'
+export type RamTierLabel = 'unknown' | '< 16 GB' | '16 GB' | '32 GB+'
 export type EvidenceLevel = 'owner-control-baseline' | 'untested-starting-point' | 'unknown'
+export type BudgetSource = 'driver-reported' | 'estimated-reserve' | 'unavailable'
+
+export interface AdvisorContext {
+  driverBudgetBytes?: number | null
+  commitPressurePct?: number | null
+  hybridCpu?: boolean | null
+  pCores?: number | null
+  eCores?: number | null
+}
 
 export interface HardwareCapabilities {
   vendor: GpuVendor
@@ -19,8 +29,10 @@ export interface HardwareCapabilities {
   dedicatedVramGiB: number
   estimatedUsableBudgetGiB: number
   reservedOsEstimateGiB: number
+  budgetSource: BudgetSource
   logicalCores: number
   systemRamBytes: number | null
+  ramTier: RamTierLabel
   hybridHint: boolean
   supportsDlss: boolean
   supportsDlssNativeFg: boolean
@@ -42,6 +54,9 @@ export interface SettingChangePreview {
 
 export interface AdvisorRecommendation {
   tier: VramTierLabel
+  ramTier: RamTierLabel
+  budgetSource: BudgetSource
+  estimatedBudgetGiB: number
   presetId: 'max-fps' | 'performance' | 'rtx-6gb' | 'balanced' | 'quality' | 'ultra-quality'
   consoleHint: 'series-s' | 'series-x'
   evidence: EvidenceLevel
@@ -74,20 +89,49 @@ function estimateReserveGiB(dedicatedGiB: number): number {
   return reserveMib / 1024
 }
 
+export function classifyRamTier(ramBytes: number | null): RamTierLabel {
+  if (ramBytes == null || !Number.isFinite(ramBytes) || ramBytes <= 0) return 'unknown'
+  const gib = ramBytes / GIB
+  if (gib < 14) return '< 16 GB'
+  if (gib < 28) return '16 GB'
+  return '32 GB+'
+}
+
+function parseOutputPixels(resolution: string | undefined): number | null {
+  if (!resolution) return null
+  const m = resolution.match(/(\d{3,5})\s*[x×]\s*(\d{3,5})/i)
+  if (!m) return null
+  const w = Number(m[1])
+  const h = Number(m[2])
+  return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? w * h : null
+}
+
 export function analyzeHardwareCapabilities(
   hw: Hardware | undefined,
   ramBytes: number | null = null,
+  driverBudgetBytes: number | null = null,
 ): HardwareCapabilities {
   const vendor = detectGpuVendor(hw)
   const arch = hw?.arch ?? 'unknown'
   const dedicatedBytes = Math.max(0, Number.isFinite(hw?.vramBytes) ? hw!.vramBytes! : 0)
   const dedicatedGiB = dedicatedBytes / GIB
-  const reserveGiB = estimateReserveGiB(dedicatedGiB)
-  const usableGiB = Math.max(0, dedicatedGiB - reserveGiB)
+  const hasDriverBudget = driverBudgetBytes != null && Number.isFinite(driverBudgetBytes) && driverBudgetBytes > 0
+  const reserveGiB = hasDriverBudget
+    ? Math.max(0, dedicatedGiB - driverBudgetBytes! / GIB)
+    : estimateReserveGiB(dedicatedGiB)
+  const usableGiB = hasDriverBudget
+    ? driverBudgetBytes! / GIB
+    : Math.max(0, dedicatedGiB - reserveGiB)
+  const budgetSource: BudgetSource = dedicatedGiB <= 0
+    ? 'unavailable'
+    : hasDriverBudget
+      ? 'driver-reported'
+      : 'estimated-reserve'
   const nvidia = vendor === 'nvidia'
   const rtx = nvidia && ['turing', 'ampere', 'ada', 'blackwell'].includes(arch)
   const name = hw?.gpu ?? ''
   const hybridHint = /laptop|mobile|max-q/i.test(name)
+  const cleanRam = ramBytes != null && Number.isFinite(ramBytes) && ramBytes > 0 ? ramBytes : null
 
   return {
     vendor,
@@ -98,8 +142,10 @@ export function analyzeHardwareCapabilities(
     dedicatedVramGiB: Number(dedicatedGiB.toFixed(2)),
     estimatedUsableBudgetGiB: Number(usableGiB.toFixed(2)),
     reservedOsEstimateGiB: Number(reserveGiB.toFixed(2)),
+    budgetSource,
     logicalCores: hw?.logicalCores ?? 0,
-    systemRamBytes: ramBytes != null && Number.isFinite(ramBytes) && ramBytes > 0 ? ramBytes : null,
+    systemRamBytes: cleanRam,
+    ramTier: classifyRamTier(cleanRam),
     hybridHint,
     supportsDlss: rtx,
     supportsDlssNativeFg: nvidia && ['ada', 'blackwell'].includes(arch),
@@ -117,8 +163,8 @@ export function classifyVramTier(dedicatedVramGiB: number): VramTierLabel {
   if (!Number.isFinite(dedicatedVramGiB) || dedicatedVramGiB <= 0) return 'unknown'
   if (dedicatedVramGiB < 5) return '4 GB'
   if (dedicatedVramGiB < 7.5) return '6 GB'
-  if (dedicatedVramGiB < 11.5) return '8 GB'
-  if (dedicatedVramGiB < 15.5) return '12 GB'
+  if (dedicatedVramGiB < 9.5) return '8 GB'
+  if (dedicatedVramGiB < 15.5) return '10–12 GB'
   return '16 GB+'
 }
 
@@ -140,38 +186,43 @@ function presetValuesForTier(
           draw_scale: '50%', crowd_density: '40%', traffic_density: '40%',
         },
       }
-    case '6 GB':
+    case '6 GB': {
+      const is3050 = caps.vendor === 'nvidia' && /\b3050\b/.test(caps.gpuName)
+      const is4050 = caps.vendor === 'nvidia' && /\b4050\b/.test(caps.gpuName)
       return {
         presetId: 'rtx-6gb',
         consoleHint: 'series-s',
-        evidence: caps.vendor === 'nvidia' && /3050/.test(caps.gpuName)
-          ? 'owner-control-baseline'
-          : 'untested-starting-point',
-        summary: '6 GB VRAM starting point derived from the RTX 3050 6 GB owner control baseline. Leaves console, Frame Generation, and advanced overrides untouched.',
+        evidence: is3050 ? 'owner-control-baseline' : 'untested-starting-point',
+        summary: is3050
+          ? '6 GB VRAM starting point derived from the RTX 3050 6 GB owner control baseline. Leaves console, Frame Generation, and advanced overrides untouched.'
+          : is4050
+            ? 'Untested 6 GB starting point for RTX 4050 (Ada architecture). Native DLSS FG is hardware-capable but still adds VRAM overhead on 6 GB — validate headroom before enabling.'
+            : '6 GB VRAM starting point derived from the RTX 3050 6 GB control baseline (untested on this GPU). Leaves console, Frame Generation, and advanced overrides untouched.',
         settings: {
           upscaler, upscaler_mode: 'performance', texture_detail: '1 level down',
           texture_sharpness: 'sharp', anisotropic_filtering: 'on',
           draw_scale: '60%', crowd_density: '25%', traffic_density: '25%',
         },
       }
+    }
     case '8 GB':
       return {
         presetId: 'balanced',
         consoleHint: 'series-s',
         evidence: 'untested-starting-point',
-        summary: 'Starting point for 8 GB dedicated VRAM. Series S provides headroom; Series X or Frame Generation may tighten VRAM at higher output resolutions.',
+        summary: 'Untested starting point for 8 GB dedicated VRAM. Series S provides headroom; Series X or Frame Generation may tighten VRAM at 1440p/4K output.',
         settings: {
           upscaler, upscaler_mode: 'quality', texture_detail: 'full',
           texture_sharpness: 'sharp', anisotropic_filtering: 'on',
           draw_scale: '100%', crowd_density: '75%', traffic_density: '75%',
         },
       }
-    case '12 GB':
+    case '10–12 GB':
       return {
         presetId: 'quality',
         consoleHint: 'series-x',
         evidence: 'untested-starting-point',
-        summary: 'Starting point for 12 GB dedicated VRAM. Verify memory headroom if enabling Ray Reconstruction, Frame Generation, or 4K output.',
+        summary: 'Untested starting point for 10–12 GB dedicated VRAM. Verify driver-reported budget when enabling Ray Reconstruction, Frame Generation, or 4K output.',
         settings: {
           upscaler, upscaler_mode: 'quality', texture_detail: 'full',
           texture_sharpness: 'sharp', anisotropic_filtering: 'on',
@@ -183,7 +234,7 @@ function presetValuesForTier(
         presetId: 'ultra-quality',
         consoleHint: 'series-x',
         evidence: 'untested-starting-point',
-        summary: 'Starting point for 16 GB+ dedicated VRAM. Higher settings remain unverified until measured on target hardware.',
+        summary: 'Untested starting point for 16 GB+ dedicated VRAM. Higher settings remain unverified until measured on target hardware.',
         settings: {
           upscaler, upscaler_mode: 'ultra quality', texture_detail: 'full',
           texture_sharpness: 'sharp', anisotropic_filtering: 'on',
@@ -198,8 +249,9 @@ export function buildAdvisorRecommendation(
   currentValues: Values,
   launch: Partial<LaunchOptions>,
   ramBytes: number | null = null,
+  context: AdvisorContext = {},
 ): AdvisorRecommendation | null {
-  const caps = analyzeHardwareCapabilities(hw, ramBytes)
+  const caps = analyzeHardwareCapabilities(hw, ramBytes, context.driverBudgetBytes ?? null)
   const tier = classifyVramTier(caps.dedicatedVramGiB)
   if (tier === 'unknown') return null
 
@@ -208,14 +260,40 @@ export function buildAdvisorRecommendation(
   if (caps.hybridHint) {
     warnings.push('Laptop/hybrid GPU detected: verify the dedicated GPU is active and monitor thermal/power limits.')
   }
-  if (caps.systemRamBytes != null && caps.systemRamBytes < 14 * GIB) {
-    warnings.push('Less than 14 GB system RAM reported: shader preparation worker count may be throttled automatically.')
+  if (context.hybridCpu) {
+    const coreDetail = context.pCores != null && context.eCores != null ? ` (${context.pCores}P / ${context.eCores}E)` : ''
+    warnings.push(`Hybrid P/E CPU topology detected${coreDetail}: keep background apps light and monitor frame pacing variance during shader or streaming work.`)
   }
+  if (caps.ramTier === '< 16 GB') {
+    warnings.push('Less than 14 GB system RAM reported: shader preparation worker count may be throttled automatically and commit headroom can tighten quickly.')
+  } else if (caps.ramTier === '16 GB') {
+    warnings.push('16 GB system RAM detected: adequate for typical play, but close heavy browser/IDE apps to preserve commit headroom compared with 32 GB+ systems.')
+  }
+  if (context.commitPressurePct != null && context.commitPressurePct >= 80) {
+    warnings.push(`High system commit pressure (${context.commitPressurePct.toFixed(1)}%): reduce background memory usage before enabling Frame Generation or high texture budgets.`)
+  }
+  if (caps.budgetSource === 'driver-reported' && caps.estimatedUsableBudgetGiB > 0 && caps.estimatedUsableBudgetGiB < caps.dedicatedVramGiB * 0.85) {
+    warnings.push(`Driver-reported GPU budget (${caps.estimatedUsableBudgetGiB.toFixed(2)} GiB) is below 85% of dedicated VRAM (${caps.dedicatedVramGiB.toFixed(2)} GiB); other apps or OS reservations are reducing headroom.`)
+  }
+
+  const pixels = parseOutputPixels(launch.resolution)
+  if (pixels != null && pixels >= 3840 * 2160 && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
+    warnings.push('4K output increases render target and Frame Generation buffer VRAM substantially on <= 8 GB GPUs.')
+  } else if (pixels != null && pixels >= 2560 * 1440 && (tier === '4 GB' || tier === '6 GB')) {
+    warnings.push('1440p output tightens VRAM headroom on <= 6 GB GPUs compared with 1080p.')
+  }
+
   if (launch.console === 'series-x' && (tier === '4 GB' || tier === '6 GB')) {
     warnings.push('Series X is currently saved with limited dedicated VRAM; switching to Series S is optional and requires your confirmation.')
   }
-  if (currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation) && (tier === '4 GB' || tier === '6 GB')) {
-    warnings.push('Frame Generation adds VRAM overhead and is left unchanged by this recommendation.')
+  if (currentValues.frame_generation && !['default', 'off'].includes(currentValues.frame_generation) && (tier === '4 GB' || tier === '6 GB' || tier === '8 GB')) {
+    warnings.push('Frame Generation adds estimated VRAM overhead (~250–650 MiB, varies by resolution/provider) and is left unchanged by this recommendation.')
+  }
+  if (currentValues.ray_reconstruction === 'on' && (tier === '4 GB' || tier === '6 GB')) {
+    warnings.push('Ray Reconstruction increases VRAM and GPU cost on <= 6 GB cards.')
+  }
+  if (currentValues.raw_reflections === 'on' && (tier === '4 GB' || tier === '6 GB')) {
+    warnings.push('Raw reflections with Ray Reconstruction may exceed available budget on <= 6 GB GPUs.')
   }
   if (base.evidence === 'untested-starting-point') {
     warnings.push('This recommendation is an untested starting point, not a hardware-validated guarantee.')
@@ -243,6 +321,9 @@ export function buildAdvisorRecommendation(
 
   return {
     tier,
+    ramTier: caps.ramTier,
+    budgetSource: caps.budgetSource,
+    estimatedBudgetGiB: caps.estimatedUsableBudgetGiB,
     presetId: base.presetId,
     consoleHint: base.consoleHint,
     evidence: base.evidence,

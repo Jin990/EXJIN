@@ -1985,3 +1985,28 @@ progress,
   flex: 0 0 auto;
   white-space: nowrap;
 }
+
+/* EXJIN v0.1.12 — Runtime control lifecycle badges */
+.cc-lc-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-inline-start: 6px;
+}
+.cc-lc {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 700 9.5px/1.3 var(--font-sans);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border: 1px solid var(--glass-border);
+  color: var(--fg-muted);
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+}
+.cc-lc.active { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.cc-lc.advisory { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.cc-lc.experimental { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 42%, transparent); }
+.cc-lc.unsupported { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 42%, transparent); }
+

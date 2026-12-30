@@ -567,6 +567,11 @@ static POOL: Mutex<Pool> = Mutex::new(Pool::new());
 /// eligible class. Bound work on the present thread to 64 frees and
 /// 16 MiB per tick, or one block if that block alone exceeds 16 MiB.
 pub(crate) fn trim_read_pool() {
+    let _ = trim_read_pool_count();
+}
+
+/// Returns the number of idle blocks actually released; zero on contention or no work.
+pub(crate) fn trim_read_pool_count() -> usize {
     trim_read_pool_in(&POOL, |at, cap| {
         crate::ram::gave(crate::ram::Source::ReadBuffers, cap as u64);
         let layout =
@@ -574,7 +579,7 @@ pub(crate) fn trim_read_pool() {
         // SAFETY: for_read allocated this class with exactly this layout.
         // Only the last Memory owner returns it, and it is out of POOL now.
         unsafe { std::alloc::dealloc(at as *mut u8, layout) };
-    });
+    })
 }
 
 /// Bytes kept for later reads, None while the pool is busy (for the log).
@@ -586,22 +591,23 @@ pub(crate) fn read_pool_bytes() -> Option<u64> {
     }
 }
 
-fn trim_read_pool_in(pool: &Mutex<Pool>, mut release: impl FnMut(usize, usize)) {
+fn trim_read_pool_in(pool: &Mutex<Pool>, mut release: impl FnMut(usize, usize)) -> usize {
     let mut retired = [0; 64];
     let (count, cap) = {
         let mut pool = match pool.try_lock() {
             Ok(pool) => pool,
-            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::WouldBlock) => return 0,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         };
         let Some(batch) = pool.retire_idle(&mut retired) else {
-            return;
+            return 0;
         };
         batch
     };
     for &at in &retired[..count] {
         release(at, cap);
     }
+    count
 }
 
 /// Buffers given a block from the pool, and given one of their own
@@ -5668,10 +5674,11 @@ mod read_pool_tests {
             (0, 0),
         ] {
             let mut count = 0;
-            super::trim_read_pool_in(&pool, |_, size| {
+            let actual = super::trim_read_pool_in(&pool, |_, size| {
                 assert_eq!(size, cap);
                 count += 1;
             });
+            assert_eq!(actual, blocks);
             assert_eq!(count, blocks);
         }
         let mut p = pool.lock().unwrap();

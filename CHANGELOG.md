@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.12 — EXJIN Runtime & Diagnostics Reliability Test Candidate
+
+- Integrate MK's opt-in frame-generation-aware VRAM reserve input corrections, lock-free adapter/extent measurements and bounded experimental idle read-pool reclamation; report reclamation only when blocks were actually freed.
+- Use disjoint telemetry windows sized for the selected reporting interval, with native FPS and frame-time statistics derived from the same samples. Report process memory, preload decisions and texture upload-enqueue latency separately; unavailable measurements remain unknown.
+- Integrate FK's hardware advisor tiers, lifecycle badges, settings override warnings, save-response guard and benchmark comparability fixes. Reject mismatched frame-generation configurations, empty or contaminated runs as inconclusive.
+- Preserve default graphics behavior, original shaders and cache-key identities. GPU execution timestamps, missing-resource/churn measurements and live streaming caps remain unwired or advisory; no claimed FPS, VRAM or visual-quality gain without controlled physical GPU results.
+- Test candidate: complete Windows build, native tests and matched gameplay A/B validation are pending. Not qualified for public release.
+
 ## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Candidate
 
 - Test direct command-list translation as the default, with deferred/auto explicitly opt-in; performance and visual qualification pending.

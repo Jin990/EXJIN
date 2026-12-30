@@ -287,6 +287,20 @@ export function validateConfiguration(input: {
     })
   }
 
+  // 4b. Visual & streaming override audit (keep Console Default clean unless intentionally overridden)
+  const overrideAuditKeys = ['timecycle_quality', 'texture_streaming_quality', 'tree_quality', 'gamma', 'vignette'] as const
+  const activeVisualOverrides = overrideAuditKeys.filter(k => isActive(get(k)))
+  if (activeVisualOverrides.length) {
+    findings.push({
+      id: 'visual-streaming-overrides-active',
+      severity: 'info',
+      category: 'visual',
+      keys: [...activeVisualOverrides],
+      summary: `Explicit visual/streaming override(s): ${activeVisualOverrides.join(', ')}`,
+      explanation: 'These overrides replace the console default (timecycle_quality, texture_streaming_quality, and tree_quality are marked untested in settings.rs; no defect is asserted without evidence). Leave at Default to restore console-native behavior. Restart required where noted in Settings.',
+    })
+  }
+
   // 5. Accurate configuration readback
   const readbackKeys: { key: string; source: ConfigReadbackEntry['source']; timing: TimingClass; saved: string }[] = [
     { key: 'console', source: 'launch.json', timing: 'next-launch', saved: launch.console ?? 'series-s' },

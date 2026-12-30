@@ -39,20 +39,24 @@ pub struct TelemetryWindow {
     pub generated_fps: Option<f64>,
     /// Final displayed frame rate (`native + generated`) when explicitly reported.
     pub displayed_fps: Option<f64>,
-    pub p50_ms: f64,
-    pub p95_ms: f64,
-    pub p99_ms: f64,
-    pub max_ms: f64,
-    pub jitter_ms: f64,
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub max_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
     pub stalls_50: u64,
     pub stalls_100: u64,
     pub stalls_250: u64,
-    pub thin_inline_ms: f64,
-    pub thin_sleep_ms: f64,
-    pub thin_close_ms: f64,
-    pub gpu_wait_ms: f64,
-    pub present_ms: f64,
-    pub residency_ms: f64,
+    pub thin_inline_ms: Option<f64>,
+    pub thin_sleep_ms: Option<f64>,
+    pub thin_close_ms: Option<f64>,
+    /// Asynchronous GPU execution duration (from signaled timestamp queries), strictly separate from fence wait.
+    pub gpu_exec_ms: Option<f64>,
+    /// CPU time spent waiting on GPU fences (`gpu_wait_ms`).
+    pub gpu_wait_ms: Option<f64>,
+    /// Presentation wait duration (`present_ms`).
+    pub present_ms: Option<f64>,
+    pub residency_ms: Option<f64>,
     pub vram_peak_mb: Option<u32>,
     pub vram_budget_min_mb: Option<u32>,
     /// Measured FG memory delta (actual), `None` unless emitted by runtime.
@@ -60,6 +64,8 @@ pub struct TelemetryWindow {
     /// Policy-reserved FG budget (estimated), separate from actual overhead.
     pub fg_reserved_budget_mb: Option<u32>,
     pub shared_gpu_mem_mb: Option<u32>,
+    pub process_working_set_mb: Option<u32>,
+    pub process_commit_mb: Option<u32>,
     pub ram_free_min_mb: Option<u32>,
     pub commit_free_min_mb: Option<u32>,
     pub pressure_max: u32,
@@ -71,15 +77,38 @@ pub struct TelemetryWindow {
     pub fg_backend: Option<String>,
     pub fg_mult: Option<u32>,
     pub applied_actions: Vec<String>,
-    // Session-cumulative runtime measurements, not per-window estimates.
+    // Session-cumulative runtime measurements (MK v0.1.11 / v0.1.12), not per-window estimates.
     pub demand_pso_stalls: Option<u64>,
     pub demand_pso_max_ms: Option<u64>,
+    pub preload_ram_skipped: Option<u64>,
+    pub preload_ram_recoveries: Option<u64>,
     pub storage_read_avg_ms: Option<f64>,
     pub storage_read_max_ms: Option<f64>,
+    pub residency_count: Option<u64>,
+    pub residency_avg_ms: Option<f64>,
+    pub residency_max_ms: Option<f64>,
+    pub late_resources: Option<u64>,
+    pub missing_resources: Option<u64>,
+    pub residency_churn: Option<u64>,
     pub storage_queue_waiting: Option<u64>,
     pub storage_queue_oldest_ms: Option<u64>,
     pub pending_texture_upgrades: Option<u64>,
     pub geometry_uploaded_mb: Option<f64>,
+    // Reproducibility / explicit window identity & boundary metadata.
+    pub window_index: usize,
+    pub window_id: Option<String>,
+    pub sample_count: u64,
+    pub start_frame: Option<u64>,
+    pub end_frame: Option<u64>,
+    pub window_kind: &'static str,
+    pub startup_likely: bool,
+    pub low_sample_count: bool,
+    /// True ONLY when explicit `window_id` or `(start_frame, end_frame)` boundaries duplicate a prior window.
+    pub duplicate_window: bool,
+    /// True when explicit `(start_frame, end_frame)` ranges overlap (even if metrics differ).
+    pub overlapping_window: bool,
+    /// Informational only: consecutive metrics match without explicit window identity (NOT proof of duplicate).
+    pub repeated_metrics_only: bool,
     pub bottleneck: String,
     pub advisory_mode: Option<String>,
 }
@@ -95,6 +124,8 @@ pub struct SessionTelemetrySnapshot {
     pub age_seconds: Option<u64>,
     pub is_stale: bool,
     pub window_count: usize,
+    pub reproducible_window_count: usize,
+    pub flagged_window_count: usize,
     pub latest: Option<TelemetryWindow>,
     pub recent: Vec<TelemetryWindow>,
     pub note: String,
@@ -102,10 +133,14 @@ pub struct SessionTelemetrySnapshot {
 
 fn parse_kv(line: &str) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::new();
-    // Strip optional "summary=" prefix emitted by tracing structured fields.
+    // Strip optional structured tracing prefixes.
     for token in line.split_whitespace() {
         let token = token.trim_start_matches('"');
-        let token = token.strip_prefix("summary=").or_else(|| token.strip_prefix("telemetry=")).or_else(|| token.strip_prefix("streaming=")).unwrap_or(token);
+        let token = token
+            .strip_prefix("summary=")
+            .or_else(|| token.strip_prefix("telemetry="))
+            .or_else(|| token.strip_prefix("streaming="))
+            .unwrap_or(token);
         let clean = token.trim_matches(|c| matches!(c, '"' | ',' | ';'));
         if let Some((k, v)) = clean.split_once('=') {
             map.insert(k, v.trim_matches(|c| matches!(c, '"' | ',' | ';')));
@@ -119,50 +154,60 @@ fn classify_bottleneck(w: &TelemetryWindow) -> String {
     if mean_ms <= 0.0 {
         return "Unavailable".to_owned();
     }
-    let gpu_share = w.gpu_wait_ms / mean_ms;
-    let inline_share = w.thin_inline_ms / mean_ms;
-    let sleep_share = w.thin_sleep_ms / mean_ms;
-    let present_share = w.present_ms / mean_ms;
-    let res_share = w.residency_ms / mean_ms;
+    let has_breakdown = w.gpu_wait_ms.is_some()
+        || w.gpu_exec_ms.is_some()
+        || w.thin_inline_ms.is_some()
+        || w.thin_sleep_ms.is_some()
+        || w.present_ms.is_some()
+        || w.residency_ms.is_some();
 
-    if res_share >= 0.18 {
+    if w.residency_ms.unwrap_or(0.0) / mean_ms >= 0.18 {
         "ResidencyStall".to_owned()
-    } else if inline_share >= 0.25 && sleep_share >= 0.20 {
+    } else if w.thin_inline_ms.unwrap_or(0.0) / mean_ms >= 0.25 && w.thin_sleep_ms.unwrap_or(0.0) / mean_ms >= 0.20 {
         "DeferredMixedBound".to_owned()
-    } else if inline_share >= 0.28 {
+    } else if w.thin_inline_ms.unwrap_or(0.0) / mean_ms >= 0.28 {
         "DeferredInlineBound".to_owned()
-    } else if sleep_share >= 0.28 {
+    } else if w.thin_sleep_ms.unwrap_or(0.0) / mean_ms >= 0.28 {
         "DeferredSleepBound".to_owned()
-    } else if gpu_share >= 0.35 {
+    } else if w.gpu_wait_ms.unwrap_or(0.0) / mean_ms >= 0.35 {
         "GpuBound".to_owned()
-    } else if present_share >= 0.30 {
+    } else if w.present_ms.unwrap_or(0.0) / mean_ms >= 0.30 {
         "PresentBound".to_owned()
     } else if w.stalls_250 > 0 {
         "LongFrameUnattributed".to_owned()
+    } else if !has_breakdown {
+        "Unavailable".to_owned()
     } else {
         "Balanced".to_owned()
     }
 }
 
-/// Parses one MK `exjin-pulse` (c9733fa) or `exjin` (c3ea96b) telemetry line.
+/// Parses one MK `exjin-pulse` (v0.1.10–v0.1.12) or legacy `exjin` telemetry line.
+/// Missing or `unknown` fields always remain `None`, never fabricated zeroes.
+/// Measured zero values (e.g. `shared_gpu_mem_mb=0`) are preserved as `Some(0)`.
 pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
     if !line.contains("real_fps=") || !line.contains("frames=") {
         return None;
     }
     let kv = parse_kv(line);
-    let u64_opt = |k: &str| kv.get(k).and_then(|v| v.parse::<u64>().ok());
-    let u32_opt = |k: &str| {
+    let is_missing = |v: &str| {
+        v.eq_ignore_ascii_case("unknown") || v.eq_ignore_ascii_case("none") || v == "-"
+    };
+    let u64_opt = |k: &str| kv.get(k).and_then(|v| if is_missing(v) { None } else { v.parse::<u64>().ok() });
+    let u32_opt = |k: &str| kv.get(k).and_then(|v| if is_missing(v) { None } else { v.parse::<u32>().ok() });
+    let f64_opt = |k: &str| {
         kv.get(k).and_then(|v| {
-            if v.eq_ignore_ascii_case("unknown") || v.eq_ignore_ascii_case("none") || *v == "-" {
+            if is_missing(v) {
                 None
             } else {
-                v.parse::<u32>().ok()
+                v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0)
             }
         })
     };
-    let f64_opt = |k: &str| kv.get(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+    let bool_opt = |k: &str| kv.get(k).map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let frames = u64_opt("frames")?;
+    let sample_count = u64_opt("window_samples").or_else(|| u64_opt("sample_count")).unwrap_or(frames);
     let native_fps = f64_opt("real_fps")?;
     let is_pulse_v2 = line.contains("exjin-pulse") || kv.contains_key("commit_free_min_mb");
     let format_version = if is_pulse_v2 { "exjin-pulse-v2" } else { "exjin-telemetry-v1" };
@@ -185,6 +230,25 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect())
         .unwrap_or_default();
 
+    let window_id = kv
+        .get("window_id")
+        .filter(|v| !is_missing(v) && !v.is_empty())
+        .map(|s| (*s).to_owned());
+    let start_frame = u64_opt("window_start_frame").or_else(|| u64_opt("start_frame")).or_else(|| u64_opt("frame_start"));
+    let end_frame = u64_opt("window_end_frame").or_else(|| u64_opt("end_frame")).or_else(|| u64_opt("frame_end"));
+    let explicit_mode = kv.get("window_mode").or_else(|| kv.get("window_type")).map(|s| s.to_ascii_lowercase());
+    let explicit_warmup = bool_opt("warmup").unwrap_or(false)
+        || bool_opt("startup").unwrap_or(false)
+        || matches!(explicit_mode.as_deref(), Some("startup" | "warmup"));
+    let window_kind = match explicit_mode.as_deref() {
+        Some("startup") => "startup",
+        Some("warmup") => "warmup",
+        Some("rolling") => "rolling",
+        Some("disjoint" | "independent") => "independent",
+        _ if explicit_warmup => "warmup",
+        _ => "unverified-boundaries",
+    };
+
     let mut window = TelemetryWindow {
         schema: "exjin.telemetry.v2",
         format_version,
@@ -192,25 +256,28 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         native_fps,
         generated_fps: f64_opt("generated_fps"),
         displayed_fps: f64_opt("displayed_fps"),
-        p50_ms: f64_opt("p50_ms").unwrap_or(0.0),
-        p95_ms: f64_opt("p95_ms").unwrap_or(0.0),
-        p99_ms: f64_opt("p99_ms").unwrap_or(0.0),
-        max_ms: f64_opt("max_ms").unwrap_or(0.0),
-        jitter_ms: f64_opt("jitter_ms").unwrap_or(0.0),
+        p50_ms: f64_opt("p50_ms"),
+        p95_ms: f64_opt("p95_ms"),
+        p99_ms: f64_opt("p99_ms"),
+        max_ms: f64_opt("max_ms"),
+        jitter_ms: f64_opt("jitter_ms"),
         stalls_50: u64_opt("stalls_50").unwrap_or(0),
         stalls_100: u64_opt("stalls_100").unwrap_or(0),
         stalls_250: u64_opt("stalls_250").unwrap_or(0),
-        thin_inline_ms: f64_opt("thin_inline_ms").unwrap_or(0.0),
-        thin_sleep_ms: f64_opt("thin_sleep_ms").unwrap_or(0.0),
-        thin_close_ms: f64_opt("thin_close_ms").unwrap_or(0.0),
-        gpu_wait_ms: f64_opt("gpu_wait_ms").unwrap_or(0.0),
-        present_ms: f64_opt("present_ms").unwrap_or(0.0),
-        residency_ms: f64_opt("residency_ms").unwrap_or(0.0),
+        thin_inline_ms: f64_opt("thin_inline_ms"),
+        thin_sleep_ms: f64_opt("thin_sleep_ms"),
+        thin_close_ms: f64_opt("thin_close_ms"),
+        gpu_exec_ms: f64_opt("gpu_exec_ms").or_else(|| f64_opt("gpu_time_ms")),
+        gpu_wait_ms: f64_opt("gpu_wait_ms"),
+        present_ms: f64_opt("present_ms"),
+        residency_ms: f64_opt("residency_ms"),
         vram_peak_mb: u32_opt("vram_peak_mb"),
         vram_budget_min_mb: u32_opt("vram_budget_min_mb"),
         fg_measured_overhead_mb: u32_opt("fg_memory_overhead_mb").or_else(|| u32_opt("fg_overhead_mb")),
         fg_reserved_budget_mb: u32_opt("fg_reserve_mb"),
         shared_gpu_mem_mb: u32_opt("shared_gpu_mem_mb").or_else(|| u32_opt("shared_gpu_mb")),
+        process_working_set_mb: u32_opt("process_working_set_mb").or_else(|| u32_opt("proc_ws_mb")),
+        process_commit_mb: u32_opt("process_commit_mb").or_else(|| u32_opt("proc_commit_mb")),
         ram_free_min_mb: u32_opt("ram_free_min_mb"),
         commit_free_min_mb: u32_opt("commit_free_min_mb"),
         pressure_max: u32_opt("pressure_max").unwrap_or(0),
@@ -224,12 +291,31 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         applied_actions,
         demand_pso_stalls: u64_opt("demand_pso_stalls"),
         demand_pso_max_ms: u64_opt("demand_pso_max_ms"),
-        storage_read_avg_ms: f64_opt("read_avg_ms").filter(|v| *v >= 0.0),
-        storage_read_max_ms: f64_opt("read_max_ms").filter(|v| *v >= 0.0),
+        preload_ram_skipped: u64_opt("preload_ram_skipped"),
+        preload_ram_recoveries: u64_opt("preload_ram_recoveries"),
+        storage_read_avg_ms: f64_opt("read_avg_ms"),
+        storage_read_max_ms: f64_opt("read_max_ms"),
+        residency_count: u64_opt("residency_n"),
+        residency_avg_ms: f64_opt("residency_avg_ms"),
+        residency_max_ms: f64_opt("residency_max_ms"),
+        late_resources: u64_opt("late_resources"),
+        missing_resources: u64_opt("missing_resources"),
+        residency_churn: u64_opt("residency_churn"),
         storage_queue_waiting: u64_opt("q_wait"),
         storage_queue_oldest_ms: u64_opt("q_oldest_ms"),
         pending_texture_upgrades: u64_opt("tex_pending"),
-        geometry_uploaded_mb: f64_opt("geo_total_mb").filter(|v| *v >= 0.0),
+        geometry_uploaded_mb: f64_opt("geo_total_mb"),
+        window_index: 0,
+        window_id,
+        sample_count,
+        start_frame,
+        end_frame,
+        window_kind,
+        startup_likely: explicit_warmup,
+        low_sample_count: sample_count < 60,
+        duplicate_window: false,
+        overlapping_window: false,
+        repeated_metrics_only: false,
         bottleneck: String::new(),
         advisory_mode,
     };
@@ -237,9 +323,73 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
     Some(window)
 }
 
-/// Scans a log text buffer for MK telemetry windows (retaining the latest `limit`).
+fn same_window_signature(a: &TelemetryWindow, b: &TelemetryWindow) -> bool {
+    a.sample_count == b.sample_count
+        && (a.native_fps - b.native_fps).abs() < 1e-6
+        && a.p50_ms == b.p50_ms
+        && a.p95_ms == b.p95_ms
+        && a.p99_ms == b.p99_ms
+        && a.max_ms == b.max_ms
+}
+
+/// Scans a log text buffer for MK telemetry windows, distinguishing confirmed duplicates
+/// (explicit ID or identical frame bounds), overlapping ranges, rolling windows, startup/warmup
+/// windows, and mere identical consecutive metrics without explicit identity.
 pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
-    let mut windows: Vec<TelemetryWindow> = text.lines().filter_map(parse_telemetry_line).collect();
+    let mut windows: Vec<TelemetryWindow> = Vec::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        // Window IDs restart per runtime hub; do not compare across sessions.
+        if line.contains("exjin-pulse: async runtime hub started") {
+            windows.clear();
+            seen_ids.clear();
+            continue;
+        }
+        let Some(mut w) = parse_telemetry_line(line) else { continue; };
+        w.window_index = windows.len() + 1;
+        if !w.startup_likely && w.window_index == 1 {
+            w.startup_likely = w.low_sample_count
+                || w.demand_pso_stalls.unwrap_or(0) > 0
+                || w.residency_ms.unwrap_or(0.0) > 5.0
+                || w.stalls_250 > 0;
+        }
+        if let Some(id) = w.window_id.clone() {
+            if !seen_ids.insert(id) {
+                w.duplicate_window = true;
+                w.window_kind = "duplicate";
+            }
+        }
+        if let Some(prev) = windows.last() {
+            let has_bounds = w.start_frame.is_some()
+                && w.end_frame.is_some()
+                && prev.start_frame.is_some()
+                && prev.end_frame.is_some();
+            if has_bounds {
+                let (ps, pe) = (prev.start_frame.unwrap(), prev.end_frame.unwrap());
+                let (cs, ce) = (w.start_frame.unwrap(), w.end_frame.unwrap());
+                if ps == cs && pe == ce {
+                    w.duplicate_window = true;
+                    w.window_kind = "duplicate";
+                } else if cs <= pe && ce >= ps {
+                    w.overlapping_window = true;
+                    if w.window_kind == "unverified-boundaries" {
+                        w.window_kind = "overlapping";
+                    }
+                } else if w.window_kind == "unverified-boundaries" {
+                    w.window_kind = "independent";
+                }
+            } else if w.window_id.is_none() && same_window_signature(prev, &w) {
+                // Never treat identical metrics alone as proof of a duplicate window.
+                w.repeated_metrics_only = true;
+            }
+        } else if w.window_kind == "unverified-boundaries" && w.start_frame.is_some() && w.end_frame.is_some() {
+            w.window_kind = "independent";
+        }
+        if w.startup_likely && w.window_kind == "unverified-boundaries" {
+            w.window_kind = "startup";
+        }
+        windows.push(w);
+    }
     if windows.len() > limit {
         windows.drain(0..windows.len() - limit);
     }
@@ -283,6 +433,8 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             age_seconds: None,
             is_stale: false,
             window_count: 0,
+            reproducible_window_count: 0,
+            flagged_window_count: 0,
             latest: None,
             recent: Vec::new(),
             note: "No runtime log found yet. Enable EXJIN_TELEMETRY=1 (opt-in) to capture EXJIN Pulse summaries.".to_owned(),
@@ -313,16 +465,25 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             age_seconds,
             is_stale,
             window_count: 0,
+            reproducible_window_count: 0,
+            flagged_window_count: 0,
             latest: None,
             recent: Vec::new(),
             note: "Runtime log present, but no EXJIN_TELEMETRY=1 summaries were emitted.".to_owned(),
         };
     }
 
+    let flagged_window_count = windows
+        .iter()
+        .filter(|w| w.startup_likely || w.low_sample_count || w.duplicate_window || w.overlapping_window || w.window_kind != "independent")
+        .count();
+    let reproducible_window_count = windows.len().saturating_sub(flagged_window_count);
     let latest = windows.last().cloned();
     let telemetry_version = latest.as_ref().map(|w| w.format_version.to_owned());
     let note = if is_stale {
         "Loaded previous session telemetry (stale: older than 1 hour).".to_owned()
+    } else if flagged_window_count > 0 {
+        format!("Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping/unverified).", windows.len(), reproducible_window_count, flagged_window_count)
     } else {
         "Loaded measured windows emitted by EXJIN runtime telemetry.".to_owned()
     };
@@ -336,6 +497,8 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         age_seconds,
         is_stale,
         window_count: windows.len(),
+        reproducible_window_count,
+        flagged_window_count,
         latest,
         recent: windows,
         note,
@@ -395,6 +558,7 @@ mod tests {
         assert_eq!(w.fg_measured_overhead_mb, None);
         assert_eq!(w.fg_reserved_budget_mb, Some(512));
         assert_eq!(w.shared_gpu_mem_mb, Some(64));
+        assert_eq!(w.bottleneck, "Unavailable");
     }
 
     #[test]
@@ -433,6 +597,7 @@ mod tests {
         assert_eq!(w.commit_free_min_mb, Some(9216));
         assert_eq!(w.applied_actions, vec!["observe_only", "reserve_headroom"]);
     }
+
     #[test]
     fn parses_mk_streaming_and_pso_fields_without_inventing_metrics() {
         let line = "INFO exjin-pulse: session telemetry snapshot demand_pso_stalls=1 demand_pso_max_ms=918 telemetry=\"schema_version=1 frames=300 real_fps=17.0 stalls_250=1\" streaming=\"read_n=2 read_avg_ms=4.25 read_max_ms=7.00 q_wait=0 q_oldest_ms=0 tex_pending=unknown geo_total_mb=32.50\"";
@@ -450,6 +615,7 @@ mod tests {
         assert_eq!(old.demand_pso_stalls, None);
         assert_eq!(old.storage_read_avg_ms, None);
         assert_eq!(old.geometry_uploaded_mb, None);
+        assert_eq!(old.bottleneck, "Unavailable");
     }
 
     #[test]
@@ -462,5 +628,84 @@ mod tests {
         assert_eq!(missing.fg_backend, None);
     }
 
+    #[test]
+    fn parses_mk_v0112_streaming_ram_hysteresis_and_preserves_measured_zero() {
+        let line = "INFO exjin-pulse: session telemetry snapshot demand_pso_stalls=2 demand_pso_max_ms=412 \
+            preload_ram_skipped=5 preload_ram_recoveries=1 \
+            telemetry=\"schema_version=1 controller_mode=observe frames=300 real_fps=41.2 p50_ms=23.5 p95_ms=unknown p99_ms=34.0 max_ms=52.0 \
+            gpu_exec_ms=14.60 gpu_wait_ms=0.00 present_ms=0.00 shared_gpu_mem_mb=0 process_working_set_mb=6144 process_commit_mb=8200 ram_free_min_mb=4900 commit_free_min_mb=6100\" \
+            streaming=\"read_n=4 read_avg_ms=2.10 read_max_ms=5.40 residency_n=3 residency_avg_ms=4.50 residency_max_ms=9.00 \
+            late_resources=2 missing_resources=1 residency_churn=7 q_wait=1 q_oldest_ms=12 tex_pending=4 geo_total_mb=18.25\"";
+        let w = parse_telemetry_line(line).expect("should parse MK v0.1.12 telemetry line");
+        assert_eq!(w.p50_ms, Some(23.5));
+        assert_eq!(w.p95_ms, None);
+        assert_eq!(w.gpu_exec_ms, Some(14.6));
+        assert_eq!(w.gpu_wait_ms, Some(0.0));
+        assert_eq!(w.present_ms, Some(0.0));
+        assert_eq!(w.shared_gpu_mem_mb, Some(0));
+        assert_eq!(w.bottleneck, "Balanced");
+        assert_eq!(w.process_working_set_mb, Some(6144));
+        assert_eq!(w.process_commit_mb, Some(8200));
+        assert_eq!(w.preload_ram_skipped, Some(5));
+        assert_eq!(w.preload_ram_recoveries, Some(1));
+        assert_eq!(w.residency_count, Some(3));
+        assert_eq!(w.residency_avg_ms, Some(4.5));
+        assert_eq!(w.residency_max_ms, Some(9.0));
+        assert_eq!(w.late_resources, Some(2));
+        assert_eq!(w.missing_resources, Some(1));
+        assert_eq!(w.residency_churn, Some(7));
+
+        let bare = parse_telemetry_line("exjin-pulse: frames=30 real_fps=18.0").unwrap();
+        assert_eq!(bare.bottleneck, "Unavailable");
+        assert_eq!(bare.shared_gpu_mem_mb, None);
+        assert!(bare.low_sample_count);
+    }
+
+    #[test]
+    fn distinguishes_repeated_metrics_from_explicit_duplicates_and_overlapping_rolling_windows() {
+        // 1) Identical consecutive metrics WITHOUT explicit window_id or frame bounds -> NOT duplicate!
+        let unverified = "\
+exjin-pulse: frames=300 real_fps=45.0 p50_ms=22.0 p95_ms=26.0 p99_ms=31.0 max_ms=41.0
+exjin-pulse: frames=300 real_fps=45.0 p50_ms=22.0 p95_ms=26.0 p99_ms=31.0 max_ms=41.0";
+        let u = parse_telemetry_log(unverified, 10);
+        assert!(!u[1].duplicate_window);
+        assert!(!u[1].overlapping_window);
+        assert!(u[1].repeated_metrics_only);
+        assert_eq!(u[1].window_kind, "unverified-boundaries");
+
+        // 2) Explicit rolling/overlapping frame bounds with DIFFERENT metrics -> overlapping!
+        let rolling = "\
+exjin-pulse: window_id=w1 start_frame=100 end_frame=399 window_mode=rolling frames=300 real_fps=44.0
+exjin-pulse: window_id=w2 start_frame=250 end_frame=549 window_mode=rolling frames=300 real_fps=46.5
+exjin-pulse: window_id=w2 start_frame=250 end_frame=549 window_mode=rolling frames=300 real_fps=46.5
+exjin-pulse: window_id=w3 start_frame=550 end_frame=849 window_mode=independent frames=300 real_fps=47.0";
+        let r = parse_telemetry_log(rolling, 10);
+        assert_eq!(r[0].window_kind, "rolling");
+        assert!(r[1].overlapping_window);
+        assert!(!r[1].duplicate_window);
+        assert!(r[2].duplicate_window);
+        assert_eq!(r[2].window_kind, "duplicate");
+        assert!(!r[3].overlapping_window);
+        assert!(!r[3].duplicate_window);
+        assert_eq!(r[3].window_kind, "independent");
+    }
+
+    #[test]
+    fn accepts_actual_mk_disjoint_schema_and_restarts_session_identity() {
+        let log = "exjin-pulse: window_id=1 window_samples=300 window_start_frame=1 window_end_frame=300 window_mode=disjoint warmup=false frames=300 real_fps=20.0\n\
+exjin-pulse: async runtime hub started\n\
+exjin-pulse: window_id=1 window_samples=1200 window_start_frame=1 window_end_frame=1200 window_mode=disjoint warmup=false frames=1200 real_fps=25.0\n\
+exjin-pulse: window_id=2 window_samples=1200 window_start_frame=1201 window_end_frame=2400 window_mode=disjoint warmup=false frames=1200 real_fps=20.0";
+        let windows = parse_telemetry_log(log, 10);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].sample_count, 1200);
+        assert_eq!(windows[0].start_frame, Some(1));
+        assert_eq!(windows[0].end_frame, Some(1200));
+        assert_eq!(windows[0].window_kind, "independent");
+        assert!(!windows[0].duplicate_window);
+        assert_eq!(windows[1].start_frame, Some(1201));
+        assert_eq!(windows[1].end_frame, Some(2400));
+        assert!(!windows[1].overlapping_window);
+    }
 }
 

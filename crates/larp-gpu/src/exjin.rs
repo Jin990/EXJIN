@@ -23,9 +23,8 @@
 //!   `EXJIN_ADAPTIVE_POLICY=observe|advisory` opts into `observe`).
 //! - `observe`: evaluates Adaptive Reserve, Memory Policy, Stream, Shader, Cadence,
 //!   and Pulse telemetry without mutating allocation/reserve decisions.
-//! - `experimental`: enables bounded, reversible Adaptive Reserve placement caps
-//!   and adaptive streaming upload caps with automatic safe fallback on contention
-//!   or unknown inputs.
+//! - `experimental`: enables bounded Adaptive Reserve placement caps and idle
+//!   read-pool trimming. Streaming upload caps remain advisory.
 //!
 //! All switches use the `EXJIN_` prefix, leaving `v0.7.2` cache identities and
 //! original shaders completely unchanged.
@@ -201,7 +200,7 @@ pub type HostMemoryFn = fn() -> Option<(u64, u64)>;
 
 static HOST_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
 static PROCESS_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
-static TRIM_READ_POOL_FN: OnceLock<fn()> = OnceLock::new();
+static TRIM_READ_POOL_FN: OnceLock<fn() -> usize> = OnceLock::new();
 
 pub fn register_host_memory_provider(provider: HostMemoryFn) {
     let _ = HOST_MEM_FN.set(provider);
@@ -215,7 +214,7 @@ pub fn register_process_memory_provider(provider: HostMemoryFn) {
 
 /// Registers a bounded, lock-safe read-pool trim callback invoked only in
 /// `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals memory pressure.
-pub fn register_trim_read_pool(trim_fn: fn()) {
+pub fn register_trim_read_pool(trim_fn: fn() -> usize) {
     let _ = TRIM_READ_POOL_FN.set(trim_fn);
 }
 
@@ -263,7 +262,6 @@ struct PublishedReserve {
 static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
 static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
 static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
-static LAST_FG_MULT: AtomicU32 = AtomicU32::new(1);
 static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_STALLS: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_MAX_MS: AtomicU64 = AtomicU64::new(0);
@@ -413,7 +411,6 @@ pub fn evaluate_adaptive_reserve(snap: VramSnapshot, fg: FgState) -> Option<Rese
         backend: backend_name(fg.backend),
         shared_used_mb: snap.shared_used_mb,
     };
-    LAST_FG_MULT.store(decision.effective_multiplier.max(1), Ordering::Relaxed);
     Some(decision)
 }
 
@@ -482,10 +479,6 @@ fn pulse_producer() -> &'static PulseProducer {
                 let mut processor = PulseProcessor::new(topo, 0, mode, report_every);
                 let mut mem_ctrl = MemoryPolicyController::new(MemoryConfig::default());
                 let stream_ctrl = StreamController::new(StreamConfig::default());
-                let mut cadence = CadenceTracker::new(
-                    telemetry::DEFAULT_CAPACITY,
-                    PredictionMode::parse(std::env::var("EXJIN_PREDICTION").ok().as_deref()),
-                );
                 let mut last_mem = HostMemorySnapshot::default();
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
                 let mut last_mem_at: Option<Instant> = None;
@@ -539,19 +532,11 @@ fn pulse_producer() -> &'static PulseProducer {
                             if s.commit_free_mb.is_none() {
                                 s.commit_free_mb = last_mem.commit_free_mb;
                             }
-                            let fg_mult = LAST_FG_MULT.load(Ordering::Relaxed).clamp(1, 4) as u8;
-                            cadence.push(CadenceSample {
-                                native_dt_us: s.dt_us,
-                                displayed_count: fg_mult,
-                                measured_latency_us: None,
-                                gpu_time_us: None, // A wait duration is not a GPU execution-time measurement.
-                            });
                             PulseMsg::Frame(s)
                         }
                         other => other,
                     };
                     if let Some(report) = processor.handle(enriched) {
-                        let cad = cadence.summarize();
                         let res = RESERVE_CTRL
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
@@ -579,8 +564,9 @@ fn pulse_producer() -> &'static PulseProducer {
                             report.summary.commit_free_mb_min,
                         ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
                         {
-                            trim_fn();
-                            actions.push("read_pool_trimmed".to_owned());
+                            if trim_fn() > 0 {
+                                actions.push("read_pool_trimmed".to_owned());
+                            }
                         }
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                         LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
@@ -596,7 +582,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             window_end_frame: report.window_end_frame,
                             window_mode: report.window_mode,
                             warmup: report.warmup,
-                            native_fps: cad.native_fps,
+                            native_fps: report.summary.real_fps,
                             generated_fps: None, // No independent generated/presented frame counter yet.
                             displayed_fps: None,
                             p50_ms: f64::from(report.summary.p50_us) / 1e3,

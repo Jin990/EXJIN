@@ -60,25 +60,28 @@ interface TelemetryWindow {
   nativeFps: number
   generatedFps: number | null
   displayedFps: number | null
-  p50Ms: number
-  p95Ms: number
-  p99Ms: number
-  maxMs: number
-  jitterMs: number
+  p50Ms: number | null
+  p95Ms: number | null
+  p99Ms: number | null
+  maxMs: number | null
+  jitterMs: number | null
   stalls50: number
   stalls100: number
   stalls250: number
-  thinInlineMs: number
-  thinSleepMs: number
-  thinCloseMs: number
-  gpuWaitMs: number
-  presentMs: number
-  residencyMs: number
+  thinInlineMs: number | null
+  thinSleepMs: number | null
+  thinCloseMs: number | null
+  gpuExecMs?: number | null
+  gpuWaitMs: number | null
+  presentMs: number | null
+  residencyMs: number | null
   vramPeakMb: number | null
   vramBudgetMinMb: number | null
   fgMeasuredOverheadMb: number | null
   fgReservedBudgetMb: number | null
   sharedGpuMemMb: number | null
+  processWorkingSetMb?: number | null
+  processCommitMb?: number | null
   ramFreeMinMb: number | null
   commitFreeMinMb: number | null
   pressureMax: number
@@ -92,12 +95,31 @@ interface TelemetryWindow {
   appliedActions: string[]
   demandPsoStalls?: number | null
   demandPsoMaxMs?: number | null
+  preloadRamSkipped?: number | null
+  preloadRamRecoveries?: number | null
   storageReadAvgMs?: number | null
   storageReadMaxMs?: number | null
+  residencyCount?: number | null
+  residencyAvgMs?: number | null
+  residencyMaxMs?: number | null
+  lateResources?: number | null
+  missingResources?: number | null
+  residencyChurn?: number | null
   storageQueueWaiting?: number | null
   storageQueueOldestMs?: number | null
   pendingTextureUpgrades?: number | null
   geometryUploadedMb?: number | null
+  windowIndex?: number
+  windowId?: string | null
+  sampleCount?: number
+  startFrame?: number | null
+  endFrame?: number | null
+  windowKind?: string
+  startupLikely?: boolean
+  lowSampleCount?: boolean
+  duplicateWindow?: boolean
+  overlappingWindow?: boolean
+  repeatedMetricsOnly?: boolean
   bottleneck: string
   advisoryMode: string | null
 }
@@ -111,6 +133,8 @@ interface SessionTelemetrySnapshot {
   ageSeconds: number | null
   isStale: boolean
   windowCount: number
+  reproducibleWindowCount?: number
+  flaggedWindowCount?: number
   latest: TelemetryWindow | null
   recent: TelemetryWindow[]
   note: string
@@ -216,6 +240,15 @@ function bytesOrNa(bytes: number | null | undefined): string {
   return bytes != null && bytes >= 0 ? esc(formatBytes(bytes)) : na()
 }
 
+function msOrNa(val: number | null | undefined, digits = 1): string {
+  if (val == null || !Number.isFinite(val)) return na()
+  return `${val.toFixed(digits)} ms`
+}
+
+function lcBadge(kind: 'active' | 'advisory' | 'experimental' | 'restart' | 'unsupported', label: string): string {
+  return `<span class="cc-lc ${kind}">${esc(label)}</span>`
+}
+
 function taggedMb(val: number | null | undefined, source: 'measured' | 'estimated'): string {
   if (val == null) return na()
   return `${val} MiB <small class="cc-src-tag">${esc(t(source === 'measured' ? 'Measured' : 'Estimated'))}</small>`
@@ -231,6 +264,13 @@ function renderAdvisorBody(): string {
     state.values,
     state.config.launch,
     snapshot?.memory.ramTotalBytes ?? null,
+    {
+      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
+      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
+      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
+      pCores: snapshot?.cpu.pCores ?? null,
+      eCores: snapshot?.cpu.eCores ?? null,
+    },
   )
   const cpuInfo = snapshot?.cpu
     ? `${snapshot.cpu.logicalCores} logical${snapshot.cpu.hybridDetected ? ` (${snapshot.cpu.pCores ?? 0}P / ${snapshot.cpu.eCores ?? 0}E)` : ''}`
@@ -251,9 +291,10 @@ function renderAdvisorBody(): string {
         ${metricRow(t('Dedicated VRAM'), bytesOrNa(snapshot?.dedicatedVramBytes ?? state.hardware?.vramBytes ?? null))}
         ${metricRow(t('Shared GPU Memory'), bytesOrNa(snapshot?.sharedGpuMemoryBytes))}
         ${metricRow(t('Driver GPU Budget'), bytesOrNa(snapshot?.driverReportedBudgetBytes))}
+        ${metricRow('Budget Source', rec ? esc(rec.budgetSource === 'driver-reported' ? 'Driver-reported' : rec.budgetSource === 'estimated-reserve' ? 'Estimated reserve' : 'Unavailable') : na())}
         ${metricRow(t('CPU Topology'), textOrNa(cpuInfo))}
         ${metricRow(t('RAM Available / Total'), snapshot?.memory.ramTotalBytes != null
-          ? `${bytesOrNa(snapshot.memory.ramAvailableBytes)} / ${bytesOrNa(snapshot.memory.ramTotalBytes)}`
+          ? `${bytesOrNa(snapshot.memory.ramAvailableBytes)} / ${bytesOrNa(snapshot.memory.ramTotalBytes)}${rec && rec.ramTier !== 'unknown' ? ` · ${esc(rec.ramTier)}` : ''}`
           : na())}
         ${metricRow(t('Commit Pressure'), textOrNa(commitPct))}
         ${metricRow(t('Cache Drive Free'), bytesOrNa(snapshot?.cacheStorage?.freeBytes))}
@@ -285,24 +326,53 @@ function renderAdvisorBody(): string {
 function renderTelemetryBody(): string {
   const w = telemetrySnap?.latest
   const busy = isBusyProcess()
+  const flaggedCount = telemetrySnap?.flaggedWindowCount ?? 0
+  const reproCount = telemetrySnap?.reproducibleWindowCount ?? (telemetrySnap ? Math.max(0, telemetrySnap.windowCount - flaggedCount) : 0)
+  const framePctText = w && (w.p50Ms != null || w.p95Ms != null || w.p99Ms != null)
+    ? `${w.p50Ms != null ? w.p50Ms.toFixed(1) : '—'} / ${w.p95Ms != null ? w.p95Ms.toFixed(1) : '—'} / ${w.p99Ms != null ? w.p99Ms.toFixed(1) : '—'} ms`
+    : na()
+  const maxJitterText = w && (w.maxMs != null || w.jitterMs != null)
+    ? `${w.maxMs != null ? `${w.maxMs.toFixed(1)} ms` : '—'} / ${w.jitterMs != null ? `${w.jitterMs.toFixed(1)} ms` : '—'}`
+    : na()
+  const residencyText = w && (w.residencyCount != null || w.residencyAvgMs != null || w.residencyMaxMs != null)
+    ? `${w.residencyCount ?? '—'} · ${w.residencyAvgMs != null ? w.residencyAvgMs.toFixed(2) : '—'} / ${w.residencyMaxMs != null ? w.residencyMaxMs.toFixed(2) : '—'} ms`
+    : na()
+  const policyBadge = runtimePrefs.adaptivePolicy === 'experimental'
+    ? lcBadge('experimental', 'Experimental')
+    : runtimePrefs.adaptivePolicy === 'observe'
+      ? lcBadge('advisory', 'Advisory only')
+      : lcBadge('active', 'Active')
+  const transMode = runtimePrefs.translationMode ?? 'inherit'
+  const transBadge = transMode === 'deferred' || transMode === 'auto'
+    ? lcBadge('experimental', 'Experimental')
+    : lcBadge('active', 'Active')
+
   const rows = w ? [
     metricRow(t('Native FPS'), `${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`),
     metricRow(t('Generated FPS'), w.generatedFps != null ? `${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow(t('Displayed FPS'), w.displayedFps != null ? `${w.displayedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
-    metricRow(t('Frame Time (p50 / p95 / p99)'), `${w.p50Ms.toFixed(1)} / ${w.p95Ms.toFixed(1)} / ${w.p99Ms.toFixed(1)} ms`),
-    metricRow(t('Max / Jitter'), `${w.maxMs.toFixed(1)} ms / ${w.jitterMs.toFixed(1)} ms`),
+    metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
+    metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
-    metricRow(t('Bottleneck'), esc(w.bottleneck)),
+    metricRow('GPU Execution Time', w.gpuExecMs != null ? `${msOrNa(w.gpuExecMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
     metricRow(t('VRAM Peak / Budget Min'), w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : na()),
+    metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
     metricRow(t('FG Overhead (Actual)'), taggedMb(w.fgMeasuredOverheadMb, 'measured')),
     metricRow(t('FG Reserve (Budget)'), taggedMb(w.fgReservedBudgetMb, 'estimated')),
-    metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
+    metricRow('Process Working Set', taggedMb(w.processWorkingSetMb, 'measured')),
+    metricRow('Process Commit', taggedMb(w.processCommitMb, 'measured')),
     metricRow(t('RAM Free Min'), taggedMb(w.ramFreeMinMb, 'measured')),
     metricRow(t('Commit Free Min'), taggedMb(w.commitFreeMinMb, 'measured')),
     metricRow(t('Pressure Max / Raises / Recoveries'), `${w.pressureMax} / ${w.raises} / ${w.recoveries}`),
     metricRow('Dropped / Pulse Overhead', `${w.droppedSamples ?? '—'} / ${w.pulseOverheadUs != null ? `${w.pulseOverheadUs} µs` : '—'}`),
+    metricRow('RAM Preload Skips / Recoveries', w.preloadRamSkipped != null || w.preloadRamRecoveries != null ? `${w.preloadRamSkipped ?? '—'} / ${w.preloadRamRecoveries ?? '—'}` : na()),
     metricRow('Demand pipeline stalls / worst (session)', w.demandPsoStalls != null ? `${w.demandPsoStalls} / ${w.demandPsoMaxMs ?? '—'} ms` : na()),
     metricRow('Storage read average / max (session)', w.storageReadAvgMs != null ? `${w.storageReadAvgMs.toFixed(2)} / ${w.storageReadMaxMs?.toFixed(2) ?? '—'} ms` : na()),
+    metricRow('Texture upload-enqueue latency (n · avg / max)', residencyText),
+    metricRow('Late / missing / churn resources', (w.lateResources != null || w.missingResources != null || w.residencyChurn != null) ? `${w.lateResources ?? '—'} / ${w.missingResources ?? '—'} / ${w.residencyChurn ?? '—'}` : na()),
     metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
     metricRow('Pending texture uploads', w.pendingTextureUpgrades != null ? String(w.pendingTextureUpgrades) : na()),
     metricRow('Geometry uploads (session)', w.geometryUploadedMb != null ? `${w.geometryUploadedMb.toFixed(2)} MiB` : na()),
@@ -319,42 +389,47 @@ function renderTelemetryBody(): string {
         </div>
       </div>
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
+      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping).</div>` : ''}
+      ${w?.startupLikely || w?.lowSampleCount || w?.duplicateWindow || w?.overlappingWindow ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : ''].filter(Boolean).join(', ')}.</p>` : ''}
+      ${w?.repeatedMetricsOnly ? `<p class="cc-muted">Note: identical consecutive metrics without explicit window ID/bounds — not proof of a duplicate window.</p>` : ''}
+      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}</p>` : ''}
       ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
       ${w ? `<div class="cc-grid">${rows}</div>
-        ${w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
+        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
         : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
     </div>
     <div class="cc-card">
       <h3>${tx('Runtime Telemetry Opt-In')}</h3>
-      <p class="cc-muted">Adaptive runtime modes default to Safe / Off and apply on the next game launch.</p>
+      <p class="cc-muted">Controls map strictly to verified runtime consumers. Adaptive modes default to Safe / Off and apply on the next game launch.</p>
       <label class="cc-check">
         <input type="checkbox" id="cc-pref-telemetry" ${runtimePrefs.telemetryEnabled ? 'checked' : ''}>
-        <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries)</span>
+        <span>Enable <code>EXJIN_TELEMETRY=1</code> (EXJIN Pulse async telemetry summaries) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></span>
       </label>
       <div class="cc-field">
-        <label for="cc-pref-policy"><code>EXJIN_MODE</code> (Scheduling &amp; memory policy)</label>
+        <label for="cc-pref-policy"><code>EXJIN_MODE</code> (Scheduling &amp; memory policy) <span class="cc-lc-row">${policyBadge}${lcBadge('restart', 'Restart required')}</span></label>
         <select class="input" id="cc-pref-policy">
           <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
-          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (read-only logging)</option>
+          <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (observation-only logging)</option>
           <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve; streaming caps not yet applied)</option>
         </select>
       </div>
       <div class="cc-field">
-        <label for="cc-pref-translation">Command-list translation (A/B testing)</label>
+        <label for="cc-pref-translation">Command-list translation (A/B testing) <span class="cc-lc-row">${transBadge}${lcBadge('restart', 'Restart required')}</span></label>
         <select class="input" id="cc-pref-translation">
-          <option value="inherit"${(runtimePrefs.translationMode ?? 'inherit') === 'inherit' ? ' selected' : ''}>Runtime default (direct unless externally overridden)</option>
-          <option value="direct"${runtimePrefs.translationMode === 'direct' ? ' selected' : ''}>Direct</option>
-          <option value="deferred"${runtimePrefs.translationMode === 'deferred' ? ' selected' : ''}>Deferred (experimental comparison)</option>
-          <option value="auto"${runtimePrefs.translationMode === 'auto' ? ' selected' : ''}>Auto (experimental comparison)</option>
+          <option value="inherit"${transMode === 'inherit' ? ' selected' : ''}>Runtime default (direct unless externally overridden)</option>
+          <option value="direct"${transMode === 'direct' ? ' selected' : ''}>Direct</option>
+          <option value="deferred"${transMode === 'deferred' ? ' selected' : ''}>Deferred (experimental comparison)</option>
+          <option value="auto"${transMode === 'auto' ? ' selected' : ''}>Auto (experimental comparison)</option>
         </select>
         <p class="cc-muted">Applies next game launch. Keep graphics settings identical when comparing modes.</p>
       </div>
       <div class="cc-field">
-        <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds)</label>
+        <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
         <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
+      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Streaming cap enforcement · Live GPU timestamp export awaiting runtime integration · PortWatch API.</p>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
       </div>
@@ -623,7 +698,13 @@ async function runControlCenterAction(action: string): Promise<void> {
     return
   }
   if (action === 'apply-advisor') {
-    const rec = buildAdvisorRecommendation(state.hardware, state.values, state.config.launch, snapshot?.memory.ramTotalBytes ?? null)
+    const rec = buildAdvisorRecommendation(state.hardware, state.values, state.config.launch, snapshot?.memory.ramTotalBytes ?? null, {
+      driverBudgetBytes: snapshot?.driverReportedBudgetBytes ?? null,
+      commitPressurePct: snapshot?.memory.commitPressurePct ?? null,
+      hybridCpu: snapshot?.cpu.hybridDetected ?? null,
+      pCores: snapshot?.cpu.pCores ?? null,
+      eCores: snapshot?.cpu.eCores ?? null,
+    })
     if (!rec) return
     const ok = await applyConfirmedRecommendation(rec, true, async proposed => {
       await invoke('save_settings', { config: state.config, changes: proposed })

@@ -247,11 +247,12 @@ pub struct PulseProcessor {
 impl PulseProcessor {
     pub fn new(topo: CpuTopology, current_workers: u32, mode: PolicyMode, report_every: u64) -> Self {
         let plan = plan_worker_budget(topo, current_workers);
+        let report_every = report_every.clamp(30, 3_600);
         Self {
-            ring: FrameRing::new(DEFAULT_CAPACITY),
+            ring: FrameRing::new(DEFAULT_CAPACITY.max(report_every as usize)),
             pacing: PacingController::new(Thresholds::default(), plan),
             mode,
-            report_every: report_every.clamp(30, 3_600),
+            report_every,
             since_report: 0,
             frames_seen: 0,
             window_start_frame: 1,
@@ -497,5 +498,26 @@ mod tests {
         assert_eq!(r2.summary.max_us, 50_000);
         // Pressure raise 0 -> 2 across the window boundary must still be counted!
         assert_eq!(r2.summary.pressure_raises, 1);
+        assert_eq!(r1.summary.real_fps, 50.0);
+        assert_eq!(r2.summary.real_fps, 20.0);
+    }
+
+    #[test]
+    fn long_report_windows_retain_every_sample() {
+        let topo = CpuTopology { logical_cores: 12, p_cores: 4, e_cores: 8 };
+        let mut proc = PulseProcessor::new(topo, 0, PolicyMode::Observe, 1200);
+        let mut report = None;
+        for i in 0..1200 {
+            report = proc.handle(PulseMsg::Frame(FrameSample {
+                dt_us: if i < 600 { 20_000 } else { 60_000 },
+                ..Default::default()
+            }));
+        }
+        let report = report.expect("full reporting interval");
+        assert_eq!(report.window_samples, 1200);
+        assert_eq!((report.window_start_frame, report.window_end_frame), (1, 1200));
+        assert_eq!(report.summary.real_fps, 25.0);
+        assert_eq!(report.summary.min_us, 20_000);
+        assert_eq!(report.summary.max_us, 60_000);
     }
 }
