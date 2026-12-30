@@ -1,18 +1,20 @@
 # Changelog
 
-## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Beta candidate
+## 0.1.11 — EXJIN Frame Pacing & Streaming Reliability Beta
+
+Published on 30 December 2026 as GitHub Latest (regular release, experimental Beta title). [Release and assets](https://github.com/Jin990/EXJIN/releases/tag/v0.1.11).
 
 - Test direct translation as the default and persist an explicit Inherit/Direct/Deferred/Auto selector for gameplay comparisons.
 - Add optional storage, texture, geometry and demand-PSO diagnostics to Control Center; distinguish FG Off from unavailable measurements.
 - Improve experimental memory, streaming and shader scheduling policies with urgent traversal protection; not all are wired into live runtime behavior.
 - Repair Control Center visibility, update dialog stacking and automatic mip-bias reset; warn about manual non-zero mip bias bypassing the road bias-undo shader.
 - Four hosted validation jobs passed; 559 UI tests passed; isolated Windows installation and all 184 original replacement shader bytes verified. WARP access violation remains unresolved.
-- Draft installer and checksum file match build `2db9b95ec0fd-20261229201605`. Public main remains v0.1.9 source; the exact corresponding v0.1.11 source/build inputs must be made available before binary distribution. Portable ZIP not yet attached.
+- Published installer, portable ZIP and checksum file all match the successful build `2db9b95ec0fd-20261229201605` by SHA-256. Public main and tag `v0.1.11` contain v0.1.9 runtime source; make the exact corresponding v0.1.11 build source and inputs available promptly.
 - Owner diagnostic: FG-off Direct/Observe, 1080p Series S on RTX 3050 Laptop 6 GB; 15.6–29.9 native FPS across overlapping windows, latest 22.7 FPS, previous maximum 1,257.5 ms. RAM headroom and long-frame investigation remain priorities. No matched A/B or guaranteed gain. [Detailed evidence](README.md#physical-gameplay-diagnostic--30-december-2026).
 
 ## 0.1.10 — EXJIN Runtime & Launcher Reliability Beta
 
-Originally published as a GitHub pre-release; now marked as a regular release (Latest as of 30 December 2026). The uploaded Windows assets' SHA-256 digests match the candidate build `90ac5e8cf0ab-20261229171925`. The public tag still contains v0.1.9 code plus documentation/funding changes; it is not the corresponding v0.1.10 source. See [release provenance](README.md#v0110-beta--runtime--launcher-reliability).
+Originally published as a GitHub pre-release; now marked as a regular release, superseded by v0.1.11 as Latest. The uploaded Windows assets' SHA-256 digests match the candidate build `90ac5e8cf0ab-20261229171925`. The public tag still contains v0.1.9 code plus documentation/funding changes; it is not the corresponding v0.1.10 source. See [release provenance](README.md#v0110-beta--runtime--launcher-reliability).
 
 - Integrate FK's Control Center with hardware advice (explicit apply), settings validation, measured/unknown telemetry, diagnostic export, cache controls and consent-based local mod import.
 - Integrate MK's opt-in Pulse telemetry, frame-time analysis and adaptive VRAM admission; add memory, streaming, shader and cadence policy modules. Off remains the default; Observe does not change placement, Experimental cannot relax the existing cap. Not all policy modules are wired into active gameplay.

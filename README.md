@@ -2,7 +2,7 @@
 
 [![Latest public release](https://img.shields.io/github/v/release/Jin990/EXJIN?label=public%20release)](https://github.com/Jin990/EXJIN/releases/latest) [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](https://github.com/Jin990/EXJIN/releases) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE) [![v0.1.11 candidate CI passed](https://img.shields.io/badge/v0.1.11%20candidate%20CI-passed-green)](#v0111-beta--frame-pacing--streaming-reliability)
 
-[Latest public download](https://github.com/Jin990/EXJIN/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
+[Download EXJIN v0.1.11 Beta](https://github.com/Jin990/EXJIN/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
 
 EXJIN is an experimental open-source PC compatibility layer and launcher that began with VODKA v0.9.2 by **skuza and the original contributors**. Since then, EXJIN has gradually evolved through its own launcher interface, graphics controls, streaming and rendering improvements, FPS and frame-pacing investigations, memory management and VRAM optimization. The goal is consistent visual quality and playable performance across budget and high-end hardware, including 6 GB VRAM GPUs. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
@@ -10,7 +10,7 @@ EXJIN is an experimental open-source PC compatibility layer and launcher that be
 
 ## v0.1.11 Beta — Frame Pacing & Streaming Reliability
 
-**Verified build candidate · release draft, not yet published (30 December 2026).** The Windows installer and checksum file uploaded to the draft match the successful integration build `2db9b95ec0fd-20261229201605` at revision `2db9b95ec0fde8de07d8e362401143b724092fb6`. All four validation jobs passed, the Windows launcher UI suite passed 559 tests, the isolated installer was tested, and all 184 packaged/installed original replacement shaders were verified. Hosted tests are not physical GPU qualification. The Windows WARP software-shader diagnostic still reproduces `c0000005`.
+**Published Windows beta · GitHub Latest · experimental, not stable (30 December 2026).** The published installer, portable ZIP and checksum file all match the successful integration build `2db9b95ec0fd-20261229201605` at revision `2db9b95ec0fde8de07d8e362401143b724092fb6`. All four validation jobs passed, the Windows launcher UI suite passed 559 tests, the isolated installer was tested, and all 184 packaged/installed original replacement shaders were verified. Hosted tests are not physical GPU qualification. The Windows WARP software-shader diagnostic still reproduces `c0000005`.
 
 ### Changes in the candidate
 
@@ -38,11 +38,21 @@ The export does not identify scene boundaries or embed the full build ID, so the
 
 ### Release readiness
 
-The main branch still contains runtime v0.1.9; the v0.1.11 build source is in the test repository, not the corresponding public source archive. Before distributing the candidate, make the exact corresponding GPL source and build inputs available, verify the tag targets that source, and review hardware/rollback qualification. The current draft contains `EXJIN-Setup.exe` and `SHA256SUMS.txt` (both verified against the candidate log); the tested portable ZIP has not been attached. See [official releases](https://github.com/Jin990/EXJIN/releases) for public downloads. A regular Latest release may become eligible for the existing stable-channel updater even with “Beta” in its title; use pre-release status for an intentionally opt-in manual beta.
+**Source provenance limitation:** public tag `v0.1.11` points to commit `925c96080d491448fb69c09df3c800acf29c1888`, whose runtime manifest is v0.1.9, not the actual build revision `2db9b95ec0fde8de07d8e362401143b724092fb6`. Main also retains v0.1.9 runtime source. The exact corresponding GPL source and build inputs need to be made publicly available promptly; the generated source archives for this tag do not match the distributed binaries. Hardware and rollback qualification remain pending.
+
+**Published asset verification:** all three release asset SHA-256 digests match the Windows candidate workflow output for the exact build above. This verifies matching recorded digests, not a new malware scan or physical gameplay test.
+
+| Published file | SHA-256 |
+| --- | --- |
+| `EXJIN-Setup.exe` | `467e0672e461b76f98e79fb2062b6ac08e8378925b7dc16c15110d899303b730` |
+| `exjin-win64.zip` | `33f396514c33b8e51daee74de39c3e3c7a2f0d9f9c54dbeab48341493123846c` |
+| `SHA256SUMS.txt` | `d342a1f3617d21845b6d860acec2c7168185eb8d2d03bfa142ad6d8afc46f8ce` |
+
+Download from [v0.1.11 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.11). GitHub marks this as a regular Latest release (not a GitHub pre-release), even though EXJIN labels it Beta. The stable-channel updater may therefore offer it; Latest status does not establish stable qualification.
 
 ## v0.1.10 Beta — Runtime & Launcher Reliability
 
-**Published Windows beta · experimental, not stable.** GitHub currently marks v0.1.10 as a regular release.
+**Published Windows beta · experimental, not stable.** GitHub marks v0.1.10 as a regular release; v0.1.11 supersedes it as Latest.
 
 The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by the successful candidate workflow for build `90ac5e8cf0ab-20261229171925`. The candidate passed offline policy/launcher preflight, native launcher, Linux portable and Windows validation jobs, including the original 184 packaged replacement shader checks. This is automated validation, not a physical GPU benchmark.
 
@@ -94,7 +104,7 @@ The earlier samples still showed intermittent frame-time spikes and an occasiona
 
 ## Historical v0.1.9 — Stability & Streaming
 
-EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **The current public runtime, launcher and build files match the tested v0.1.9 candidate; this is not the v0.1.10 binary source. The v0.1.9 beta is now published with an installer, a portable ZIP and SHA256SUMS.txt. It was previously marked Latest, despite the Beta title; this was not stable gameplay qualification.**
+EXJIN now focuses on stable visual quality, efficient memory use, and responsive frame pacing on both budget and higher-end PCs. The v0.1.9 candidate completed all four integration validation jobs on the private test repository at commit `27480f1879437121edcfd3a53090baa34cb3c44e`. This page documents the owner's subsequent physical RTX 3050 Laptop test. **The current public runtime, launcher and build files match the tested v0.1.9 candidate; this is not the v0.1.10 or v0.1.11 binary source. The v0.1.9 beta is now published with an installer, a portable ZIP and SHA256SUMS.txt. It was previously marked Latest, despite the Beta title; this was not stable gameplay qualification.**
 
 ### What's improved in v0.1.9
 
@@ -172,7 +182,7 @@ Some of these items were addressed by the v0.1.10 candidate; see the [current ro
 
 ## Previously published v0.1.8 Beta — Premium UI & Performance Update
 
-An earlier publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). v0.1.8 is retained as a historical release. GitHub Latest now points to v0.1.10, which remains experimental; v0.1.11 is a draft at the time of this update.
+An earlier publicly published beta is **v0.1.8 Beta**. See the [complete beta notes, known issues, hardware results and recommended settings](docs/releases/v0.1.8-beta.md). Download available beta assets manually from [Releases](https://github.com/Jin990/EXJIN/releases). v0.1.8 is retained as a historical release. GitHub Latest now points to v0.1.11 Beta, which remains experimental.
 
 **Experimental pre-release.** The automated integration workflow completed successfully, but a Windows software-rendering (WARP) diagnostic reproduced an access violation (`c0000005`) in the Microsoft D3D software shader compiler. This remains unresolved; CI did not validate physical GPU gameplay. Physical gameplay testing has been limited to one Windows laptop. It is not a stable performance or compatibility guarantee.
 
@@ -241,8 +251,8 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [Latest public release](https://github.com/Jin990/EXJIN/releases/latest) or [all releases](https://github.com/Jin990/EXJIN/releases). At this update v0.1.10 is Latest; v0.1.11 remains a draft. Check the release title, asset list and qualification notes before installing. No release has full stable gameplay qualification.
-2. For v0.1.10, download the [Windows installer](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/EXJIN-Setup.exe) or [portable ZIP](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/exjin-win64.zip), plus [SHA256SUMS.txt](https://github.com/Jin990/EXJIN/releases/download/v0.1.10/SHA256SUMS.txt). Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>` and compare the result against the corresponding checksum. Older releases use their own asset names and checksums.
+1. Open [Latest public release](https://github.com/Jin990/EXJIN/releases/latest) or [all releases](https://github.com/Jin990/EXJIN/releases). At this update v0.1.11 Beta is Latest. Check the release title, asset list and qualification notes before installing. No release has full stable gameplay qualification.
+2. For v0.1.11, download the [Windows installer](https://github.com/Jin990/EXJIN/releases/download/v0.1.11/EXJIN-Setup.exe) or [portable ZIP](https://github.com/Jin990/EXJIN/releases/download/v0.1.11/exjin-win64.zip), plus [SHA256SUMS.txt](https://github.com/Jin990/EXJIN/releases/download/v0.1.11/SHA256SUMS.txt). Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>` and compare the result against the corresponding checksum. Older releases use their own asset names and checksums.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
 

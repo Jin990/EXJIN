@@ -10,9 +10,9 @@ Include the release/build ID, operating system, affected component, expected and
 
 ## Versions and downloads
 
-- As of 30 December 2026, v0.1.10 is the current published beta and GitHub Latest regular release; v0.1.11 is an unpublished candidate. Neither carries stable gameplay guarantees. Report vulnerabilities with the exact affected build ID.
+- As of 30 December 2026, v0.1.11 is the current published beta and GitHub Latest regular release; v0.1.10 is the preceding published beta. Neither carries stable gameplay guarantees. Report vulnerabilities with the exact affected build ID.
 - Download only from [official releases](https://github.com/Jin990/EXJIN/releases). Match SHA-256 against the same release's checksum file before launching. A checksum is integrity evidence, not a malware scan or signature.
-- The v0.1.10 binary hashes match the validated candidate; the existing public source tag does not match the binaries. The v0.1.11 draft installer and checksum match the candidate workflow hashes; matching public source is not yet available, and the draft portable ZIP is not attached. Corresponding source publication and tag verification are outstanding priorities before distribution.
+- The v0.1.10 binary hashes match the validated candidate; the existing public source tag does not match the binaries. All three published v0.1.11 assets (installer, portable ZIP and checksum file) match candidate workflow hashes. The v0.1.11 public tag still contains v0.1.9 runtime source; matching source and build inputs are not publicly available from the tag. Corresponding source publication and tag reconciliation are urgent outstanding priorities for the distributed releases.
 - Do not paste or execute untrusted commands from issues, comments, installers or third-party sites. Do not upload game files, saves, credentials, private paths, caches, or unredacted crash dumps.
 - Keep installations isolated. Local mods and optional third-party runtimes have their own trust and licensing requirements. Report suspicious download links without executing them.
 
