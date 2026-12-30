@@ -198,7 +198,14 @@ fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<
     } else {
         None
     };
-    selected_heap_size_with_pc(kind, automatic, card, crate::pieces::geometry_sizing, headroom, pc_override)
+    let base = selected_heap_size_with_pc(kind, automatic, card, crate::pieces::geometry_sizing, headroom, pc_override);
+    if pc_override.is_none()
+        && matches!(kind, Kind::ReadBack | Kind::Shared)
+        && let Some((_, rec_pc_mb)) = crate::exjin::experimental_budget_overrides()
+    {
+        return base.min((u64::from(rec_pc_mb) << 20).max(MOST));
+    }
+    base
 }
 
 #[cfg(test)]
@@ -491,7 +498,11 @@ fn growth_ahead(spares: usize, ram: bool) -> bool {
 }
 
 fn needs_room(pool: &Pool) -> bool {
-    if pool.growth != Growth::Ready || !upload_growth_allowed() {
+    needs_room_with(pool, upload_growth_allowed())
+}
+
+fn needs_room_with(pool: &Pool, growth_allowed: bool) -> bool {
+    if pool.growth != Growth::Ready || !growth_allowed {
         return false;
     }
     let mut chunks = 0u64;
@@ -507,6 +518,11 @@ fn needs_room(pool: &Pool) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+fn should_prefill_upload_with(one: bool, kind: Kind, pool: &Pool, growth_allowed: bool) -> bool {
+    one && kind == Kind::Upload && needs_room_with(pool, growth_allowed)
 }
 
 fn should_prefill_upload(one: bool, kind: Kind, pool: &Pool) -> bool {
@@ -566,7 +582,11 @@ pub(crate) fn second() {
     }
     let video = crate::host::host().and_then(|h| h.video_memory());
     let prev = UPLOAD_SPARES.load(Ordering::Relaxed);
-    let limit = upload_spares(give, headroom, video, prev);
+    let mut limit = upload_spares(give, headroom, video, prev);
+    if let Some((rec_spares, _)) = crate::exjin::experimental_budget_overrides() {
+        // Tighten-only: never raise idle upload spares above the existing safety cap.
+        limit = limit.min(rec_spares);
+    }
     UPLOAD_SPARES.store(limit, Ordering::Relaxed);
     CARD_SHORT.store(card_short(video), Ordering::Relaxed);
     crate::detile_gpu::trim_idle();
@@ -1659,11 +1679,12 @@ mod tests {
     #[test]
     fn small_upload_allocations_still_trigger_proactive_refill_when_room_is_low() {
         let empty = Pool { heaps: Vec::new(), growth: Growth::Ready };
-        assert!(should_prefill_upload(true, Kind::Upload, &empty));
-        assert!(!should_prefill_upload(false, Kind::Upload, &empty));
-        assert!(!should_prefill_upload(true, Kind::Card, &empty));
+        assert!(should_prefill_upload_with(true, Kind::Upload, &empty, true));
+        assert!(!should_prefill_upload_with(true, Kind::Upload, &empty, false));
+        assert!(!should_prefill_upload_with(false, Kind::Upload, &empty, true));
+        assert!(!should_prefill_upload_with(true, Kind::Card, &empty, true));
         let cooling = Pool { heaps: Vec::new(), growth: Growth::RetryAfter(100) };
-        assert!(!should_prefill_upload(true, Kind::Upload, &cooling));
+        assert!(!should_prefill_upload_with(true, Kind::Upload, &cooling, true));
     }
 
     #[test]

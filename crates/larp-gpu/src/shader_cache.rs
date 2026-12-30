@@ -770,16 +770,13 @@ struct Opened {
 }
 impl Opened {
     fn trust(&self, signature: [u8; 16]) -> Arc<Trust> {
-        let find =
-            |list: &Vec<([u8; 16], Arc<Trust>)>| list.iter().find(|(s, _)| *s == signature).map(|(_, t)| t.clone());
-        if let Some(t) = find(&self.trusts.lock().unwrap()) {
-            return t;
-        }
-        let trust = Arc::new(Trust::new(&self.root, key::SOURCES_DIGEST, signature));
         let mut list = self.trusts.lock().unwrap();
-        if let Some(t) = find(&list) {
-            return t;
+        if let Some((_, t)) = list.iter().find(|(s, _)| *s == signature) {
+            return t.clone();
         }
+        // Hold the map lock across the one-time marker check so concurrent
+        // callers never construct duplicate Trust entries for the same profile.
+        let trust = Arc::new(Trust::new(&self.root, key::SOURCES_DIGEST, signature));
         list.push((signature, trust.clone()));
         trust
     }

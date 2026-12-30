@@ -40,7 +40,7 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -310,10 +310,13 @@ struct PublishedReserve {
     decision: ReserveDecision,
     backend: &'static str,
     shared_used_mb: Option<u32>,
+    fg_initialized: bool,
 }
 
 static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
 static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
+static COORD_UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COORD_PC_HEAP_MB: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
 static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_STALLS: AtomicU64 = AtomicU64::new(0);
@@ -463,8 +466,40 @@ pub fn evaluate_adaptive_reserve(snap: VramSnapshot, fg: FgState) -> Option<Rese
         decision,
         backend: backend_name(fg.backend),
         shared_used_mb: snap.shared_used_mb,
+        fg_initialized: fg.initialized,
     };
     Some(decision)
+}
+
+fn budget_overrides_for_mode(
+    mode: ControllerMode,
+    spares: usize,
+    pc_heap_mb: u32,
+) -> Option<(usize, u32)> {
+    if mode != ControllerMode::Experimental || spares == usize::MAX || pc_heap_mb == u32::MAX {
+        return None;
+    }
+    Some((spares, pc_heap_mb))
+}
+
+fn publish_budget_overrides(mode: ControllerMode, spares: usize, pc_heap_mb: u32) {
+    if mode == ControllerMode::Experimental {
+        COORD_UPLOAD_SPARES.store(spares, Ordering::Relaxed);
+        COORD_PC_HEAP_MB.store(pc_heap_mb, Ordering::Relaxed);
+    } else {
+        COORD_UPLOAD_SPARES.store(usize::MAX, Ordering::Relaxed);
+        COORD_PC_HEAP_MB.store(u32::MAX, Ordering::Relaxed);
+    }
+}
+
+/// Returns active experimental `(upload_spares_cap, pc_heap_mb_cap)` from
+/// [`ResourceBudgetCoordinator`] (`None` in `Off`/`Observe` or before first window).
+pub(crate) fn experimental_budget_overrides() -> Option<(usize, u32)> {
+    budget_overrides_for_mode(
+        controller_mode(),
+        COORD_UPLOAD_SPARES.load(Ordering::Relaxed),
+        COORD_PC_HEAP_MB.load(Ordering::Relaxed),
+    )
 }
 
 /// Returns the active experimental per-frame streaming upload cap (`None` in `Off`/`Observe`).
@@ -531,6 +566,7 @@ fn pulse_producer() -> &'static PulseProducer {
             .spawn(move || {
                 let mut processor = PulseProcessor::new(topo, 0, mode, report_every);
                 let mut mem_ctrl = MemoryPolicyController::new(MemoryConfig::default());
+                let mut budget_coord = ResourceBudgetCoordinator::new();
                 let stream_ctrl = StreamController::new(StreamConfig::default());
                 let mut last_mem = HostMemorySnapshot::default();
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
@@ -633,21 +669,42 @@ fn pulse_producer() -> &'static PulseProducer {
                             elapsed_ms: (report.summary.mean_us / 1_000.0) as u64,
                             ..MemorySample::default()
                         });
+                        let budget_plan = budget_coord.plan(BudgetInput {
+                            vram_budget_mb: report.summary.vram_budget_mb_min,
+                            vram_used_mb: report.summary.vram_used_mb_peak,
+                            shared_budget_mb: None,
+                            shared_used_mb: res.shared_used_mb,
+                            fg_reserve_mb: res.decision.net_reserve_mb,
+                            fg_initialized: res.fg_initialized,
+                            ram_free_mb: report.summary.ram_free_mb_min,
+                            commit_free_mb: report.summary.commit_free_mb_min,
+                            process_commit_mb: last_proc.1,
+                        });
+                        publish_budget_overrides(
+                            ctrl_mode,
+                            budget_plan.recommended_upload_spares,
+                            budget_plan.recommended_pc_heap_mb,
+                        );
                         let stream_budget = stream_ctrl.adapt_budget(report.summary.p50_us, false);
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
                         let mut actions = Vec::new();
                         if ctrl_mode == ControllerMode::Observe {
                             actions.push("observe_only".to_owned());
-                        } else if should_trim_read_pool(
-                            ctrl_mode,
-                            mem_action,
-                            report.summary.ram_free_mb_min,
-                            report.summary.commit_free_mb_min,
-                        ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
-                        {
-                            if trim_fn() > 0 {
-                                actions.push("read_pool_trimmed".to_owned());
+                        } else if ctrl_mode == ControllerMode::Experimental {
+                            if budget_plan.pressure.is_some() {
+                                actions.push("budget_coordinator_active".to_owned());
+                            }
+                            if should_trim_read_pool(
+                                ctrl_mode,
+                                mem_action,
+                                report.summary.ram_free_mb_min,
+                                report.summary.commit_free_mb_min,
+                            ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
+                            {
+                                if trim_fn() > 0 {
+                                    actions.push("read_pool_trimmed".to_owned());
+                                }
                             }
                         }
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -719,6 +776,9 @@ fn pulse_producer() -> &'static PulseProducer {
                             demand_pso_max_ms,
                             preload_ram_skipped,
                             preload_ram_recoveries,
+                            budget_pressure = ?budget_plan.pressure,
+                            budget_upload_spares = budget_plan.recommended_upload_spares,
+                            budget_pc_heap_mb = budget_plan.recommended_pc_heap_mb,
                             telemetry = %snapshot.to_log_line(),
                             streaming = %streaming,
                             "exjin-pulse: session telemetry snapshot"
@@ -917,5 +977,15 @@ mod tests {
         assert_eq!(drops_clean, 0);
         assert!(!clean.incomplete);
         assert!((clean.busy_ms.unwrap() - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn budget_overrides_gated_to_experimental_mode() {
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Off, 0, 32), None);
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Observe, 0, 32), None);
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, usize::MAX, 32), None);
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, u32::MAX), None);
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, 32), Some((1, 32)));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 4, 64), Some((4, 64)));
     }
 }
