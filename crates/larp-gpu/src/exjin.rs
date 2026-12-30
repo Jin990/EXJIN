@@ -40,7 +40,7 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,10 @@ pub use memory_policy::{
     BudgetInput, BudgetPlan, MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample,
     PressureState, ResidencyZone, ResourceBudgetCoordinator, can_reclaim_after_fence,
 };
-pub use pacing::{Bottleneck, CpuTopology, PacingController, PolicyMode, ScheduleAdvice, Thresholds, WorkerBudgetPlan};
+pub use pacing::{
+    Bottleneck, CpuTopology, FramePacingMode, PacingControls, PacingController, PolicyMode,
+    ScheduleAdvice, Thresholds, WorkerBudgetPlan, dominant_spike_cause, resolve_pacing_controls,
+};
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};
 pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
@@ -134,6 +137,47 @@ pub fn policy_mode() -> PolicyMode {
             ControllerMode::Experimental => PolicyMode::Advisory,
         }
     })
+}
+
+/// Configured active frame-pacing mode (`EXJIN_FRAME_PACING_MODE`, default `default`).
+pub fn frame_pacing_mode() -> FramePacingMode {
+    static MODE: OnceLock<FramePacingMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        FramePacingMode::parse(std::env::var("EXJIN_FRAME_PACING_MODE").ok().as_deref())
+    })
+}
+
+static ADAPTIVE_HOLD_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Lock-free flag written by `exjin-pulse` in `EXJIN_FRAME_PACING_MODE=adaptive`
+/// when `PresentBound` or `GpuBound` is confirmed, read on the blocking flip path.
+pub fn adaptive_hold_suppressed() -> bool {
+    ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed)
+}
+
+fn update_adaptive_hold(mode: FramePacingMode, telemetry_on: bool, advice: ScheduleAdvice) -> &'static str {
+    if mode != FramePacingMode::Adaptive {
+        ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        return resolve_pacing_controls(mode, true, true, false, false, false, telemetry_on).effective;
+    }
+    if !telemetry_on {
+        ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        return "fallback_missing_telemetry";
+    }
+    match advice {
+        ScheduleAdvice::InspectGpuOrPresent { .. } => {
+            ADAPTIVE_HOLD_SUPPRESSED.store(true, Ordering::Relaxed);
+            "adaptive_hold_yielded"
+        }
+        ScheduleAdvice::KeepDefault => {
+            ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+            "adaptive_balanced"
+        }
+        _ => {
+            let sup = ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed);
+            if sup { "adaptive_hold_yielded" } else { "adaptive_balanced" }
+        }
+    }
 }
 
 fn report_every_frames() -> u64 {
@@ -693,7 +737,25 @@ fn pulse_producer() -> &'static PulseProducer {
                         let stream_budget = stream_ctrl.adapt_budget(report.summary.p50_us, false);
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
+                        let fp_mode = frame_pacing_mode();
+                        let fp_effective = update_adaptive_hold(fp_mode, telemetry_enabled(), report.advice);
+                        let low_1pct_fps = (window_frames > 0 && report.summary.p99_us > 0)
+                            .then(|| 1_000_000.0 / f64::from(report.summary.p99_us));
+                        let low_01pct_fps = (window_frames > 0 && report.summary.p999_us > 0)
+                            .then(|| 1_000_000.0 / f64::from(report.summary.p999_us));
+                        let gpu_exec_coverage_pct = match (gpu_on, window_frames, gpu_exec_min_frame, gpu_exec_max_frame) {
+                            (true, frames, Some(lo), Some(hi)) if frames > 0 && hi >= lo => {
+                                let covered = (hi - lo).saturating_add(1).min(frames);
+                                Some((covered as f64 * 100.0) / frames as f64)
+                            }
+                            _ => None,
+                        };
+                        let spike_cause = dominant_spike_cause(&report.summary);
+
                         let mut actions = Vec::new();
+                        if fp_mode == FramePacingMode::Adaptive && fp_effective == "adaptive_hold_yielded" {
+                            actions.push("adaptive_hold_yielded".to_owned());
+                        }
                         if ctrl_mode == ControllerMode::Observe {
                             actions.push("observe_only".to_owned());
                         } else if ctrl_mode == ControllerMode::Experimental {
@@ -771,6 +833,14 @@ fn pulse_producer() -> &'static PulseProducer {
                             dropped_samples: PULSE_DROPPED.load(Ordering::Relaxed),
                             pulse_overhead_us: LAST_PULSE_OVERHEAD_US.load(Ordering::Relaxed),
                             applied_actions: actions,
+                            low_1pct_fps,
+                            low_01pct_fps,
+                            prep_ms: report.summary.avg_prep_us / 1e3,
+                            pso_wait_ms: report.summary.avg_pso_wait_us / 1e3,
+                            dominant_spike_cause: spike_cause,
+                            gpu_exec_coverage_pct,
+                            frame_pacing_mode: fp_mode.as_str(),
+                            frame_pacing_effective: fp_effective,
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
@@ -994,5 +1064,32 @@ mod tests {
         assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, usize::MAX, u32::MAX), (None, None));
         assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, 32), (Some(1), Some(32)));
         assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 4, 64), (Some(4), Some(64)));
+    }
+
+    #[test]
+    fn adaptive_hold_transitions_and_fallbacks() {
+        let gpu_advice = ScheduleAdvice::InspectGpuOrPresent {
+            bottleneck: Bottleneck::PresentBound,
+            reason: "test",
+        };
+        assert_eq!(update_adaptive_hold(FramePacingMode::Default, true, gpu_advice), "baseline");
+        assert!(!adaptive_hold_suppressed());
+        assert_eq!(update_adaptive_hold(FramePacingMode::Balanced, true, gpu_advice), "flip_pacer");
+        assert!(!adaptive_hold_suppressed());
+        assert_eq!(
+            update_adaptive_hold(FramePacingMode::Adaptive, false, gpu_advice),
+            "fallback_missing_telemetry"
+        );
+        assert!(!adaptive_hold_suppressed());
+        assert_eq!(
+            update_adaptive_hold(FramePacingMode::Adaptive, true, gpu_advice),
+            "adaptive_hold_yielded"
+        );
+        assert!(adaptive_hold_suppressed());
+        assert_eq!(
+            update_adaptive_hold(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault),
+            "adaptive_balanced"
+        );
+        assert!(!adaptive_hold_suppressed());
     }
 }

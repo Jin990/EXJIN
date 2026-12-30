@@ -41,6 +41,171 @@ impl PolicyMode {
     }
 }
 
+/// Active frame-pacing mode controlled by `EXJIN_FRAME_PACING_MODE` (restart required).
+/// Every exposed mode maps directly to verified runtime consumers in `frame.rs` and `host.rs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FramePacingMode {
+    /// Preserve exact upstream baseline (`LARP_FRAME_PACING`, `LARP_PRESENT_GATE`,
+    /// `LARP_SWAPCHAIN_BUFFERS`, and `vblanks` untouched).
+    #[default]
+    Default,
+    /// Consistent frame delivery via blocking-flip `Pacer` + `LARP_PRESENT_GATE`,
+    /// yielding automatically when FG or `LARP_SL_REFLEX_LIMIT` owns the flip.
+    Balanced,
+    /// Minimum queueing: disables blocking-flip hold and present-gate split reserve,
+    /// and hints 2 flip-model swap-chain buffers when neither Streamline nor
+    /// `LARP_SWAPCHAIN_BUFFERS` overrides it.
+    LowLatency,
+    /// Experimental adaptive: actively yields blocking-flip holding while `exjin-pulse`
+    /// confirms `PresentBound` or `GpuBound`, and restores it when `Balanced`.
+    /// Falls back cleanly to `Default` if telemetry is disabled.
+    Adaptive,
+}
+
+impl FramePacingMode {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("balanced" | "smooth") => Self::Balanced,
+            Some("low_latency" | "low-latency" | "lowlatency" | "ll") => Self::LowLatency,
+            Some("adaptive" | "experimental_adaptive" | "experimental") => Self::Adaptive,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Balanced => "balanced",
+            Self::LowLatency => "low_latency",
+            Self::Adaptive => "adaptive",
+        }
+    }
+}
+
+/// Effective runtime controls computed for one frame or swap-chain creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PacingControls {
+    pub allow_adaptive_flip: bool,
+    pub allow_present_gate: bool,
+    /// Optional swap-chain buffer hint (`[2, 4]`), applied only when
+    /// `LARP_SWAPCHAIN_BUFFERS` and Streamline do not override buffer depth.
+    pub swapchain_buffers_hint: Option<u32>,
+    pub effective: &'static str,
+}
+
+/// Resolves active limiter ownership and prevents conflicting dual-limiter stacking
+/// across NVIDIA/AMD/Intel, Frame Generation backends, and `LARP_SL_REFLEX_LIMIT`.
+pub fn resolve_pacing_controls(
+    mode: FramePacingMode,
+    base_adaptive: bool,
+    base_gate: bool,
+    fg_owns_flip: bool,
+    sl_reflex_limit: bool,
+    adaptive_suppress_hold: bool,
+    telemetry_active: bool,
+) -> PacingControls {
+    match mode {
+        FramePacingMode::Default => PacingControls {
+            allow_adaptive_flip: base_adaptive,
+            allow_present_gate: base_gate,
+            swapchain_buffers_hint: None,
+            effective: "baseline",
+        },
+        FramePacingMode::Balanced => {
+            if fg_owns_flip {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "yielded_to_fg",
+                }
+            } else if sl_reflex_limit {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "yielded_to_reflex_limit",
+                }
+            } else {
+                PacingControls {
+                    allow_adaptive_flip: true,
+                    allow_present_gate: true,
+                    swapchain_buffers_hint: None,
+                    effective: "flip_pacer",
+                }
+            }
+        }
+        FramePacingMode::LowLatency => PacingControls {
+            allow_adaptive_flip: false,
+            allow_present_gate: false,
+            swapchain_buffers_hint: Some(2),
+            effective: "low_latency_direct",
+        },
+        FramePacingMode::Adaptive => {
+            if !telemetry_active {
+                PacingControls {
+                    allow_adaptive_flip: base_adaptive,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "fallback_missing_telemetry",
+                }
+            } else if fg_owns_flip {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "yielded_to_fg",
+                }
+            } else if sl_reflex_limit {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "yielded_to_reflex_limit",
+                }
+            } else if adaptive_suppress_hold {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "adaptive_hold_yielded",
+                }
+            } else {
+                PacingControls {
+                    allow_adaptive_flip: true,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "adaptive_balanced",
+                }
+            }
+        }
+    }
+}
+
+/// Identifies the largest measured wait associated with `>=50 ms` frame spikes in a window.
+/// Returns `"unknown"` when no spikes occurred or all wait timings are zero.
+pub fn dominant_spike_cause(summary: &Summary) -> &'static str {
+    if summary.stalls_50ms == 0 {
+        return "none";
+    }
+    let candidates = [
+        ("gpu_wait", summary.avg_gpu_wait_us),
+        ("present", summary.avg_present_us),
+        ("pso_wait", summary.avg_pso_wait_us),
+        ("residency", summary.avg_residency_us),
+        ("thin_inline", summary.avg_thin_inline_us),
+        ("thin_sleep", summary.avg_thin_sleep_us),
+        ("prep", summary.avg_prep_us),
+    ];
+    let mut best = ("unknown", 0.0f64);
+    for (name, val) in candidates {
+        if val > best.1 {
+            best = (name, val);
+        }
+    }
+    best.0
+}
+
 /// Primary bottleneck inferred from a telemetry window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Bottleneck {
@@ -507,5 +672,72 @@ mod tests {
             default_defer_recommendation(CpuTopology { logical_cores: 32, p_cores: 0, e_cores: 0 }),
             "auto"
         );
+    }
+
+    #[test]
+    fn frame_pacing_mode_and_conflict_resolution() {
+        assert_eq!(FramePacingMode::parse(None), FramePacingMode::Default);
+        assert_eq!(FramePacingMode::parse(Some("invalid")), FramePacingMode::Default);
+        assert_eq!(FramePacingMode::parse(Some("Balanced")), FramePacingMode::Balanced);
+        assert_eq!(FramePacingMode::parse(Some("low-latency")), FramePacingMode::LowLatency);
+        assert_eq!(FramePacingMode::parse(Some("low_latency")), FramePacingMode::LowLatency);
+        assert_eq!(FramePacingMode::parse(Some("adaptive")), FramePacingMode::Adaptive);
+
+        // Default preserves upstream flags verbatim.
+        let def = resolve_pacing_controls(FramePacingMode::Default, true, false, false, false, true, true);
+        assert_eq!((def.allow_adaptive_flip, def.allow_present_gate, def.swapchain_buffers_hint), (true, false, None));
+        assert_eq!(def.effective, "baseline");
+
+        // Balanced enables flip pacer + gate, but yields to FG or LARP_SL_REFLEX_LIMIT.
+        let bal = resolve_pacing_controls(FramePacingMode::Balanced, false, false, false, false, false, true);
+        assert_eq!((bal.allow_adaptive_flip, bal.allow_present_gate, bal.effective), (true, true, "flip_pacer"));
+        let bal_fg = resolve_pacing_controls(FramePacingMode::Balanced, true, true, true, false, false, true);
+        assert!(!bal_fg.allow_adaptive_flip);
+        assert_eq!(bal_fg.effective, "yielded_to_fg");
+        let bal_rl = resolve_pacing_controls(FramePacingMode::Balanced, true, true, false, true, false, true);
+        assert!(!bal_rl.allow_adaptive_flip);
+        assert_eq!(bal_rl.effective, "yielded_to_reflex_limit");
+
+        // LowLatency disables blocking hold and present gate and hints 2 buffers.
+        let ll = resolve_pacing_controls(FramePacingMode::LowLatency, true, true, false, false, false, false);
+        assert_eq!((ll.allow_adaptive_flip, ll.allow_present_gate, ll.swapchain_buffers_hint), (false, false, Some(2)));
+        assert_eq!(ll.effective, "low_latency_direct");
+
+        // Adaptive falls back cleanly when telemetry is disabled.
+        let fb = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, true, false);
+        assert_eq!((fb.allow_adaptive_flip, fb.allow_present_gate, fb.effective), (true, true, "fallback_missing_telemetry"));
+        // Adaptive actively suppresses blocking hold when PresentBound/GpuBound is confirmed.
+        let sup = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, true, true);
+        assert!(!sup.allow_adaptive_flip);
+        assert_eq!(sup.effective, "adaptive_hold_yielded");
+        let ok = resolve_pacing_controls(FramePacingMode::Adaptive, false, true, false, false, false, true);
+        assert!(ok.allow_adaptive_flip);
+        assert_eq!(ok.effective, "adaptive_balanced");
+    }
+
+    #[test]
+    fn dominant_spike_cause_identifies_largest_wait() {
+        let none = Summary { stalls_50ms: 0, avg_gpu_wait_us: 20_000.0, ..Summary::default() };
+        assert_eq!(dominant_spike_cause(&none), "none");
+
+        let unknown = Summary { stalls_50ms: 3, ..Summary::default() };
+        assert_eq!(dominant_spike_cause(&unknown), "unknown");
+
+        let present = Summary {
+            stalls_50ms: 5,
+            avg_gpu_wait_us: 10_000.0,
+            avg_present_us: 32_000.0,
+            avg_prep_us: 5_000.0,
+            ..Summary::default()
+        };
+        assert_eq!(dominant_spike_cause(&present), "present");
+
+        let pso = Summary {
+            stalls_50ms: 2,
+            avg_pso_wait_us: 90_000.0,
+            avg_present_us: 10_000.0,
+            ..Summary::default()
+        };
+        assert_eq!(dominant_spike_cause(&pso), "pso_wait");
     }
 }

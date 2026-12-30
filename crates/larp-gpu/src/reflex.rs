@@ -380,6 +380,14 @@ fn limit_now(wanted: u8) -> u32 {
     sl_limit_us(limit, wanted != Mode::Off as u8, crate::frame::interval_us(), generated_each)
 }
 
+/// Whether `LARP_SL_REFLEX_LIMIT` is configured to own frame pacing when Reflex is active.
+pub(crate) fn sl_limit_configured() -> bool {
+    static CONFIGURED: OnceLock<bool> = OnceLock::new();
+    *CONFIGURED.get_or_init(|| {
+        parse_limit(&std::env::var("LARP_SL_REFLEX_LIMIT").unwrap_or_default()) != Limit::Off
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlSleep {
     /// Call `slReflexSleep` normally on native RTX 40/50 DLSS-G (and whenever

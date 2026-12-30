@@ -22028,7 +22028,23 @@ fn buffers() -> u32 {
         // Preserve RTX 50 flip metering and the existing Streamline diagnostic override.
         crate::streamline::buffers()
     } else {
-        *NATIVE.get_or_init(|| parse_swapchain_buffers(std::env::var("LARP_SWAPCHAIN_BUFFERS").ok().as_deref()))
+        *NATIVE.get_or_init(|| {
+            let env = std::env::var("LARP_SWAPCHAIN_BUFFERS").ok();
+            if env.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                return parse_swapchain_buffers(env.as_deref());
+            }
+            let ctrl = crate::exjin::resolve_pacing_controls(
+                crate::exjin::frame_pacing_mode(),
+                true,
+                true,
+                false,
+                false,
+                false,
+                crate::exjin::telemetry_enabled(),
+            );
+            ctrl.swapchain_buffers_hint
+                .map_or(ASKED_BY_DEFAULT, |n| n.clamp(2, 4))
+        })
     }
 }
 
