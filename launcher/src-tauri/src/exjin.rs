@@ -54,6 +54,10 @@ pub struct ExjinRuntimePrefs {
     /// `"default"` leaves the env var unset to preserve exact upstream baseline behavior.
     #[serde(default = "default_frame_pacing_mode")]
     pub frame_pacing_mode: String,
+    /// Verified runtime `EXJIN_STREAM_POLICY` (`"baseline" | "deadline"`, default `"baseline"`).
+    /// `"baseline"` leaves the env var unset to preserve exact upstream DirectStorage scheduling.
+    #[serde(default = "default_stream_policy")]
+    pub stream_policy: String,
 }
 
 fn default_policy_mode() -> String {
@@ -70,6 +74,10 @@ fn default_pc_heap_mb() -> String {
 
 fn default_frame_pacing_mode() -> String {
     "default".to_owned()
+}
+
+fn default_stream_policy() -> String {
+    "baseline".to_owned()
 }
 
 fn translation_env_value(mode: &str) -> Option<&'static str> {
@@ -99,6 +107,13 @@ fn frame_pacing_env_value(mode: &str) -> Option<&'static str> {
     }
 }
 
+fn stream_policy_env_value(mode: &str) -> Option<&'static str> {
+    match mode {
+        "deadline" => Some("deadline"),
+        _ => None,
+    }
+}
+
 fn default_window() -> u64 {
     DEFAULT_TELEMETRY_WINDOW
 }
@@ -112,6 +127,7 @@ impl Default for ExjinRuntimePrefs {
             translation_mode: default_translation_mode(),
             pc_heap_mb: default_pc_heap_mb(),
             frame_pacing_mode: default_frame_pacing_mode(),
+            stream_policy: default_stream_policy(),
         }
     }
 }
@@ -139,6 +155,10 @@ pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
         "low_latency" | "low-latency" | "lowlatency" | "ll" => "low_latency".to_owned(),
         "adaptive" | "experimental_adaptive" | "experimental" => "adaptive".to_owned(),
         _ => default_frame_pacing_mode(),
+    };
+    prefs.stream_policy = match prefs.stream_policy.trim().to_ascii_lowercase().as_str() {
+        "deadline" | "exjin" | "1" => "deadline".to_owned(),
+        _ => default_stream_policy(),
     };
     prefs.telemetry_window = prefs
         .telemetry_window
@@ -169,6 +189,9 @@ pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     }
     if let Some(fp) = frame_pacing_env_value(&prefs.frame_pacing_mode) {
         cmd.env("EXJIN_FRAME_PACING_MODE", fp);
+    }
+    if let Some(sp) = stream_policy_env_value(&prefs.stream_policy) {
+        cmd.env("EXJIN_STREAM_POLICY", sp);
     }
     if prefs.telemetry_enabled {
         cmd.env("EXJIN_TELEMETRY", "1");
@@ -519,6 +542,7 @@ mod tests {
         assert_eq!(old.translation_mode, "inherit");
         assert_eq!(old.pc_heap_mb, "auto");
         assert_eq!(old.frame_pacing_mode, "default");
+        assert_eq!(old.stream_policy, "baseline");
         let dir = tempfile::tempdir().unwrap();
         for (choice, expected) in [
             ("inherit", None),
@@ -580,6 +604,27 @@ mod tests {
                 .and_then(|(_, value)| value)
                 .and_then(|value| value.to_str());
             assert_eq!(actual, expected, "frame_pacing_mode={fp}");
+        }
+        for (sp, expected) in [
+            ("baseline", None),
+            ("deadline", Some("deadline")),
+            (" DEADLINE ", Some("deadline")),
+            ("exjin", Some("deadline")),
+            ("1", Some("deadline")),
+            ("unknown", None),
+        ] {
+            let prefs = ExjinRuntimePrefs {
+                stream_policy: sp.into(),
+                ..ExjinRuntimePrefs::default()
+            };
+            std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&prefs).unwrap()).unwrap();
+            let mut cmd = std::process::Command::new("unused-test-command");
+            apply_runtime_prefs_env(&mut cmd, dir.path());
+            let actual = cmd.get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("EXJIN_STREAM_POLICY"))
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str());
+            assert_eq!(actual, expected, "stream_policy={sp}");
         }
     }
 }

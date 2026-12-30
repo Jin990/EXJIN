@@ -107,7 +107,7 @@ test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hy
     'msOrNa',
     'Budget Source',
     'DXGI Adapter VRAM (Used / Budget)',
-    'Legacy Title Pool (NOT DXGI)',
+    'Title Pool (Used / Budget — NOT DXGI)',
     'Open Advanced Test Settings',
   ]) {
     assert.ok(cc.includes(label), `control-center.ts missing ${label}`)

@@ -38,12 +38,19 @@ type TelemetryMemSnippet = {
     advisoryMode?: string | null
     framePacingMode?: string | null
     framePacingEffective?: string | null
+    flowOwner?: string | null
+    flowDeadlineMs?: number | null
+    flowSpikeActive?: boolean | null
     windowKind?: string | null
+    phase?: string | null
+    windowPhase?: string | null
     adapterVramUsedMb?: number | null
     adapterVramBudgetMb?: number | null
     adapterVramDedicatedMb?: number | null
     vramPeakMb?: number | null
     vramBudgetMinMb?: number | null
+    titlePoolUsedMb?: number | null
+    titlePoolBudgetMb?: number | null
     sharedGpuMemMb?: number | null
     ramFreeMinMb?: number | null
     commitFreeMinMb?: number | null
@@ -84,13 +91,14 @@ function renderMemorySummaryCard(): string {
     tagHtml = telemetryHint?.isStale
       ? '<span class="adv-pill pending">DXGI · Historical</span>'
       : '<span class="adv-pill live">DXGI · Measured</span>'
-  } else if (lat?.vramPeakMb != null) {
-    const poolBudget = lat.vramBudgetMinMb
+  } else if (lat?.titlePoolUsedMb != null || lat?.vramPeakMb != null) {
+    const poolUsed = lat.titlePoolUsedMb ?? lat.vramPeakMb!
+    const poolBudget = lat.titlePoolBudgetMb ?? lat.vramBudgetMinMb
     barPct = poolBudget && poolBudget > 0
-      ? Math.max(0, Math.min(100, Math.round((lat.vramPeakMb / poolBudget) * 100)))
+      ? Math.max(0, Math.min(100, Math.round((poolUsed / poolBudget) * 100)))
       : 0
-    usageLabel = `Pool ${(lat.vramPeakMb / 1024).toFixed(2)}${poolBudget ? ` / ${(poolBudget / 1024).toFixed(2)}` : ''} GB`
-    tagHtml = '<span class="adv-pill pending">Internal pool</span>'
+    usageLabel = `Pool ${(poolUsed / 1024).toFixed(2)}${poolBudget ? ` / ${(poolBudget / 1024).toFixed(2)}` : ''} GB`
+    tagHtml = '<span class="adv-pill pending">Title pool</span>'
   }
 
   return `
@@ -117,7 +125,11 @@ function buildEffectiveHint(): TelemetryEffectiveHint | null {
     advisoryMode: telemetryHint.latest.advisoryMode,
     framePacingMode: telemetryHint.latest.framePacingMode,
     framePacingEffective: telemetryHint.latest.framePacingEffective,
+    flowOwner: telemetryHint.latest.flowOwner,
+    flowDeadlineMs: telemetryHint.latest.flowDeadlineMs,
+    flowSpikeActive: telemetryHint.latest.flowSpikeActive,
     windowKind: telemetryHint.latest.windowKind,
+    phase: telemetryHint.latest.phase ?? telemetryHint.latest.windowPhase,
     isStale: telemetryHint.isStale,
   }
 }

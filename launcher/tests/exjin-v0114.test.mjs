@@ -251,27 +251,64 @@ test('Advanced Test Settings schema covers all 7 categories, validates inputs, p
   assert.equal(flareRes.lifecycle, 'live')
   assert.match(flareRes.purpose, /NOT flare, bloom, or glare intensity/i)
 
-  // Validation & prefs transitions preserve unrelated fields.
+  // Validation & prefs transitions preserve unrelated fields, including EXJIN_STREAM_POLICY.
   const defaults = defaultAdvancedPrefs()
+  assert.equal(defaults.streamPolicy, 'baseline')
   assert.equal(countModifiedAdvancedSettings(defaults, {}), 0)
+  const spDef = getAdvancedSetting('stream_policy')
+  assert.ok(spDef)
+  assert.equal(spDef.runtimeKey, 'EXJIN_STREAM_POLICY')
+  assert.equal(spDef.lifecycle, 'restart')
+  assert.equal(validateAdvancedSettingValue('stream_policy', 'baseline').ok, true)
+  assert.equal(validateAdvancedSettingValue('stream_policy', 'deadline').ok, true)
+  assert.equal(validateAdvancedSettingValue('stream_policy', 'invalid').ok, false)
+
   const p1 = buildNextPrefs(defaults, 'pc_heap_mb', '64')
   const p2 = buildNextPrefs(p1, 'telemetry_enabled', 'on')
   const p3 = buildNextPrefs(p2, 'telemetry_window', '600')
-  assert.equal(p3.pcHeapMb, '64')
-  assert.equal(p3.telemetryEnabled, true)
-  assert.equal(p3.telemetryWindow, 600)
-  assert.equal(resolveRequestedValue(getAdvancedSetting('pc_heap_mb'), p3, {}), '64')
-  assert.equal(countModifiedAdvancedSettings(p3, {}), 3)
+  const p4 = buildNextPrefs(p3, 'stream_policy', 'deadline')
+  assert.equal(p4.pcHeapMb, '64')
+  assert.equal(p4.telemetryEnabled, true)
+  assert.equal(p4.telemetryWindow, 600)
+  assert.equal(p4.streamPolicy, 'deadline')
+  assert.equal(resolveRequestedValue(getAdvancedSetting('pc_heap_mb'), p4, {}), '64')
+  assert.equal(resolveRequestedValue(spDef, p4, {}), 'deadline')
+  assert.equal(countModifiedAdvancedSettings(p4, {}), 4)
   assert.equal(validateAdvancedSettingValue('telemetry_window', '10').ok, false)
   assert.equal(validateAdvancedSettingValue('telemetry_window', '5000').ok, false)
   assert.equal(validateAdvancedSettingValue('telemetry_window', '600').ok, true)
   assert.equal(validateAdvancedSettingValue('frame_pacing_mode', 'bogus').ok, false)
   assert.equal(validateAdvancedSettingValue('frame_pacing_mode', 'balanced').ok, true)
 
-  // Effective state never claims unobserved pacing is active.
+  // Effective state never claims unobserved pacing is active, and shows Flow owner/spike when measured.
   const effUnobs = resolveEffectiveValue(getAdvancedSetting('frame_pacing_mode'), 'balanced', { framePacingEffective: 'unobserved' })
   assert.equal(effUnobs.provenance, 'unobserved')
   assert.match(effUnobs.text, /Unobserved/i)
+  const effFlow = resolveEffectiveValue(getAdvancedSetting('frame_pacing_mode'), 'adaptive', {
+    framePacingEffective: 'yielded_to_fg',
+    flowOwner: 'xess_fg_proxy',
+    flowSpikeActive: true,
+  })
+  assert.equal(effFlow.provenance, 'measured')
+  assert.match(effFlow.text, /owner: xess_fg_proxy \(spike\)/)
+
+  // MK 890ba02 mixed phase is flagged non-steady.
+  assert.equal(isFlaggedTelemetrySample({ windowKind: 'disjoint', windowPhase: 'mixed' }), true)
+  const mixedAdv = buildAdvisorRecommendation(
+    RTX3050,
+    {},
+    { console: 'series-s', resolution: '1920x1080' },
+    16 * 2 ** 30,
+    {
+      telemetry: {
+        isStale: false,
+        windowKind: 'disjoint',
+        windowPhase: 'mixed',
+        nativeFps: 18,
+      },
+    },
+  )
+  assert.equal(mixedAdv.evidenceSources.telemetry, 'incomplete')
 
   // Shared control renderer emits radiogroup/switch, never ordinary checkboxes.
   for (const s of ADVANCED_SETTINGS_SCHEMA) {
@@ -284,25 +321,32 @@ test('Advanced Test Settings schema covers all 7 categories, validates inputs, p
   assert.match(inspector, /Hovering or focusing a choice never applies it/)
 })
 
-test('v0.1.14 source invariants across Graphics, simplified Control Center, updater z-index, and MK 8164eb6 Rust telemetry parser', () => {
+test('v0.1.14 source invariants across Graphics, simplified Control Center, updater z-index, and MK 890ba02 Rust backend', () => {
   const cc = readFileSync(new URL('../src/control-center.ts', import.meta.url), 'utf8')
   const settingsTs = readFileSync(new URL('../src/pages/settings.ts', import.meta.url), 'utf8')
   const shellCss = readFileSync(new URL('../src/shell.css', import.meta.url), 'utf8')
   const telRs = readFileSync(new URL('../src-tauri/src/exjin/telemetry.rs', import.meta.url), 'utf8')
+  const exjinRs = readFileSync(new URL('../src-tauri/src/exjin.rs', import.meta.url), 'utf8')
   const updatesTs = readFileSync(new URL('../src/updates.ts', import.meta.url), 'utf8')
 
-  // Control Center is simplified & read-only, with expandable detailed diagnostics and true DXGI/XeSS labels.
+  // Control Center is simplified & read-only, with expandable detailed diagnostics and MK 890ba02 labels.
   for (const tok of [
     'isUnobservedPacingState',
     'formatCoveragePct',
     'Window Phase / Event Tag',
+    'Unknown (pause state unobserved)',
     'GPU Span Coverage / Mode',
     'frame coverage',
+    'out-of-window',
     'DXGI Adapter VRAM (Used / Budget)',
-    'Legacy Title Pool (NOT DXGI)',
+    'Title Pool (Used / Budget — NOT DXGI)',
     'Internal Pool Allocations (Tracked)',
+    'Displayed / Presented FPS',
     'XeSS FG PresentStatus (raw counts)',
     'XeLL Sleep (avg / max)',
+    'EXJIN Flow (Owner / Deadline / Spike)',
+    'Streaming window (EXJIN Stream)',
+    'Stream Policy / Heap / Trans.',
     'open-advanced-test',
     'cc-details',
     'Awaiting FLIP',
@@ -310,12 +354,19 @@ test('v0.1.14 source invariants across Graphics, simplified Control Center, upda
     'memorySeparation',
     'xefgPresentStatus',
     'gpuSpanDrops',
+    'flowScheduler',
+    'streamSummary',
   ]) {
     assert.ok(cc.includes(tok), `control-center.ts missing ${tok}`)
   }
   for (const removed of ['id="cc-pref-telemetry"', 'id="cc-pref-policy"', 'id="cc-pref-heap"', 'id="cc-pref-translation"', 'id="cc-pref-window"', 'id="cc-frame-pacing-mode"', 'id="cc-frame-pacing"']) {
     assert.ok(!cc.includes(removed), `control-center.ts must not retain editable ${removed}`)
   }
+
+  // Backend preference persistence & env injection for EXJIN_STREAM_POLICY.
+  assert.ok(exjinRs.includes('pub stream_policy: String'))
+  assert.ok(exjinRs.includes('cmd.env("EXJIN_STREAM_POLICY", sp);'))
+  assert.ok(exjinRs.includes('stream_policy_env_value'))
 
   // Update progress overlay sits strictly above dropdowns (z-index 100) and drawers (z-index 55).
   const progZ = Number(shellCss.match(/#update-progress\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
@@ -328,10 +379,25 @@ test('v0.1.14 source invariants across Graphics, simplified Control Center, upda
   assert.ok(settingsTs.includes('lighting-restore-btn'))
   assert.ok(settingsTs.includes('lighting-open-overrides-btn'))
 
-  // Rust telemetry parser includes MK 8164eb6 DXGI, XeSS FG PresentStatus, and split GPU span drop fields.
+  // Rust telemetry parser includes MK 8164eb6 + MK 890ba02 final contract fields.
   for (const field of [
     'internal_vram_mb',
     'window_phase',
+    'phase',
+    'title_pool_used_mb',
+    'title_pool_budget_mb',
+    'gpu_exec_out_of_window_spans',
+    'presented_fps',
+    'xefg_invalid_status',
+    'xefg_shown_valid_presents',
+    'xefg_telemetry_drops',
+    'stream_read_avg_ms',
+    'stream_q_oldest_ms',
+    'stream_late_resources',
+    'stream_missing_resources',
+    'flow_deadline_ms',
+    'flow_spike_active',
+    'flow_owner',
     'adapter_vram_used_mb',
     'adapter_vram_budget_mb',
     'adapter_vram_dedicated_mb',
@@ -346,6 +412,7 @@ test('v0.1.14 source invariants across Graphics, simplified Control Center, upda
     'xefg_last_result',
     'xefg_last_enabled',
     'parses_mk_8164eb6_dxgi_xefg_and_span_split_fields',
+    'parses_mk_890ba02_final_contract_fields',
   ]) {
     assert.ok(telRs.includes(field), `telemetry.rs missing ${field}`)
   }

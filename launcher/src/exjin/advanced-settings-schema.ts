@@ -5,9 +5,9 @@
 //
 // Design principles:
 // - One validation and persistence source of truth per setting (no duplicates).
-// - Strict runtime contract honesty verified against MK commit 8164eb694ad120fd42035af4ec34c152f27b1637.
+// - Strict runtime contract honesty verified against MK commit 890ba024d099f891796ff857c8da8c3c5c2936c9.
 // - Never substitutes gamma, HDR brightness, or lens-flare resolution for intensity controls.
-// - Preserves saved values across upgrades; defaults stay Safe / Off / Default / Auto.
+// - Preserves saved values across upgrades; defaults stay Safe / Off / Default / Auto / Baseline.
 
 export type AdvancedCategoryId =
   | 'frame_pacing'
@@ -66,13 +66,18 @@ export interface ExjinRuntimePrefsShape {
   translationMode?: 'inherit' | 'direct' | 'deferred' | 'auto' | string
   pcHeapMb?: 'auto' | '32' | '64' | '128' | string
   framePacingMode?: 'default' | 'balanced' | 'low_latency' | 'adaptive' | string
+  streamPolicy?: 'baseline' | 'deadline' | string
 }
 
 export interface TelemetryEffectiveHint {
   advisoryMode?: string | null
   framePacingMode?: string | null
   framePacingEffective?: string | null
+  flowOwner?: string | null
+  flowDeadlineMs?: number | null
+  flowSpikeActive?: boolean | null
   windowKind?: string | null
+  phase?: string | null
   isStale?: boolean
 }
 
@@ -264,6 +269,41 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     ],
   },
   {
+    id: 'stream_policy',
+    category: 'rendering_streaming',
+    heading: 'Streaming queue policy',
+    purpose: 'Selects baseline DirectStorage scheduling or bounded deadline-escalation with 4:1 fairness for aged non-realtime reads.',
+    storage: 'prefs',
+    storageKey: 'streamPolicy',
+    runtimeKey: 'EXJIN_STREAM_POLICY',
+    lifecycle: 'restart',
+    controlKind: 'segmented',
+    defaultValue: 'baseline',
+    visualImpact: 'None. Preserves graphics quality tiers, staging admission caps, and fence ownership.',
+    perfImpact: 'Unknown exact delta across drives; Deadline aims to prevent background texture/mesh starvation under sustained realtime load.',
+    recommendedUse: 'Keep Baseline for upstream parity; test Deadline on matched steady-gameplay captures when seeing late or missing resources.',
+    compatibilityNote: 'Class 0 >=90 ms, class 1 >=45 ms, class 2 >=20 ms; class 3 realtime FIFO ring is never reordered. Applies on next game launch.',
+    options: [
+      {
+        value: 'baseline',
+        optionName: 'Baseline',
+        explanation: 'Leaves EXJIN_STREAM_POLICY unset so exact upstream DirectStorage weighted round-robin scheduling runs.',
+        visualImpact: 'None.',
+        perfImpact: 'Baseline reference scheduling.',
+        recommendedFor: 'Default gameplay and A/B baselines.',
+      },
+      {
+        value: 'deadline',
+        optionName: 'Deadline',
+        explanation: 'Enables EXJIN_STREAM_POLICY=deadline with bounded age escalation and 4:1 fairness (MAX_RT_BEFORE_AGED=4) for waiting non-realtime reads.',
+        visualImpact: 'None (may reduce late pop-in under heavy streaming — Unknown until measured on target storage).',
+        perfImpact: 'Unknown until measured on matched drives and scenes.',
+        recommendedFor: 'Opt-in A/B testing when streaming backlog or late resources rise.',
+        experimental: true,
+      },
+    ],
+  },
+  {
     id: 'lens_flares_screen_res_div_exponent',
     category: 'rendering_streaming',
     heading: 'Lens flare resolution shift',
@@ -325,7 +365,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None in Off/Observe. Experimental never lowers graphics presets silently.',
     perfImpact: 'Off/Observe add minimal async Pulse overhead when enabled; Experimental delta is Unknown until measured.',
     recommendedUse: 'Use Observe for diagnostics and profiling; enable Experimental only for controlled testing.',
-    compatibilityNote: 'MK 8164eb6 feeds true DXGI adapter-wide VRAM into MemoryPolicyController and ResourceBudgetCoordinator.',
+    compatibilityNote: 'MK 890ba02 feeds true DXGI adapter-wide VRAM into MemoryPolicyController and ResourceBudgetCoordinator.',
     options: [
       { value: 'off', optionName: 'Off', explanation: 'Safe default. Disables EXJIN adaptive policy adjustments and leaves baseline allocation untouched.', visualImpact: 'None.', perfImpact: 'Zero policy overhead.', recommendedFor: 'Default stable gameplay.' },
       { value: 'observe', optionName: 'Observe', explanation: 'Observation-only diagnostic mode. Evaluates and logs Pulse, reserve, and memory signals without mutating allocations.', visualImpact: 'None.', perfImpact: 'Minimal async logging overhead.', recommendedFor: 'Collecting clean diagnostic baselines.' },
@@ -348,13 +388,13 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None.',
     perfImpact: 'Avoids unnecessary cold shader recompilation stalls.',
     recommendedUse: 'Manage selective cleanup strictly from EXJIN Control Center → Caches (never automatic).',
-    compatibilityNote: 'MK 8164eb6 leaves all v0.7.2 pinned shader and pipeline cache inputs completely unchanged.',
+    compatibilityNote: 'MK 890ba02 leaves all v0.7.2 pinned shader and pipeline cache inputs completely unchanged.',
     plannedValues: 'Protected (always on)',
     blockerNote: 'Runtime shader preparation mode and lazy pipeline flags remain in Game / Play settings to avoid duplicate conflicting controls.',
     options: [],
   },
 
-  // 5. Lighting and post-processing (honest status — verified absent in MK 8164eb6)
+  // 5. Lighting and post-processing (honest status — verified absent in MK 890ba02)
   {
     id: 'bloom_intensity',
     category: 'lighting_post',
@@ -371,7 +411,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved by default until MK provides a verified intensity consumer.',
     compatibilityNote: 'Never substituted with gamma, HDR brightness, or lens-flare resolution shift.',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 8164eb6).',
+    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
     options: [],
   },
   {
@@ -390,7 +430,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved until verified runtime support ships.',
     compatibilityNote: 'Never substituted with gamma or HDR brightness.',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 8164eb6).',
+    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
     options: [],
   },
   {
@@ -409,7 +449,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved by default.',
     compatibilityNote: 'Distinct from subsurface_scatter_quality (skin scattering).',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 8164eb6).',
+    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
     options: [],
   },
   {
@@ -428,11 +468,11 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved; resolution divisor lives under Rendering and streaming.',
     compatibilityNote: 'Do not confuse with lens_flares_screen_res_div_exponent (buffer resolution shift only).',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 8164eb6).',
+    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
     options: [],
   },
 
-  // 6. Weather and time (honest status — verified absent in MK 8164eb6; only rain_fix exists)
+  // 6. Weather and time (honest status — verified absent in MK 890ba02; only rain_fix exists)
   {
     id: 'weather_override',
     category: 'weather_time',
@@ -449,7 +489,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Unavailable until an authorized runtime weather hook is verified.',
     compatibilityNote: 'Only the build 1.0.2.1 rain_fix compatibility hook exists in crates/larp-hle/src/settings.rs.',
     plannedValues: 'Off / On',
-    blockerNote: 'Awaiting MK verified runtime weather-override interface (not present in MK 8164eb6).',
+    blockerNote: 'Awaiting MK verified runtime weather-override interface (not present in MK 890ba02).',
     options: [],
   },
   {
@@ -487,7 +527,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Unavailable until an authorized runtime time hook is verified.',
     compatibilityNote: 'No time-of-day runtime setting exists in crates/larp-game/src/settings.rs or larp-hle.',
     plannedValues: 'Off / On',
-    blockerNote: 'Awaiting MK verified runtime time-override interface (not present in MK 8164eb6).',
+    blockerNote: 'Awaiting MK verified runtime time-override interface (not present in MK 890ba02).',
     options: [],
   },
   {
@@ -576,6 +616,7 @@ export function resolveRequestedValue(
     case 'translation_mode': return prefs.translationMode || 'inherit'
     case 'pc_heap_mb': return prefs.pcHeapMb || 'auto'
     case 'frame_pacing_mode': return prefs.framePacingMode || 'default'
+    case 'stream_policy': return prefs.streamPolicy || 'baseline'
     default: return setting.defaultValue
   }
 }
@@ -600,7 +641,10 @@ export function resolveEffectiveValue(
     if (!eff || eff === 'unobserved' || eff === 'unknown') {
       return { text: 'Unobserved (awaiting FLIP)', provenance: 'unobserved' }
     }
-    return { text: eff, provenance: hist ? 'historical' : 'measured' }
+    const flowSuffix = telemetry.flowOwner && telemetry.flowOwner !== 'unknown'
+      ? ` · owner: ${telemetry.flowOwner}${telemetry.flowSpikeActive === true ? ' (spike)' : ''}`
+      : ''
+    return { text: `${eff}${flowSuffix}`, provenance: hist ? 'historical' : 'measured' }
   }
   if (setting.id === 'adaptive_policy') {
     if (!telemetry.advisoryMode) return { text: 'Unobserved', provenance: 'unobserved' }
@@ -652,6 +696,7 @@ export function buildNextPrefs(
     translationMode: current.translationMode || 'inherit',
     pcHeapMb: current.pcHeapMb || 'auto',
     framePacingMode: current.framePacingMode || 'default',
+    streamPolicy: current.streamPolicy || 'baseline',
   }
   switch (settingId) {
     case 'telemetry_enabled': next.telemetryEnabled = value === 'on'; break
@@ -660,6 +705,7 @@ export function buildNextPrefs(
     case 'translation_mode': next.translationMode = value; break
     case 'pc_heap_mb': next.pcHeapMb = value; break
     case 'frame_pacing_mode': next.framePacingMode = value; break
+    case 'stream_policy': next.streamPolicy = value; break
   }
   return next
 }
@@ -672,6 +718,7 @@ export function defaultAdvancedPrefs(): ExjinRuntimePrefsShape {
     translationMode: 'inherit',
     pcHeapMb: 'auto',
     framePacingMode: 'default',
+    streamPolicy: 'baseline',
   }
 }
 

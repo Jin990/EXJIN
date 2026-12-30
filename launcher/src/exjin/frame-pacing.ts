@@ -107,7 +107,7 @@ export function formatCoveragePct(raw: number | null | undefined): { text: strin
   return { text: `${raw.toFixed(1)}%`, valid: true, invalidOutOfRange: false }
 }
 
-const NON_STEADY_PHASES = new Set(['settings_transition', 'loading', 'pause', 'menu'])
+const NON_STEADY_PHASES = new Set(['settings_transition', 'loading', 'pause', 'menu', 'mixed'])
 
 export interface FrameTimeHistorySample {
   windowId?: string | null

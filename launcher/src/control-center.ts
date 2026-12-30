@@ -173,6 +173,22 @@ interface TelemetryWindow {
   xefgSleepMaxMs?: number | null
   xefgLastResult?: number | null
   xefgLastEnabled?: boolean | null
+  // MK 890ba02 final additive v0.1.14 contract fields
+  phase?: string | null
+  titlePoolUsedMb?: number | null
+  titlePoolBudgetMb?: number | null
+  gpuExecOutOfWindowSpans?: number | null
+  presentedFps?: number | null
+  xefgInvalidStatus?: number | null
+  xefgShownValidPresents?: number | null
+  xefgTelemetryDrops?: number | null
+  streamReadAvgMs?: number | null
+  streamQOldestMs?: number | null
+  streamLateResources?: number | null
+  streamMissingResources?: number | null
+  flowDeadlineMs?: number | null
+  flowSpikeActive?: boolean | null
+  flowOwner?: string | null
 }
 
 interface SessionTelemetrySnapshot {
@@ -199,6 +215,7 @@ interface ExjinRuntimePrefs {
   translationMode?: 'inherit' | 'direct' | 'deferred' | 'auto'
   pcHeapMb?: 'auto' | '32' | '64' | '128'
   framePacingMode?: FramePacingModeId
+  streamPolicy?: 'baseline' | 'deadline'
   telemetryWindow: number // Measured in frames (30–3600), NOT seconds.
 }
 
@@ -539,6 +556,7 @@ function renderTelemetryBody(): string {
     || (w?.gpuExecContentionDrops ?? 0) > 0
     || (w?.gpuExecOverflowDrops ?? 0) > 0
     || (w?.gpuExecSkippedLists ?? 0) > 0
+    || (w?.gpuExecOutOfWindowSpans ?? 0) > 0
     || (w?.gpuExecDroppedSpans ?? 0) > 0
     || (w?.droppedSamples ?? 0) > 0
     || !!w?.timingIncomplete
@@ -589,14 +607,14 @@ function renderTelemetryBody(): string {
     : state.hardware?.vramBytes
       ? `${Math.round(state.hardware.vramBytes / (1024 * 1024))} MiB <small class="cc-src-tag">Hardware</small>`
       : na()
-  const legacyPoolText = w?.vramPeakMb != null
-    ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag hist">Legacy pool</small>`
+  const legacyPoolText = (w?.titlePoolUsedMb != null || w?.vramPeakMb != null)
+    ? `${w.titlePoolUsedMb ?? w.vramPeakMb} / ${w.titlePoolBudgetMb ?? w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag hist">Title pool</small>`
     : na()
-  const streamingStatusText = w && (w.lateResources != null || w.missingResources != null || w.storageQueueWaiting != null || w.pendingTextureUpgrades != null)
-    ? `${(w.lateResources ?? 0) + (w.missingResources ?? 0) > 0 ? 'Active pressure' : 'Steady'} · ${w.pendingTextureUpgrades ?? 0} pending`
+  const streamingStatusText = w && (w.streamLateResources != null || w.streamMissingResources != null || w.lateResources != null || w.missingResources != null || w.storageQueueWaiting != null || w.pendingTextureUpgrades != null)
+    ? `${((w.streamLateResources ?? w.lateResources ?? 0) + (w.streamMissingResources ?? w.missingResources ?? 0)) > 0 ? 'Active pressure' : 'Steady'} · ${w.pendingTextureUpgrades ?? 0} pending`
     : na()
-  const xefgCountsText = w && (w.xefgPresents != null || w.xefgUntagged != null || w.xefgPauses != null || w.xefgFailed != null)
-    ? `${w.xefgPresents ?? '—'} presents · ${w.xefgUntagged ?? '—'} untagged · ${w.xefgPauses ?? '—'} pauses · ${w.xefgFailed ?? '—'} failed <small class="cc-src-tag">${esc(t('Measured'))}</small>`
+  const xefgCountsText = w && (w.xefgPresents != null || w.xefgUntagged != null || w.xefgPauses != null || w.xefgFailed != null || w.xefgTelemetryDrops != null)
+    ? `${w.xefgPresents ?? '—'} presents · ${w.xefgShownValidPresents ?? '—'} shown-valid · ${w.xefgInvalidStatus ?? '—'} invalid · ${w.xefgUntagged ?? '—'} untagged · ${w.xefgPauses ?? '—'} pauses · ${w.xefgFailed ?? '—'} failed · ${w.xefgTelemetryDrops ?? '—'} drops <small class="cc-src-tag">${esc(t('Measured'))}</small>`
     : na()
   const xefgSleepText = w && (w.xefgSleepMs != null || w.xefgSleepMaxMs != null)
     ? `${w.xefgSleepMs != null ? w.xefgSleepMs.toFixed(2) : '—'} / ${w.xefgSleepMaxMs != null ? w.xefgSleepMaxMs.toFixed(2) : '—'} ms <small class="cc-src-tag">${esc(t('Measured'))}</small>`
@@ -604,11 +622,22 @@ function renderTelemetryBody(): string {
   const xefgStateText = w && (w.xefgLastEnabled != null || w.xefgLastResult != null)
     ? `enabled=${w.xefgLastEnabled == null ? 'unknown' : String(w.xefgLastEnabled)} · result=${w.xefgLastResult ?? 'unknown'}`
     : na()
+  const effectivePhase = w?.phase ?? w?.windowPhase ?? null
+  const phaseTag = effectivePhase && effectivePhase !== 'unknown'
+    ? `<code>${esc(effectivePhase)}</code>`
+    : `<span class="cc-na">Unknown (pause state unobserved)</span>`
+  const flowSummaryText = w && (w.flowOwner != null || w.flowDeadlineMs != null || w.flowSpikeActive != null)
+    ? `owner=${esc(w.flowOwner ?? 'unknown')} · deadline=${w.flowDeadlineMs != null ? `${w.flowDeadlineMs.toFixed(2)} ms` : 'unknown'} · spike=${w.flowSpikeActive == null ? 'unknown' : String(w.flowSpikeActive)}`
+    : na()
+  const streamSummaryText = w && (w.streamReadAvgMs != null || w.streamQOldestMs != null || w.streamLateResources != null || w.streamMissingResources != null)
+    ? `read ${w.streamReadAvgMs != null ? `${w.streamReadAvgMs.toFixed(2)} ms` : '—'} · q_oldest ${w.streamQOldestMs != null ? `${w.streamQOldestMs} ms` : '—'} · late ${w.streamLateResources ?? '—'} · missing ${w.streamMissingResources ?? '—'}`
+    : na()
+  const presentedFpsVal = w?.presentedFps ?? w?.displayedFps ?? null
 
   const summaryRows = w ? [
     metricRow(t('Native FPS'), Number.isFinite(w.nativeFps) ? measuredOrHist(`${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
     metricRow(t('Generated FPS'), w.generatedFps != null ? measuredOrHist(`${w.generatedFps.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
-    metricRow(t('Displayed FPS'), w.displayedFps != null ? measuredOrHist(`${w.displayedFps.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
+    metricRow('Displayed / Presented FPS', presentedFpsVal != null ? measuredOrHist(`${presentedFpsVal.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
     metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
     metricRow('DXGI Adapter VRAM (Used / Budget)', dxgiAdapterText),
     metricRow('Physical Dedicated VRAM', physDedicatedText),
@@ -624,9 +653,10 @@ function renderTelemetryBody(): string {
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
     metricRow('Dominant Spike Cause', w.dominantSpikeCause ? esc(w.dominantSpikeCause) : na()),
-    metricRow('Window Phase / Event Tag', w.windowPhase ? `<code>${esc(w.windowPhase)}</code>` : `<span class="cc-na">Unavailable (awaiting event tags)</span>`),
+    metricRow('Window Phase / Event Tag', phaseTag),
     metricRow('Frame Pacing (Requested / Effective)', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`),
-    metricRow('Legacy Title Pool (NOT DXGI)', legacyPoolText),
+    metricRow('EXJIN Flow (Owner / Deadline / Spike)', flowSummaryText),
+    metricRow('Title Pool (Used / Budget — NOT DXGI)', legacyPoolText),
     metricRow('Internal Pool Allocations (Tracked)', taggedMb(w.internalVramMb, 'measured')),
     metricRow('Process Working Set / Commit', `${w.processWorkingSetMb != null ? `${w.processWorkingSetMb} MiB` : '—'} / ${w.processCommitMb != null ? `${w.processCommitMb} MiB` : '—'}`),
     metricRow('XeSS FG PresentStatus (raw counts)', xefgCountsText),
@@ -640,7 +670,7 @@ function renderTelemetryBody(): string {
       : na()),
     metricRow('Graphics Exec (GPU)', execTag(w.gpuExecMs)),
     metricRow('Compute Exec (GPU)', execTag(w.computeExecMs)),
-    metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
+    metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecOutOfWindowSpans != null ? ` · ${w.gpuExecOutOfWindowSpans} out-of-window` : ''}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Residency Wait (Window)', w.residencyMs != null ? `${msOrNa(w.residencyMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
@@ -651,6 +681,7 @@ function renderTelemetryBody(): string {
     metricRow('RAM Preload Skips / Recoveries', w.preloadRamSkipped != null || w.preloadRamRecoveries != null ? `${w.preloadRamSkipped ?? '—'} / ${w.preloadRamRecoveries ?? '—'}` : na()),
     metricRow('Demand pipeline stalls / worst (session)', w.demandPsoStalls != null ? `${w.demandPsoStalls} / ${w.demandPsoMaxMs ?? '—'} ms` : na()),
     metricRow('Storage read average / max (session)', w.storageReadAvgMs != null ? `${w.storageReadAvgMs.toFixed(2)} / ${w.storageReadMaxMs?.toFixed(2) ?? '—'} ms` : na()),
+    metricRow('Streaming window (EXJIN Stream)', streamSummaryText),
     metricRow('GPU residency (n · avg / max)', residencyText),
     metricRow('Late / missing / churn resources', (w.lateResources != null || w.missingResources != null || w.residencyChurn != null) ? `${w.lateResources ?? '—'} / ${w.missingResources ?? '—'} / ${w.residencyChurn ?? '—'}` : na()),
     metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
@@ -670,7 +701,7 @@ function renderTelemetryBody(): string {
       </div>
       ${telemetrySnap?.translationProfileDistrusted ? `<div class="cc-banner warn" role="status">Translation-profile distrust active${telemetrySnap.translationDistrustSignature ? ` (<code>${esc(telemetrySnap.translationDistrustSignature)}</code>)` : ''}: runtime is using source-bound shader cache keys.</div>` : ''}
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
-      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / loading / low-sample / duplicate / overlapping).</div>` : ''}
+      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / loading / mixed / low-sample / duplicate / overlapping).</div>` : ''}
       ${w && (w.nativeFps < 24 || (w.presentMs != null && w.presentMs >= 10) || (w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024)) ? `
         <div class="cc-banner warn" role="status">
           ${[
@@ -696,7 +727,7 @@ function renderTelemetryBody(): string {
         <p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>
         ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
         <div class="cc-grid">${detailRows}</div>
-        <p class="cc-muted">Nonzero shared GPU memory (NON_LOCAL) alone is not proof of VRAM overflow. Legacy <code>vram_peak_mb</code> / <code>vram_budget_min_mb</code> reflect internal title pool readings, not DXGI adapter memory. Generated and Displayed FPS are derived strictly from measured XeSS <code>PresentStatus</code> ratios when active.</p>
+        <p class="cc-muted">Nonzero shared GPU memory (NON_LOCAL) alone is not proof of VRAM overflow. Title pool (<code>title_pool_used_mb</code> / <code>vram_peak_mb</code>) reflects internal pool readings, not DXGI adapter memory. Generated and Displayed/Presented FPS are derived strictly from measured XeSS <code>PresentStatus</code> ratios when active.</p>
         ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}
       </details>` : ''}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
@@ -706,12 +737,12 @@ function renderTelemetryBody(): string {
         <h3>Runtime Test Configuration</h3>
         <button type="button" class="btn sm primary" id="cc-open-advanced-test" data-cc-action="open-advanced-test">Open Advanced Test Settings</button>
       </div>
-      <p class="cc-muted">Control Center is read-only. Manage telemetry, frame pacing mode, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
+      <p class="cc-muted">Control Center is read-only. Manage telemetry, frame pacing mode, streaming policy, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
       <div class="cc-grid">
         ${metricRow('Telemetry', runtimePrefs.telemetryEnabled ? 'On (next launch)' : 'Off (default)')}
         ${metricRow('Adaptive Policy', `<code>${esc(runtimePrefs.adaptivePolicy)}</code> · ${effectivePolicyTag}`)}
         ${metricRow('Frame Pacing Mode', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`)}
-        ${metricRow('PC Buffer Heap / Translation', `<code>${esc(runtimePrefs.pcHeapMb ?? 'auto')}</code> / <code>${esc(runtimePrefs.translationMode ?? 'inherit')}</code>`)}
+        ${metricRow('Stream Policy / Heap / Trans.', `<code>${esc(runtimePrefs.streamPolicy ?? 'baseline')}</code> / <code>${esc(runtimePrefs.pcHeapMb ?? 'auto')}</code> / <code>${esc(runtimePrefs.translationMode ?? 'inherit')}</code>`)}
       </div>
     </div>`
 }
@@ -1155,6 +1186,8 @@ async function runControlCenterAction(action: string): Promise<void> {
         adapterVramDedicatedMb: latest.adapterVramDedicatedMb ?? null,
         adapterVramUsedMb: latest.adapterVramUsedMb ?? null,
         adapterVramBudgetMb: latest.adapterVramBudgetMb ?? null,
+        titlePoolUsedMb: latest.titlePoolUsedMb ?? null,
+        titlePoolBudgetMb: latest.titlePoolBudgetMb ?? null,
         legacyPoolVramPeakMb: latest.vramPeakMb ?? null,
         legacyPoolVramBudgetMb: latest.vramBudgetMinMb ?? null,
         internalTrackedVramMb: latest.internalVramMb ?? null,
@@ -1162,6 +1195,9 @@ async function runControlCenterAction(action: string): Promise<void> {
       } : null,
       xefgPresentStatus: latest ? {
         presents: latest.xefgPresents ?? null,
+        shownValidPresents: latest.xefgShownValidPresents ?? null,
+        invalidStatus: latest.xefgInvalidStatus ?? null,
+        telemetryDrops: latest.xefgTelemetryDrops ?? null,
         untagged: latest.xefgUntagged ?? null,
         pauses: latest.xefgPauses ?? null,
         failed: latest.xefgFailed ?? null,
@@ -1171,13 +1207,26 @@ async function runControlCenterAction(action: string): Promise<void> {
         lastEnabled: latest.xefgLastEnabled ?? null,
         derivedGeneratedFps: latest.generatedFps ?? null,
         derivedDisplayedFps: latest.displayedFps ?? null,
+        derivedPresentedFps: latest.presentedFps ?? null,
       } : null,
       gpuSpanDrops: latest ? {
         alignment: latest.gpuExecAlignment ?? null,
         overflowDrops: latest.gpuExecOverflowDrops ?? null,
         contentionDrops: latest.gpuExecContentionDrops ?? null,
         skippedLists: latest.gpuExecSkippedLists ?? null,
+        outOfWindowSpans: latest.gpuExecOutOfWindowSpans ?? null,
         totalDroppedSpans: latest.gpuExecDroppedSpans ?? null,
+      } : null,
+      flowScheduler: latest ? {
+        owner: latest.flowOwner ?? null,
+        deadlineMs: latest.flowDeadlineMs ?? null,
+        spikeActive: latest.flowSpikeActive ?? null,
+      } : null,
+      streamSummary: latest ? {
+        readAvgMs: latest.streamReadAvgMs ?? null,
+        queueOldestMs: latest.streamQOldestMs ?? null,
+        lateResources: latest.streamLateResources ?? null,
+        missingResources: latest.streamMissingResources ?? null,
       } : null,
       lightingContract: LIGHTING_CONTRACT.map(c => ({ id: c.id, status: c.status, runtimeKey: c.runtimeKey })),
       runtimePrefs,

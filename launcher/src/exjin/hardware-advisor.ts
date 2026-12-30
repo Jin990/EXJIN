@@ -428,7 +428,7 @@ export function buildAdvisorRecommendation(
   )
   const isHistorical = !!tel && (tel.isStale || tel.sameSession === false)
   const nonGameplayPhase = tel?.windowPhase != null
-    && ['settings_transition', 'loading', 'pause', 'menu'].includes(tel.windowPhase.toLowerCase())
+    && ['settings_transition', 'loading', 'pause', 'menu', 'mixed'].includes(tel.windowPhase.toLowerCase())
   const isInvalidWindow = !!tel && (
     tel.startupLikely
     || tel.lowSampleCount

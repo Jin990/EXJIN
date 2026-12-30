@@ -164,9 +164,25 @@ pub struct TelemetryWindow {
     pub frame_pacing_mode: Option<String>,
     pub frame_pacing_effective: Option<String>,
     // v0.1.14 additive separation: internally tracked pool allocations (never conflated with DXGI adapter VRAM)
-    // and optional runtime event/phase tag (`settings_transition` | `loading` | `steady_gameplay` | `pause` | `menu`).
+    // and optional runtime event/phase tag (`settings_transition` | `loading` | `mixed` | `steady_gameplay` | `pause` | `menu` | `unknown`).
     pub internal_vram_mb: Option<u32>,
     pub window_phase: Option<String>,
+    // MK 890ba02 final additive v0.1.14 contract fields (None when unknown/unobserved).
+    pub phase: Option<String>,
+    pub title_pool_used_mb: Option<u32>,
+    pub title_pool_budget_mb: Option<u32>,
+    pub gpu_exec_out_of_window_spans: Option<u64>,
+    pub presented_fps: Option<f64>,
+    pub xefg_invalid_status: Option<u64>,
+    pub xefg_shown_valid_presents: Option<u64>,
+    pub xefg_telemetry_drops: Option<u64>,
+    pub stream_read_avg_ms: Option<f64>,
+    pub stream_q_oldest_ms: Option<u64>,
+    pub stream_late_resources: Option<u64>,
+    pub stream_missing_resources: Option<u64>,
+    pub flow_deadline_ms: Option<f64>,
+    pub flow_spike_active: Option<bool>,
+    pub flow_owner: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -366,6 +382,7 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
             || u64_opt("gpu_exec_contention_drops").unwrap_or(0) > 0
             || u64_opt("gpu_exec_overflow_drops").unwrap_or(0) > 0
             || u64_opt("gpu_exec_skipped_lists").unwrap_or(0) > 0
+            || u64_opt("gpu_exec_out_of_window_spans").unwrap_or(0) > 0
             || u64_opt("gpu_exec_dropped_spans").unwrap_or(0) > 0
             || dropped_samples.unwrap_or(0) > 0
             || explicit_warmup
@@ -442,7 +459,26 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         frame_pacing_mode: str_opt("frame_pacing_mode"),
         frame_pacing_effective: str_opt("frame_pacing_effective"),
         internal_vram_mb: u32_opt("internal_vram_mb").or_else(|| u32_opt("pool_used_mb")),
-        window_phase: str_opt("window_phase").or_else(|| str_opt("event_tag")),
+        window_phase: str_opt("phase")
+            .or_else(|| str_opt("window_phase"))
+            .or_else(|| str_opt("event_tag")),
+        phase: str_opt("phase")
+            .or_else(|| str_opt("window_phase"))
+            .or_else(|| str_opt("event_tag")),
+        title_pool_used_mb: u32_opt("title_pool_used_mb"),
+        title_pool_budget_mb: u32_opt("title_pool_budget_mb"),
+        gpu_exec_out_of_window_spans: u64_opt("gpu_exec_out_of_window_spans"),
+        presented_fps: f64_opt("presented_fps").or_else(|| f64_opt("displayed_fps")),
+        xefg_invalid_status: u64_opt("xefg_invalid_status"),
+        xefg_shown_valid_presents: u64_opt("xefg_shown_valid_presents"),
+        xefg_telemetry_drops: u64_opt("xefg_telemetry_drops"),
+        stream_read_avg_ms: f64_opt("stream_read_avg_ms"),
+        stream_q_oldest_ms: u64_opt("stream_q_oldest_ms"),
+        stream_late_resources: u64_opt("stream_late_resources"),
+        stream_missing_resources: u64_opt("stream_missing_resources"),
+        flow_deadline_ms: f64_opt("flow_deadline_ms"),
+        flow_spike_active: bool_opt_strict("flow_spike_active"),
+        flow_owner: str_opt("flow_owner"),
     };
     window.bottleneck = emitted_bottleneck.unwrap_or_else(|| classify_bottleneck(&window));
     Some(window)
@@ -1031,6 +1067,65 @@ xefg_presents=unknown xefg_last_result=unknown xefg_last_enabled=unknown",
         assert_eq!(unk.xefg_presents, None);
         assert_eq!(unk.xefg_last_result, None);
         assert_eq!(unk.xefg_last_enabled, None);
+    }
+
+    #[test]
+    fn parses_mk_890ba02_final_contract_fields() {
+        let line = "INFO exjin-pulse: schema_version=1 controller_mode=experimental frames=300 real_fps=28.5 \
+generated_fps=28.5 displayed_fps=57.0 presented_fps=57.0 p50_ms=34.2 p95_ms=42.8 p99_ms=51.4 \
+max_ms=68.0 jitter_ms=3.1 stalls_50=4 stalls_100=0 stalls_250=0 \
+thin_inline_ms=1.20 thin_sleep_ms=0.40 thin_close_ms=0.50 gpu_wait_ms=18.20 present_ms=4.10 residency_ms=0.30 \
+vram_peak_mb=3820 vram_budget_min_mb=4600 shared_gpu_mem_mb=620 \
+fg_backend=xefg fg_mult=2 fg_reserve_mb=480 fg_memory_overhead_mb=unknown \
+ram_free_min_mb=4200 commit_free_min_mb=6100 pressure_max=1 raises=0 recoveries=0 \
+dropped_samples=0 pulse_overhead_us=140 applied_actions=observe_only \
+window_id=4 window_samples=300 window_start_frame=901 window_end_frame=1200 window_mode=disjoint warmup=false \
+gpu_exec_ms=26.40 compute_exec_ms=1.80 gpu_exec_dropped_spans=5 gpu_exec_mode=list_span_approx \
+gpu_exec_alignment=recorded_frame_landed_window gpu_exec_incomplete=false gpu_exec_span_count=290 \
+gpu_exec_contention_drops=0 gpu_exec_min_frame=901 gpu_exec_max_frame=1200 \
+process_working_set_mb=6400 process_commit_mb=12200 mean_ms=35.09 low_1pct_fps=19.4 low_01pct_fps=14.7 \
+prep_ms=2.10 pso_wait_ms=0.00 spike_cause=gpu_wait gpu_exec_coverage_pct=96.7 \
+frame_pacing_mode=adaptive frame_pacing_effective=yielded_to_fg \
+gpu_exec_overflow_drops=0 gpu_exec_skipped_lists=0 \
+adapter_vram_used_mb=4912 adapter_vram_budget_mb=5280 adapter_vram_dedicated_mb=6001 \
+xefg_presents=300 xefg_untagged=2 xefg_pauses=1 xefg_failed=0 \
+xefg_sleep_ms=4.25 xefg_sleep_max_ms=11.50 xefg_last_result=0 xefg_last_enabled=true \
+phase=mixed title_pool_used_mb=3820 title_pool_budget_mb=4600 gpu_exec_out_of_window_spans=2 \
+xefg_invalid_status=1 xefg_shown_valid_presents=299 \
+stream_read_avg_ms=3.40 stream_q_oldest_ms=62 stream_late_resources=4 stream_missing_resources=1 \
+flow_deadline_ms=36.50 flow_spike_active=true flow_owner=xess_fg_proxy xefg_telemetry_drops=3";
+        let w = parse_telemetry_line(line).expect("should parse MK 890ba02 line");
+        assert_eq!(w.phase.as_deref(), Some("mixed"));
+        assert_eq!(w.window_phase.as_deref(), Some("mixed"));
+        assert_eq!(w.title_pool_used_mb, Some(3820));
+        assert_eq!(w.title_pool_budget_mb, Some(4600));
+        assert_eq!(w.gpu_exec_out_of_window_spans, Some(2));
+        assert!(w.timing_incomplete, "out-of-window spans must mark timing_incomplete");
+        assert_eq!(w.presented_fps, Some(57.0));
+        assert_eq!(w.xefg_invalid_status, Some(1));
+        assert_eq!(w.xefg_shown_valid_presents, Some(299));
+        assert_eq!(w.xefg_telemetry_drops, Some(3));
+        assert_eq!(w.stream_read_avg_ms, Some(3.4));
+        assert_eq!(w.stream_q_oldest_ms, Some(62));
+        assert_eq!(w.stream_late_resources, Some(4));
+        assert_eq!(w.stream_missing_resources, Some(1));
+        assert_eq!(w.flow_deadline_ms, Some(36.5));
+        assert_eq!(w.flow_spike_active, Some(true));
+        assert_eq!(w.flow_owner.as_deref(), Some("xess_fg_proxy"));
+
+        // Unknown gameplay phase and Flow fields remain None, never steady_gameplay or false.
+        let unk = parse_telemetry_line(
+            "INFO exjin-pulse: frames=300 real_fps=30.0 phase=unknown flow_deadline_ms=unknown \
+flow_spike_active=unknown flow_owner=unknown xefg_telemetry_drops=unknown title_pool_used_mb=unknown",
+        )
+        .unwrap();
+        assert_eq!(unk.phase, None);
+        assert_eq!(unk.window_phase, None);
+        assert_eq!(unk.flow_deadline_ms, None);
+        assert_eq!(unk.flow_spike_active, None);
+        assert_eq!(unk.flow_owner, None);
+        assert_eq!(unk.xefg_telemetry_drops, None);
+        assert_eq!(unk.title_pool_used_mb, None);
     }
 }
 
