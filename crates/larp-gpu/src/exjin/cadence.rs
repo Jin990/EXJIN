@@ -368,3 +368,103 @@ impl GpuTimestampRing {
         self.dropped_overflow
     }
 }
+
+/// Bounded per-queue interval merger that converts landed D3D12 command-list
+/// timestamp spans `[start, end]` into non-overlapping GPU busy milliseconds
+/// per frame — concurrent lists on the same queue are never double-counted.
+pub struct GpuIntervalMerger {
+    spans: Vec<(u64, u64)>,
+    cap: usize,
+    dropped_spans: u64,
+}
+
+impl GpuIntervalMerger {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.clamp(16, 4_096);
+        Self { spans: Vec::with_capacity(cap.min(256)), cap, dropped_spans: 0 }
+    }
+
+    /// Records a single landed GPU execution span `(start_tick, end_tick)`.
+    /// Inverted or zero-length intervals are ignored safely.
+    pub fn push(&mut self, start_tick: u64, end_tick: u64) {
+        if end_tick <= start_tick {
+            return;
+        }
+        if self.spans.len() >= self.cap {
+            self.dropped_spans = self.dropped_spans.saturating_add(1);
+            return;
+        }
+        self.spans.push((start_tick, end_tick));
+    }
+
+    pub fn note_dropped(&mut self) {
+        self.dropped_spans = self.dropped_spans.saturating_add(1);
+    }
+
+    /// Drains all recorded spans, merges overlaps, and returns `(busy_ms_per_frame, dropped_spans)`.
+    /// Returns `(None, dropped)` when no valid spans arrived or `frames`/`frequency_hz` is `0`.
+    pub fn drain_busy_ms(&mut self, frames: u64, frequency_hz: u64) -> (Option<f64>, u64) {
+        let dropped = self.dropped_spans;
+        self.dropped_spans = 0;
+        if self.spans.is_empty() || frames == 0 || frequency_hz == 0 {
+            self.spans.clear();
+            return (None, dropped);
+        }
+        self.spans.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged_ticks: u128 = 0;
+        let (mut cur_s, mut cur_e) = self.spans[0];
+        for &(s, e) in &self.spans[1..] {
+            if s <= cur_e {
+                cur_e = cur_e.max(e);
+            } else {
+                merged_ticks = merged_ticks.saturating_add(u128::from(cur_e - cur_s));
+                cur_s = s;
+                cur_e = e;
+            }
+        }
+        merged_ticks = merged_ticks.saturating_add(u128::from(cur_e - cur_s));
+        self.spans.clear();
+        let ms = (merged_ticks as f64 * 1_000.0) / (frequency_hz as f64 * frames as f64);
+        (Some(ms), dropped)
+    }
+}
+
+#[cfg(test)]
+mod merger_tests {
+    use super::*;
+
+    #[test]
+    fn gpu_interval_merger_merges_overlaps_and_never_fabricates_zero() {
+        let hz = 1_000_000_000; // 1 GHz = 1 ns/tick
+        let mut m = GpuIntervalMerger::new(16);
+        assert_eq!(m.drain_busy_ms(10, hz), (None, 0));
+
+        // Inverted and zero-length spans ignored.
+        m.push(500, 400);
+        m.push(300, 300);
+        assert_eq!(m.drain_busy_ms(1, hz), (None, 0));
+
+        // Two overlapping lists [10..30] ms and [20..50] ms -> merged 40 ms,
+        // plus disjoint [60..70] ms -> 50 ms total over 2 frames = 25.0 ms/frame.
+        m.push(20_000_000, 50_000_000);
+        m.push(10_000_000, 30_000_000);
+        m.push(60_000_000, 70_000_000);
+        let (ms, dropped) = m.drain_busy_ms(2, hz);
+        assert_eq!(dropped, 0);
+        assert!((ms.unwrap() - 25.0).abs() < 0.001);
+
+        // Zero frequency / zero frames yields None cleanly.
+        m.push(0, 1_000_000);
+        assert_eq!(m.drain_busy_ms(1, 0), (None, 0));
+        m.push(0, 1_000_000);
+        assert_eq!(m.drain_busy_ms(0, hz), (None, 0));
+
+        // Saturation drops excess spans and counts them accurately.
+        for i in 0..20u64 {
+            m.push(i * 10, i * 10 + 5);
+        }
+        let (ms, dropped) = m.drain_busy_ms(1, hz);
+        assert!(ms.is_some());
+        assert_eq!(dropped, 4);
+    }
+}

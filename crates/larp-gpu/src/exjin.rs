@@ -45,7 +45,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub use cadence::{CadenceReport, CadenceSample, CadenceTracker, GpuTimestampRing, PredictionMode};
+pub use cadence::{
+    CadenceReport, CadenceSample, CadenceTracker, GpuIntervalMerger, GpuTimestampRing, PredictionMode,
+};
 pub use memory_policy::{
     MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample, PressureState, ResidencyZone,
     can_reclaim_after_fence,
@@ -67,6 +69,10 @@ const PULSE_QUEUE_CAP: usize = 256;
 
 fn parse_bool_opt_in(raw: Option<&str>) -> bool {
     raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes" | "observe"))
+}
+
+fn parse_bool_default_on(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 fn parse_report_frames(raw: Option<&str>) -> u64 {
@@ -100,6 +106,15 @@ pub fn controller_mode() -> ControllerMode {
 /// Whether opt-in per-session telemetry collection is active.
 pub fn telemetry_enabled() -> bool {
     controller_mode() != ControllerMode::Off
+}
+
+/// Whether zero-wait list-level GPU execution timestamps are active
+/// (enabled whenever telemetry is active unless `EXJIN_GPU_TIMESTAMPS=0`).
+pub fn gpu_exec_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        telemetry_enabled() && parse_bool_default_on(std::env::var("EXJIN_GPU_TIMESTAMPS").ok().as_deref())
+    })
 }
 
 /// Configured adaptive scheduling policy mode.
@@ -217,6 +232,42 @@ pub fn register_process_memory_provider(provider: HostMemoryFn) {
 /// `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals memory pressure.
 pub fn register_trim_read_pool(trim_fn: fn()) {
     let _ = TRIM_READ_POOL_FN.set(trim_fn);
+}
+
+/// Optional queue timestamp frequency lookup (`queue: 0 = graphics, 1 = compute`).
+pub type QueueFreqFn = fn(usize) -> Option<u64>;
+
+static QUEUE_FREQ_FN: OnceLock<QueueFreqFn> = OnceLock::new();
+static GPU_SPANS: [OnceLock<Mutex<GpuIntervalMerger>>; 2] = [OnceLock::new(), OnceLock::new()];
+
+pub fn register_queue_freq_provider(provider: QueueFreqFn) {
+    let _ = QUEUE_FREQ_FN.set(provider);
+}
+
+/// Records one landed command-list timestamp span `[start_ticks, end_ticks]`
+/// on host queue `queue` (`0 = graphics`, `1 = compute`). Never blocks flight landing.
+pub fn record_gpu_exec_span(queue: usize, start_ticks: u64, end_ticks: u64) {
+    if queue >= GPU_SPANS.len() || !gpu_exec_enabled() {
+        return;
+    }
+    record_gpu_exec_span_inner(queue, start_ticks, end_ticks);
+}
+
+fn record_gpu_exec_span_inner(queue: usize, start_ticks: u64, end_ticks: u64) {
+    let mutex = GPU_SPANS[queue].get_or_init(|| Mutex::new(GpuIntervalMerger::new(2_048)));
+    if let Ok(mut guard) = mutex.try_lock() {
+        guard.push(start_ticks, end_ticks);
+    }
+}
+
+fn drain_gpu_exec_ms(queue: usize, frames: u64, hz: u64) -> (Option<f64>, u64) {
+    let Some(mutex) = GPU_SPANS.get(queue).and_then(OnceLock::get) else {
+        return (None, 0);
+    };
+    let Ok(mut guard) = mutex.try_lock() else {
+        return (None, 0);
+    };
+    guard.drain_busy_ms(frames, hz)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -488,6 +539,7 @@ fn pulse_producer() -> &'static PulseProducer {
                 );
                 let mut last_mem = HostMemorySnapshot::default();
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
+                let mut queue_hz: [u64; 2] = [0; 2];
                 let mut last_mem_at: Option<Instant> = None;
                 let mem_interval = ram_sample_interval();
 
@@ -552,6 +604,17 @@ fn pulse_producer() -> &'static PulseProducer {
                     };
                     if let Some(report) = processor.handle(enriched) {
                         let cad = cadence.summarize();
+                        if let Some(freq_fn) = QUEUE_FREQ_FN.get() {
+                            for (q, slot) in queue_hz.iter_mut().enumerate() {
+                                if *slot == 0 {
+                                    *slot = freq_fn(q).unwrap_or(0);
+                                }
+                            }
+                        }
+                        let window_frames = report.summary.frames as u64;
+                        let (gpu_exec_ms, gfx_dropped) = drain_gpu_exec_ms(0, window_frames, queue_hz[0]);
+                        let (compute_exec_ms, cmp_dropped) = drain_gpu_exec_ms(1, window_frames, queue_hz[1]);
+                        let gpu_exec_dropped_spans = gfx_dropped.saturating_add(cmp_dropped);
                         let res = RESERVE_CTRL
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
@@ -589,7 +652,7 @@ fn pulse_producer() -> &'static PulseProducer {
                         let snapshot = TelemetrySnapshotV1 {
                             schema_version: TELEMETRY_SCHEMA_VERSION,
                             controller_mode: ctrl_mode,
-                            frames: report.summary.frames as u64,
+                            frames: window_frames,
                             window_id: report.window_id,
                             window_samples: report.window_samples,
                             window_start_frame: report.window_start_frame,
@@ -610,7 +673,9 @@ fn pulse_producer() -> &'static PulseProducer {
                             thin_inline_ms: report.summary.avg_thin_inline_us / 1e3,
                             thin_sleep_ms: report.summary.avg_thin_sleep_us / 1e3,
                             thin_close_ms: report.summary.avg_thin_close_us / 1e3,
-                            gpu_exec_ms: None, // Distinct from CPU fence wait (`gpu_wait_ms`); timestamps not wired yet.
+                            gpu_exec_ms,
+                            compute_exec_ms,
+                            gpu_exec_dropped_spans,
                             gpu_wait_ms: report.summary.avg_gpu_wait_us / 1e3,
                             present_ms: report.summary.avg_present_us / 1e3,
                             residency_ms: report.summary.avg_residency_us / 1e3,
@@ -807,5 +872,26 @@ mod tests {
             None,
             Some(2_048),
         ));
+    }
+
+    #[test]
+    fn gpu_exec_span_recording_and_opt_out_flag() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true")] {
+            assert!(parse_bool_default_on(on));
+        }
+        for off in [Some("0"), Some("OFF"), Some("false"), Some(" no ")] {
+            assert!(!parse_bool_default_on(off));
+        }
+        // Unknown queue index is ignored safely.
+        record_gpu_exec_span(2, 0, 1_000_000);
+        assert_eq!(drain_gpu_exec_ms(2, 1, 1_000_000_000), (None, 0));
+
+        // Overlapping spans on queue 0 merge cleanly and reset after drain.
+        record_gpu_exec_span_inner(0, 10_000_000, 30_000_000);
+        record_gpu_exec_span_inner(0, 20_000_000, 50_000_000);
+        let (ms, dropped) = drain_gpu_exec_ms(0, 2, 1_000_000_000);
+        assert_eq!(dropped, 0);
+        assert!((ms.unwrap() - 20.0).abs() < 0.001);
+        assert_eq!(drain_gpu_exec_ms(0, 2, 1_000_000_000), (None, 0));
     }
 }

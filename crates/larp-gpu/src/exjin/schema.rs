@@ -68,8 +68,12 @@ pub struct TelemetrySnapshotV1 {
     pub thin_inline_ms: f64,
     pub thin_sleep_ms: f64,
     pub thin_close_ms: f64,
-    /// Actual GPU execution time (ms) from timestamps, `None` when unmeasured.
+    /// Actual graphics-queue GPU execution time (ms/frame), merged non-overlapping.
     pub gpu_exec_ms: Option<f64>,
+    /// Actual compute-queue GPU execution time (ms/frame), merged non-overlapping.
+    pub compute_exec_ms: Option<f64>,
+    /// GPU timestamp spans dropped due to cap or lock contention in this window.
+    pub gpu_exec_dropped_spans: u64,
     pub gpu_wait_ms: f64,
     pub present_ms: f64,
     pub residency_ms: f64,
@@ -148,7 +152,7 @@ impl TelemetrySnapshotV1 {
              ram_free_min_mb={} commit_free_min_mb={} pressure_max={} raises={} recoveries={} \
              dropped_samples={} pulse_overhead_us={} applied_actions={} \
              window_id={} window_samples={} window_start_frame={} window_end_frame={} window_mode={} warmup={} \
-             gpu_exec_ms={} process_working_set_mb={} process_commit_mb={}",
+             gpu_exec_ms={} compute_exec_ms={} gpu_exec_dropped_spans={} process_working_set_mb={} process_commit_mb={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -191,6 +195,8 @@ impl TelemetrySnapshotV1 {
             window_mode,
             self.warmup,
             fmt_opt_f64_2(self.gpu_exec_ms),
+            fmt_opt_f64_2(self.compute_exec_ms),
+            self.gpu_exec_dropped_spans,
             fmt_opt_u32(self.process_working_set_mb),
             fmt_opt_u32(self.process_commit_mb),
         )
@@ -212,7 +218,8 @@ impl TelemetrySnapshotV1 {
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
              \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\
              \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
-             \"gpu_exec_ms\":{},\"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
+             \"gpu_exec_ms\":{},\"compute_exec_ms\":{},\"gpu_exec_dropped_spans\":{},\
+             \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
@@ -244,6 +251,8 @@ impl TelemetrySnapshotV1 {
             self.thin_sleep_ms,
             self.thin_close_ms,
             json_opt_f64(self.gpu_exec_ms),
+            json_opt_f64(self.compute_exec_ms),
+            self.gpu_exec_dropped_spans,
             self.gpu_wait_ms,
             self.present_ms,
             self.residency_ms,
@@ -296,7 +305,9 @@ mod tests {
             native_fps: 20.0,
             generated_fps: Some(20.0),
             displayed_fps: Some(40.0),
-            gpu_exec_ms: None,
+            gpu_exec_ms: Some(22.5),
+            compute_exec_ms: None,
+            gpu_exec_dropped_spans: 3,
             fg_backend: "dlss",
             fg_effective_multiplier: 2,
             fg_reserve_mb: Some(180),
@@ -325,7 +336,9 @@ mod tests {
             "window_end_frame=600",
             "window_mode=disjoint",
             "warmup=false",
-            "gpu_exec_ms=unknown",
+            "gpu_exec_ms=22.50",
+            "compute_exec_ms=unknown",
+            "gpu_exec_dropped_spans=3",
             "process_working_set_mb=0",
             "process_commit_mb=unknown",
         ] {
@@ -336,7 +349,9 @@ mod tests {
         assert!(json.contains("\"window_id\":2"));
         assert!(json.contains("\"window_mode\":\"disjoint\""));
         assert!(json.contains("\"warmup\":false"));
-        assert!(json.contains("\"gpu_exec_ms\":null"));
+        assert!(json.contains("\"gpu_exec_ms\":22.50"));
+        assert!(json.contains("\"compute_exec_ms\":null"));
+        assert!(json.contains("\"gpu_exec_dropped_spans\":3"));
         assert!(json.contains("\"fg_memory_overhead_mb\":null"));
         assert!(json.contains("\"ram_free_min_mb\":null"));
         assert!(json.contains("\"process_working_set_mb\":0"));

@@ -127,10 +127,23 @@ fn times_init(state: &AtomicU8, on: &OnceLock<bool>) -> bool {
     })
 }
 
-/// Whether lists take timestamps at all in this run.
+/// Whether lists take timestamps at all in this run (full zones or
+/// lightweight EXJIN list-level GPU execution spans).
 #[inline(always)]
 fn on() -> bool {
     larp_tracy::ON || times()
+}
+
+/// Whether EXJIN's lightweight start/end GPU execution spans are active
+/// without enabling full per-draw/per-pass `cardzones` marking.
+#[inline(always)]
+fn span_only() -> bool {
+    !on() && crate::exjin::gpu_exec_enabled()
+}
+
+#[inline(always)]
+fn active() -> bool {
+    on() || crate::exjin::gpu_exec_enabled()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
@@ -227,7 +240,7 @@ impl OnList {
 
     /// For a list taken into use again.
     pub(crate) fn reset(&self) {
-        if !on() {
+        if !active() {
             return;
         }
         self.key.store(0, Ordering::Relaxed);
@@ -279,14 +292,20 @@ fn stamps(count: u32) -> Option<Stamps> {
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
     let timed = times();
-    if !larp_tracy::ON && !timed {
+    let full = larp_tracy::ON || timed;
+    if !full && !crate::exjin::gpu_exec_enabled() {
+        return;
+    }
+    if !full && list.zones.key.load(Ordering::Relaxed) != 0 {
         return;
     }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
-        list.flush_pending_barriers();
-        marked(&list.list, &list.zones, key, scope, name(), timed);
+        if full {
+            list.flush_pending_barriers();
+        }
+        marked(&list.list, &list.zones, key, scope, if full { name() } else { Cow::Borrowed(START) }, timed);
     }
 }
 
@@ -305,13 +324,18 @@ fn marked(
     name: Cow<'static, str>,
     timed: bool,
 ) {
-    let limit = limit(timed);
+    let only_span = span_only();
+    let limit = if only_span { 1 } else { limit(timed) };
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
+    if only_span && !m.marks.is_empty() {
+        return;
+    }
     if m.marks.is_empty() {
-        m.on = timed || larp_tracy::connected();
+        m.on = timed || larp_tracy::connected() || only_span;
         if m.on && m.stamps.is_none() {
-            m.stamps = stamps(limit as u32 + 2);
+            let count = if only_span { 2 } else { limit as u32 + 2 };
+            m.stamps = stamps(count);
             m.on = m.stamps.is_some();
         }
     }
@@ -333,7 +357,7 @@ fn marked(
 /// At the close of `list`, behind everything recorded into it: the last
 /// timestamp, and all of them into the list's buffer.
 pub(crate) fn close(list: &HostList) {
-    if !on() {
+    if !active() {
         return;
     }
     close_on(&list.list, &list.zones);
@@ -418,15 +442,16 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
     let timed = times();
-    if !timed && !(larp_tracy::ON && larp_tracy::connected()) {
+    let only_span = !timed && !(larp_tracy::ON && larp_tracy::connected()) && crate::exjin::gpu_exec_enabled();
+    if !timed && !(larp_tracy::ON && larp_tracy::connected()) && !only_span {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let mut layer = match spare {
         Some(layer) => layer,
         None => {
-            // One mark, the close's, and a measured read-back's.
-            let Some(stamps) = stamps(3) else {
+            // One mark, the close's, and (for full timing) a measured read-back's.
+            let Some(stamps) = stamps(if only_span { 2 } else { 3 }) else {
                 return;
             };
             let zones = OnList::default();
@@ -445,7 +470,7 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
 /// Before `list`, a list of the layer's own that [`layer`] began, is
 /// closed: [`close`] for it.
 pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
-    if !on() {
+    if !active() {
         return;
     }
     let at = list.as_raw() as usize;
@@ -550,7 +575,7 @@ pub(crate) fn sent_at() -> Sending {
 /// the layer's own that run before its title list of place `run` (in the
 /// order they run) are recorded: those not placed yet are placed there.
 pub(crate) fn layers_before(run: usize, queue: usize) {
-    if !on() {
+    if !active() {
         return;
     }
     LAYERS.with(|layers| {
@@ -563,7 +588,7 @@ pub(crate) fn layers_before(run: usize, queue: usize) {
 /// Places `list` (recorded with `ahead = false`) onto the front of the
 /// submission's batch, ahead of title list 0 and its sync/prelude lists.
 pub(crate) fn layer_prepend(list: &ID3D12GraphicsCommandList, queue: usize) {
-    if !on() {
+    if !active() {
         return;
     }
     let at = list.as_raw() as usize;
@@ -577,7 +602,7 @@ pub(crate) fn layer_prepend(list: &ID3D12GraphicsCommandList, queue: usize) {
 /// Upgrades any currently prepended layers to an immediate ahead-of-submission
 /// batch (used when coalesced sends must flush ahead of `card_before`).
 pub(crate) fn layers_flush_prepended(host: &crate::host::Host, queue: usize) {
-    if !on() {
+    if !active() {
         return;
     }
     let sent = if times() { Sending::now(host, queue) } else { Sending::default() };
@@ -594,7 +619,7 @@ pub(crate) fn layers_flush_prepended(host: &crate::host::Host, queue: usize) {
 /// (the sends ahead first). For its flight, which lands them
 /// ([`layers_landed`]).
 pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
-    if !on() {
+    if !active() {
         return Vec::new();
     }
     layers_before(runs, queue);
@@ -607,7 +632,7 @@ pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
 /// lists of the layer's own it recorded are not read, as its title lists
 /// are not.
 pub(crate) fn layers_unread() {
-    if !on() {
+    if !active() {
         return;
     }
     SENT.take();
@@ -669,7 +694,7 @@ fn row(queue: usize) -> Option<&'static larp_tracy::CardRow> {
 /// ran them: the list's zones, to the profiler. `sent`: how the list's
 /// submission was sent ([`sent_at`]).
 pub(crate) fn landed(queue: usize, list: &HostList, sent: Sending) {
-    if !on() {
+    if !active() {
         return;
     }
     landed_on(queue, &list.zones, sent);
@@ -684,6 +709,9 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
+    if crate::exjin::gpu_exec_enabled() && m.closed >= 2 {
+        crate::exjin::record_gpu_exec_span(queue, t[0], t[m.closed - 1]);
+    }
     if times() {
         sum(queue, &m.marks, t);
         // The list's end: its close, or behind the read-back a close that

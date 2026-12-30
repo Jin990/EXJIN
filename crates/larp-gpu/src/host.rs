@@ -22536,6 +22536,9 @@ impl Meter {
                 });
                 crate::exjin::register_process_memory_provider(crate::ram::process_checked);
                 crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool);
+                crate::exjin::register_queue_freq_provider(|q| {
+                    host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
+                });
                 let (vram_used_mb, vram_budget_mb) = crate::pager::pressure_sample()
                     .map_or((None, None), |(_, _, used, budget)| {
                         (
