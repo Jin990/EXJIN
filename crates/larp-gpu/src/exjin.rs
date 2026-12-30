@@ -64,7 +64,8 @@ pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
 pub use stream::{
     DeadlineBatch, DeadlineClass, DeadlineRequest, FrameBudget, PromoteDecision, StreamConfig,
-    StreamController, StreamPriority, StreamRequest, plan_deadline_batch,
+    StreamController, StreamPolicyMode, StreamPriority, StreamRequest, deadline_age_escalated,
+    plan_deadline_batch,
 };
 pub use stream_diag::{DecompressKind, StreamingDiagnostics, StreamingSnapshot};
 pub use telemetry::{FrameRing, FrameSample, Summary};
@@ -146,6 +147,14 @@ pub fn frame_pacing_mode() -> FramePacingMode {
     static MODE: OnceLock<FramePacingMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         FramePacingMode::parse(std::env::var("EXJIN_FRAME_PACING_MODE").ok().as_deref())
+    })
+}
+
+/// Configured DirectStorage queue policy (`EXJIN_STREAM_POLICY`, default `baseline`).
+pub fn stream_policy_mode() -> StreamPolicyMode {
+    static MODE: OnceLock<StreamPolicyMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        StreamPolicyMode::parse(std::env::var("EXJIN_STREAM_POLICY").ok().as_deref())
     })
 }
 

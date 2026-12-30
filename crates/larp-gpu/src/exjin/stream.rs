@@ -11,6 +11,45 @@
 
 use std::collections::{HashMap, VecDeque};
 
+/// Opt-in runtime queue scheduling policy (`EXJIN_STREAM_POLICY`, default `baseline`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamPolicyMode {
+    /// Preserve exact upstream DirectStorage weighted round-robin scheduling.
+    #[default]
+    Baseline,
+    /// Enable bounded age-deadline escalation for non-realtime queues (`class < 3`)
+    /// while strictly preserving class-3 FIFO realtime ring ordering and staging caps.
+    Deadline,
+}
+
+impl StreamPolicyMode {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("deadline" | "exjin" | "1") => Self::Deadline,
+            _ => Self::Baseline,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Deadline => "deadline",
+        }
+    }
+}
+
+/// Returns true when a **non-realtime** DirectStorage request (`class < 3`) has
+/// waited long enough to earn bounded deadline escalation ahead of fresh
+/// non-realtime work. Class 3 (realtime FIFO ring) is never reordered here.
+pub fn deadline_age_escalated(class: usize, age_ms: u64) -> bool {
+    match class {
+        0 => age_ms >= 90,
+        1 => age_ms >= 45,
+        2 => age_ms >= 20,
+        _ => false,
+    }
+}
+
 /// Resource visual priority tier (lower variant = higher priority).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StreamPriority {
@@ -740,5 +779,23 @@ mod deadline_tests {
         assert_eq!(backfill.textures.len(), 3);
         assert_eq!(backfill.geometry.len(), 0);
         assert_eq!(backfill.deferred_budget, 1);
+    }
+
+    #[test]
+    fn stream_policy_mode_defaults_baseline_and_protects_realtime_class() {
+        for base in [None, Some(""), Some("0"), Some("baseline"), Some("unknown")] {
+            assert_eq!(StreamPolicyMode::parse(base), StreamPolicyMode::Baseline);
+        }
+        assert_eq!(StreamPolicyMode::parse(Some("deadline")), StreamPolicyMode::Deadline);
+        assert_eq!(StreamPolicyMode::parse(Some("EXJIN")), StreamPolicyMode::Deadline);
+
+        assert!(!deadline_age_escalated(0, 89));
+        assert!(deadline_age_escalated(0, 90));
+        assert!(!deadline_age_escalated(1, 44));
+        assert!(deadline_age_escalated(1, 45));
+        assert!(!deadline_age_escalated(2, 19));
+        assert!(deadline_age_escalated(2, 20));
+        // Class 3 realtime FIFO ring must never be escalated/reordered by this policy.
+        assert!(!deadline_age_escalated(3, u64::MAX));
     }
 }

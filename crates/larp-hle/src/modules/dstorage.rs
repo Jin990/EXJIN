@@ -1280,8 +1280,20 @@ impl Lanes {
         let barrier_prio = self.barrier_prio;
         // The title's 16-slot streaming ring creates one realtime (class 3) queue per slot and
         // retires slots strictly in FIFO order; ordering class 3 by `seq` avoids WRR HoL blocking.
-        let key = |l: &Lane, seq: u64| {
-            (clock[l.class], l.class, if barrier_prio && l.class == 3 { 0 } else { l.clock }, seq)
+        let deadline_policy =
+            larp_gpu::exjin::stream_policy_mode() == larp_gpu::exjin::StreamPolicyMode::Deadline;
+        let now = deadline_policy.then(Instant::now);
+        let key = |l: &Lane, seq: u64, submitted: Instant| {
+            // Escalate starved non-realtime fronts (class < 3) under opt-in deadline mode
+            // without ever disturbing class-3's strict 16-slot FIFO realtime ring ordering.
+            let aged = now.is_some_and(|t| {
+                l.class < 3
+                    && larp_gpu::exjin::deadline_age_escalated(
+                        l.class,
+                        t.saturating_duration_since(submitted).as_millis().min(u128::from(u64::MAX)) as u64,
+                    )
+            });
+            (!aged, clock[l.class], l.class, if barrier_prio && l.class == 3 { 0 } else { l.clock }, seq)
         };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
@@ -1292,8 +1304,8 @@ impl Lanes {
             .lanes
             .iter()
             .filter_map(|(&id, l)| {
-                let (seq, req, ..) = l.reads.front()?;
-                let order = (l.bypasses < MAX_HOL_BYPASS, key(l, *seq));
+                let (seq, req, submitted, ..) = l.reads.front()?;
+                let order = (l.bypasses < MAX_HOL_BYPASS, key(l, *seq, submitted.at));
                 Some((order, id, staging_bytes(req)))
             })
             .min_by_key(|&(k, ..)| k)?;
@@ -1305,8 +1317,8 @@ impl Lanes {
                 self.lanes
                     .iter()
                     .filter_map(|(&id, l)| {
-                        let (seq, req, ..) = l.reads.front()?;
-                        fits(staging_bytes(req)).then_some((key(l, *seq), id))
+                        let (seq, req, submitted, ..) = l.reads.front()?;
+                        fits(staging_bytes(req)).then_some((key(l, *seq, submitted.at), id))
                     })
                     .min_by_key(|&(k, _)| k)
             } else {
@@ -1325,8 +1337,8 @@ impl Lanes {
             // Every earlier front was skipped for lack of space. Count only
             // actual starts, never failed probes or a priority change.
             for lane in self.lanes.values_mut() {
-                if let Some((seq, ..)) = lane.reads.front()
-                    && key(lane, *seq) < admitted
+                if let Some((seq, _, submitted, ..)) = lane.reads.front()
+                    && key(lane, *seq, submitted.at) < admitted
                 {
                     lane.bypasses += 1;
                     stats::bypassed(lane.bypasses);
