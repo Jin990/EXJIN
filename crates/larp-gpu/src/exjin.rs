@@ -310,7 +310,6 @@ struct PublishedReserve {
     decision: ReserveDecision,
     backend: &'static str,
     shared_used_mb: Option<u32>,
-    fg_initialized: bool,
 }
 
 static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
@@ -466,7 +465,6 @@ pub fn evaluate_adaptive_reserve(snap: VramSnapshot, fg: FgState) -> Option<Rese
         decision,
         backend: backend_name(fg.backend),
         shared_used_mb: snap.shared_used_mb,
-        fg_initialized: fg.initialized,
     };
     Some(decision)
 }
@@ -475,17 +473,24 @@ fn budget_overrides_for_mode(
     mode: ControllerMode,
     spares: usize,
     pc_heap_mb: u32,
-) -> Option<(usize, u32)> {
-    if mode != ControllerMode::Experimental || spares == usize::MAX || pc_heap_mb == u32::MAX {
-        return None;
+) -> (Option<usize>, Option<u32>) {
+    if mode != ControllerMode::Experimental {
+        return (None, None);
     }
-    Some((spares, pc_heap_mb))
+    (
+        (spares != usize::MAX).then_some(spares),
+        (pc_heap_mb != u32::MAX).then_some(pc_heap_mb),
+    )
 }
 
-fn publish_budget_overrides(mode: ControllerMode, spares: usize, pc_heap_mb: u32) {
+fn publish_budget_overrides(
+    mode: ControllerMode,
+    spares: Option<usize>,
+    pc_heap_mb: Option<u32>,
+) {
     if mode == ControllerMode::Experimental {
-        COORD_UPLOAD_SPARES.store(spares, Ordering::Relaxed);
-        COORD_PC_HEAP_MB.store(pc_heap_mb, Ordering::Relaxed);
+        COORD_UPLOAD_SPARES.store(spares.unwrap_or(usize::MAX), Ordering::Relaxed);
+        COORD_PC_HEAP_MB.store(pc_heap_mb.unwrap_or(u32::MAX), Ordering::Relaxed);
     } else {
         COORD_UPLOAD_SPARES.store(usize::MAX, Ordering::Relaxed);
         COORD_PC_HEAP_MB.store(u32::MAX, Ordering::Relaxed);
@@ -493,8 +498,9 @@ fn publish_budget_overrides(mode: ControllerMode, spares: usize, pc_heap_mb: u32
 }
 
 /// Returns active experimental `(upload_spares_cap, pc_heap_mb_cap)` from
-/// [`ResourceBudgetCoordinator`] (`None` in `Off`/`Observe` or before first window).
-pub(crate) fn experimental_budget_overrides() -> Option<(usize, u32)> {
+/// [`ResourceBudgetCoordinator`]. Each field stays `None` in `Off`/`Observe` or
+/// whenever its underlying telemetry signal is unavailable.
+pub(crate) fn experimental_budget_overrides() -> (Option<usize>, Option<u32>) {
     budget_overrides_for_mode(
         controller_mode(),
         COORD_UPLOAD_SPARES.load(Ordering::Relaxed),
@@ -674,8 +680,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             vram_used_mb: report.summary.vram_used_mb_peak,
                             shared_budget_mb: None,
                             shared_used_mb: res.shared_used_mb,
-                            fg_reserve_mb: res.decision.net_reserve_mb,
-                            fg_initialized: res.fg_initialized,
+                            fg_net_reserve_mb: res.decision.net_reserve_mb,
                             ram_free_mb: report.summary.ram_free_mb_min,
                             commit_free_mb: report.summary.commit_free_mb_min,
                             process_commit_mb: last_proc.1,
@@ -777,8 +782,9 @@ fn pulse_producer() -> &'static PulseProducer {
                             preload_ram_skipped,
                             preload_ram_recoveries,
                             budget_pressure = ?budget_plan.pressure,
-                            budget_upload_spares = budget_plan.recommended_upload_spares,
-                            budget_pc_heap_mb = budget_plan.recommended_pc_heap_mb,
+                            budget_upload_spares = ?budget_plan.recommended_upload_spares,
+                            budget_pc_heap_mb = ?budget_plan.recommended_pc_heap_mb,
+                            budget_preload_advisory = budget_plan.allow_speculative_preload,
                             telemetry = %snapshot.to_log_line(),
                             streaming = %streaming,
                             "exjin-pulse: session telemetry snapshot"
@@ -981,11 +987,12 @@ mod tests {
 
     #[test]
     fn budget_overrides_gated_to_experimental_mode() {
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Off, 0, 32), None);
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Observe, 0, 32), None);
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, usize::MAX, 32), None);
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, u32::MAX), None);
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, 32), Some((1, 32)));
-        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 4, 64), Some((4, 64)));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Off, 0, 32), (None, None));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Observe, 0, 32), (None, None));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, usize::MAX, 32), (None, Some(32)));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, u32::MAX), (Some(1), None));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, usize::MAX, u32::MAX), (None, None));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 1, 32), (Some(1), Some(32)));
+        assert_eq!(budget_overrides_for_mode(ControllerMode::Experimental, 4, 64), (Some(4), Some(64)));
     }
 }

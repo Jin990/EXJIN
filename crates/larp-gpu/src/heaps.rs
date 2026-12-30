@@ -171,20 +171,29 @@ fn pc_heap_override(raw: &str) -> Option<u64> {
     }
 }
 
-/// Adaptive host-memory heap class: under tight RAM/commit headroom (<8 GiB),
-/// `ReadBack` and `Shared` heaps use 32 MiB (`MOST`) instead of 64-128 MiB to
-/// cut pinned shared/commit overhead without rejecting any allocation up to `MOST`.
-/// `Upload` stays at >=64 MiB automatically to preserve burst refill headroom.
-fn pc_heap_size_for(kind: Kind, automatic: u64, headroom: Option<(u64, u64)>, override_bytes: Option<u64>) -> u64 {
+/// Adaptive host-memory heap class (active only when `adaptive_enabled`, i.e.,
+/// `EXJIN_MODE=experimental`; manual `EXJIN_PC_HEAP_MB` applies in all modes):
+/// under tight RAM/commit headroom (<8 GiB), `ReadBack` and `Shared` heaps use
+/// 32 MiB (`MOST`) instead of 64-128 MiB to cut pinned shared/commit overhead
+/// without rejecting any allocation up to `MOST`. `Upload` stays at >=64 MiB
+/// automatically to preserve burst refill headroom.
+fn pc_heap_size_for(
+    kind: Kind,
+    automatic: u64,
+    headroom: Option<(u64, u64)>,
+    override_bytes: Option<u64>,
+    adaptive_enabled: bool,
+) -> u64 {
     if let Some(bytes) = override_bytes {
         return bytes.max(MOST);
     }
-    let tight_host = headroom.is_some_and(|(commit, physical)| commit.min(physical) < (8 << 30));
-    if tight_host && matches!(kind, Kind::ReadBack | Kind::Shared) {
-        MOST
-    } else {
-        automatic.max(64 << 20)
+    if adaptive_enabled && matches!(kind, Kind::ReadBack | Kind::Shared) {
+        let tight_host = headroom.is_some_and(|(commit, physical)| commit.min(physical) < (8 << 30));
+        if tight_host {
+            return MOST;
+        }
     }
+    automatic.max(64 << 20)
 }
 
 fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<u64>) -> u64 {
@@ -193,19 +202,28 @@ fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<
     } else {
         None
     };
-    let headroom = if matches!(kind, Kind::ReadBack | Kind::Shared) {
+    let adaptive_enabled = matches!(kind, Kind::ReadBack | Kind::Shared)
+        && crate::exjin::controller_mode() == crate::exjin::ControllerMode::Experimental;
+    let headroom = if adaptive_enabled {
         crate::pipeline::avail_memory_headroom()
     } else {
         None
     };
-    let base = selected_heap_size_with_pc(kind, automatic, card, crate::pieces::geometry_sizing, headroom, pc_override);
-    if pc_override.is_none()
-        && matches!(kind, Kind::ReadBack | Kind::Shared)
-        && let Some((_, rec_pc_mb)) = crate::exjin::experimental_budget_overrides()
-    {
-        return base.min((u64::from(rec_pc_mb) << 20).max(MOST));
-    }
-    base
+    let coord_cap_mb = if adaptive_enabled {
+        crate::exjin::experimental_budget_overrides().1
+    } else {
+        None
+    };
+    selected_heap_size_with_pc(
+        kind,
+        automatic,
+        card,
+        crate::pieces::geometry_sizing,
+        headroom,
+        pc_override,
+        adaptive_enabled,
+        coord_cap_mb,
+    )
 }
 
 #[cfg(test)]
@@ -215,9 +233,10 @@ fn selected_heap_size_with(
     card: Option<u64>,
     geometry: impl FnOnce() -> (u64, bool),
 ) -> u64 {
-    selected_heap_size_with_pc(kind, automatic, card, geometry, None, None)
+    selected_heap_size_with_pc(kind, automatic, card, geometry, None, None, false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn selected_heap_size_with_pc(
     kind: Kind,
     automatic: impl FnOnce() -> u64,
@@ -225,6 +244,8 @@ fn selected_heap_size_with_pc(
     geometry: impl FnOnce() -> (u64, bool),
     headroom: Option<(u64, u64)>,
     pc_override: Option<u64>,
+    adaptive_enabled: bool,
+    coord_cap_mb: Option<u32>,
 ) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
@@ -233,9 +254,17 @@ fn selected_heap_size_with_pc(
             geometry_heap_size(chunk, tight)
         }
         Kind::Card => card.unwrap_or_else(automatic),
-        // Preserve system memory heap sizing when headroom is ample; halve ReadBack/Shared under pressure.
+        // Preserve baseline system memory heap sizing in Off/Observe; adaptive ReadBack/Shared sizing requires Experimental.
         Kind::Upload | Kind::ReadBack | Kind::Shared => {
-            pc_heap_size_for(kind, automatic(), headroom, pc_override)
+            let base = pc_heap_size_for(kind, automatic(), headroom, pc_override, adaptive_enabled);
+            if pc_override.is_none()
+                && adaptive_enabled
+                && matches!(kind, Kind::ReadBack | Kind::Shared)
+                && let Some(rec_pc_mb) = coord_cap_mb
+            {
+                return base.min((u64::from(rec_pc_mb) << 20).max(MOST));
+            }
+            base
         }
     }
 }
@@ -583,7 +612,7 @@ pub(crate) fn second() {
     let video = crate::host::host().and_then(|h| h.video_memory());
     let prev = UPLOAD_SPARES.load(Ordering::Relaxed);
     let mut limit = upload_spares(give, headroom, video, prev);
-    if let Some((rec_spares, _)) = crate::exjin::experimental_budget_overrides() {
+    if let Some(rec_spares) = crate::exjin::experimental_budget_overrides().0 {
         // Tighten-only: never raise idle upload spares above the existing safety cap.
         limit = limit.min(rec_spares);
     }
@@ -1555,17 +1584,52 @@ mod tests {
 
     #[test]
     fn buffer_heap_override_preserves_placement_and_other_pools() {
+        let gib = 1 << 30;
         for (dedicated, system) in [(0, HEAP), (8 << 30, 64 << 20), (12 << 30, HEAP)] {
             let automatic = heap_size_for(dedicated);
             for (raw, mb) in [(" 32 ", 32), ("64", 64), ("128", 128)] {
                 let card = card_heap_override(raw);
                 assert_eq!(card, Some(mb << 20));
-                let size = selected_heap_size(Kind::Card, || panic!("no adapter query needed"), card);
+                let size = selected_heap_size_with_pc(
+                    Kind::Card,
+                    || panic!("no adapter query needed"),
+                    card,
+                    || unreachable!(),
+                    Some((4 * gib, 6 * gib)),
+                    None,
+                    false,
+                    None,
+                );
                 assert_eq!(size, mb << 20);
                 assert!(size >= MOST && size.is_multiple_of(STEP));
-                assert_eq!(selected_heap_size(Kind::CardTilesFixed, || unreachable!(), card), FIXED_TILE_HEAP);
+                assert_eq!(
+                    selected_heap_size_with_pc(
+                        Kind::CardTilesFixed,
+                        || unreachable!(),
+                        card,
+                        || unreachable!(),
+                        Some((4 * gib, 6 * gib)),
+                        None,
+                        false,
+                        None,
+                    ),
+                    FIXED_TILE_HEAP
+                );
+                // Non-Experimental (Off/Observe) keeps baseline sizing even under tight injected headroom.
                 for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
-                    assert_eq!(selected_heap_size(kind, || automatic, card), system);
+                    assert_eq!(
+                        selected_heap_size_with_pc(
+                            kind,
+                            || automatic,
+                            card,
+                            || unreachable!(),
+                            Some((4 * gib, 6 * gib)),
+                            None,
+                            false,
+                            Some(32),
+                        ),
+                        system
+                    );
                 }
             }
         }
@@ -1702,17 +1766,37 @@ mod tests {
         let gib = 1 << 30;
         let tight = Some((4 * gib, 6 * gib));
         let ample = Some((10 * gib, 12 * gib));
-        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, tight, None), 32 << 20);
-        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, tight, None), 32 << 20);
-        assert_eq!(pc_heap_size_for(Kind::Upload, 32 << 20, tight, None), 64 << 20);
-        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, ample, None), 64 << 20);
-        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, ample, None), 128 << 20);
-        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, None, None), 64 << 20);
+        // Off / Observe (adaptive_enabled = false): baseline sizing preserved even under tight RAM,
+        // while explicit manual override still applies in all modes.
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, tight, None, false), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, tight, None, false), 128 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Upload, 32 << 20, tight, None, false), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, tight, Some(32 << 20), false), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, ample, Some(32 << 20), false), 32 << 20);
+
+        // Experimental (adaptive_enabled = true): ReadBack/Shared halve to 32 MiB under <8 GiB headroom;
+        // Upload stays >=64 MiB; ample/unknown headroom keeps baseline.
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, tight, None, true), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, tight, None, true), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Upload, 32 << 20, tight, None, true), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, ample, None, true), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, ample, None, true), 128 << 20);
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, None, None, true), 64 << 20);
         assert_eq!(pc_heap_override("32"), Some(32 << 20));
         assert_eq!(pc_heap_override("64"), Some(64 << 20));
         assert_eq!(pc_heap_override("128"), Some(128 << 20));
         assert_eq!(pc_heap_override("16"), None);
-        assert_eq!(pc_heap_size_for(Kind::Upload, 128 << 20, ample, Some(32 << 20)), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Upload, 128 << 20, ample, Some(32 << 20), true), 32 << 20);
+
+        // selected_heap_size_with_pc ignores coordinator cap outside Experimental mode.
+        assert_eq!(
+            selected_heap_size_with_pc(Kind::Shared, || 128 << 20, None, || unreachable!(), ample, None, false, Some(32)),
+            128 << 20
+        );
+        assert_eq!(
+            selected_heap_size_with_pc(Kind::Shared, || 128 << 20, None, || unreachable!(), ample, None, true, Some(32)),
+            32 << 20
+        );
     }
 }
 

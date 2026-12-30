@@ -781,27 +781,31 @@ pub struct BudgetInput {
     pub vram_used_mb: Option<u32>,
     pub shared_budget_mb: Option<u32>,
     pub shared_used_mb: Option<u32>,
-    pub fg_reserve_mb: u32,
-    /// True when FG working buffers are already allocated and reflected in `vram_used_mb`
-    /// (prevents double-counting the reservation against remaining headroom).
-    pub fg_initialized: bool,
+    /// Remaining *unmeasured* FG reserve from [`crate::exjin::ReserveDecision::net_reserve_mb`].
+    /// Already excludes measured FG buffers reflected in `vram_used_mb`, so it is
+    /// never discarded when FG is partially initialized.
+    pub fg_net_reserve_mb: u32,
     pub ram_free_mb: Option<u32>,
     pub commit_free_mb: Option<u32>,
     pub process_commit_mb: Option<u32>,
 }
 
 /// Unified, reversible runtime budget plan emitted by [`ResourceBudgetCoordinator`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BudgetPlan {
     pub vram_headroom_mb: Option<u32>,
     pub host_headroom_mb: Option<u32>,
-    /// Recommended idle upload-heap spare cap (`0 | 1 | 2 | 4 | 8`).
-    pub recommended_upload_spares: usize,
-    /// Recommended `ReadBack`/`Shared` PC heap class in MiB (`32` or `64`).
-    pub recommended_pc_heap_mb: u32,
-    /// Whether speculative background pipeline preloads are safe to admit.
+    /// Recommended idle upload-heap spare cap (`0 | 1 | 2 | 4 | 8`), or `None`
+    /// when host headroom and usable shared-memory telemetry are both unavailable.
+    pub recommended_upload_spares: Option<usize>,
+    /// Recommended `ReadBack`/`Shared` PC heap class in MiB (`32` or `64`), or
+    /// `None` when host headroom is unavailable.
+    pub recommended_pc_heap_mb: Option<u32>,
+    /// Advisory-only speculative preload indicator. `pipeline/make.rs`'s synchronous
+    /// `PRELOAD_CHECKS` remains the authoritative RAM-floor admission gate.
     pub allow_speculative_preload: bool,
-    /// `None` when neither VRAM nor host headroom is known (never falsely `Clear` or `Emergency`).
+    /// `None` when no usable VRAM, host-headroom, or shared-budget signal is known
+    /// (never falsely `Clear` or `Emergency`).
     pub pressure: Option<PressureState>,
 }
 
@@ -820,7 +824,8 @@ impl ResourceBudgetCoordinator {
     }
 
     pub fn plan(&mut self, input: BudgetInput) -> BudgetPlan {
-        let net_fg_reserve = if input.fg_initialized { 0 } else { input.fg_reserve_mb };
+        // `fg_net_reserve_mb` already excludes measured FG allocations.
+        let net_fg_reserve = input.fg_net_reserve_mb;
         let vram_headroom_mb = match (input.vram_budget_mb, input.vram_used_mb) {
             (Some(budget), Some(used)) if budget > 0 => {
                 Some(budget.saturating_sub(net_fg_reserve).saturating_sub(used))
@@ -833,6 +838,10 @@ impl ResourceBudgetCoordinator {
             (None, Some(commit)) => Some(commit),
             (None, None) => None,
         };
+        let shared_usable = matches!(
+            (input.shared_budget_mb, input.shared_used_mb),
+            (Some(budget), Some(_)) if budget > 0
+        );
         let shared_short = matches!(
             (input.shared_budget_mb, input.shared_used_mb),
             (Some(budget), Some(used)) if budget > 0 && used > budget / 4 * 3
@@ -851,51 +860,60 @@ impl ResourceBudgetCoordinator {
         let host_low = host_headroom_mb.is_some_and(|h| h < DEFAULT_COMMIT_FLOOR_MB);
         let ram_below_floor = input.ram_free_mb.is_some_and(|r| r < DEFAULT_RAM_FLOOR_MB);
 
-        // Compute target upload spares strictly from measured signals.
-        let target_spares = if shared_short || host_headroom_mb.is_some_and(|h| h < 1_024) {
-            0
+        // Only emit spare recommendations when host headroom or usable shared telemetry exists.
+        // Never invent restrictive overrides or advance hysteresis from missing signals.
+        let target_spares = if host_headroom_mb.is_none() && !shared_usable {
+            None
+        } else if shared_short || host_headroom_mb.is_some_and(|h| h < 1_024) {
+            Some(0)
         } else if host_headroom_mb.is_some_and(|h| h < 2_048) {
-            1
+            Some(1)
         } else if host_headroom_mb.is_some_and(|h| h >= 12_288) && shared_calm {
-            8
+            Some(8)
         } else if host_headroom_mb.is_some_and(|h| h >= 8_192)
             && shared_calm
-            && vram_pct.is_some_and(|p| p <= 87)
+            && vram_pct.is_none_or(|p| p <= 87)
         {
-            4
+            Some(4)
         } else {
-            2
+            Some(2)
         };
 
         // Tightening applies immediately; recovery steps up one tier after 2 calm ticks.
-        let recommended_upload_spares = match self.last_spares {
-            None => target_spares,
-            Some(prev) if target_spares <= prev => {
-                self.calm_ticks = 0;
-                target_spares
-            }
-            Some(prev) => {
-                self.calm_ticks = self.calm_ticks.saturating_add(1);
-                if self.calm_ticks >= 2 {
-                    self.calm_ticks = 0;
-                    match prev {
-                        0 => 1.min(target_spares),
-                        1 => 2.min(target_spares),
-                        2 => 4.min(target_spares),
-                        _ => target_spares,
+        let recommended_upload_spares = match target_spares {
+            None => None,
+            Some(target) => {
+                let next = match self.last_spares {
+                    None => target,
+                    Some(prev) if target <= prev => {
+                        self.calm_ticks = 0;
+                        target
                     }
-                } else {
-                    prev
-                }
+                    Some(prev) => {
+                        self.calm_ticks = self.calm_ticks.saturating_add(1);
+                        if self.calm_ticks >= 2 {
+                            self.calm_ticks = 0;
+                            match prev {
+                                0 => 1.min(target),
+                                1 => 2.min(target),
+                                2 => 4.min(target),
+                                _ => target,
+                            }
+                        } else {
+                            prev
+                        }
+                    }
+                };
+                self.last_spares = Some(next);
+                Some(next)
             }
         };
-        self.last_spares = Some(recommended_upload_spares);
 
-        let recommended_pc_heap_mb = if host_headroom_mb.is_some_and(|h| h < 8_192) { 32 } else { 64 };
+        let recommended_pc_heap_mb = host_headroom_mb.map(|h| if h < 8_192 { 32 } else { 64 });
         let allow_speculative_preload = !ram_below_floor && !host_low;
 
-        // Unknown telemetry stays `None` (never falsely `Clear` or `Emergency`).
-        let any_known = vram_pct.is_some() || host_headroom_mb.is_some() || input.shared_used_mb.is_some();
+        // Unknown/unusable telemetry stays `None` (never falsely `Clear` or `Emergency`).
+        let any_known = vram_pct.is_some() || host_headroom_mb.is_some() || shared_usable;
         let pressure = if !any_known {
             None
         } else if host_headroom_mb.is_some_and(|h| h < 1_024)
@@ -938,44 +956,66 @@ mod coordinator_tests {
     fn coordinator_scales_across_6gb_to_24gb_and_preserves_unknown_semantics() {
         let mut c = ResourceBudgetCoordinator::new();
 
-        // All unknown -> pressure is None (never falsely Clear/Emergency), safe baseline.
+        // All unknown -> pressure & heap/spare overrides are None (never falsely Clear/Emergency or restrictive).
         let unk = c.plan(BudgetInput::default());
         assert_eq!(unk.vram_headroom_mb, None);
         assert_eq!(unk.host_headroom_mb, None);
-        assert_eq!(unk.recommended_upload_spares, 2);
-        assert_eq!(unk.recommended_pc_heap_mb, 64);
+        assert_eq!(unk.recommended_upload_spares, None);
+        assert_eq!(unk.recommended_pc_heap_mb, None);
         assert!(unk.allow_speculative_preload);
         assert_eq!(unk.pressure, None);
 
-        // Owner v0.1.12 RTX 3050 6 GB / 16 GB RAM snapshot (FG not yet initialized).
+        // Unusable zero budget or shared_used without shared_budget must still stay unknown.
+        let unusable = c.plan(BudgetInput {
+            vram_budget_mb: Some(0),
+            vram_used_mb: Some(4_000),
+            shared_budget_mb: None,
+            shared_used_mb: Some(1_233),
+            fg_net_reserve_mb: 200,
+            ..BudgetInput::default()
+        });
+        assert_eq!(unusable.pressure, None);
+        assert_eq!(unusable.recommended_upload_spares, None);
+        assert_eq!(unusable.recommended_pc_heap_mb, None);
+
+        // VRAM-only telemetry reports VRAM pressure without fabricating host overrides.
+        let vram_only = c.plan(BudgetInput {
+            vram_budget_mb: Some(6_000),
+            vram_used_mb: Some(5_000),
+            ..BudgetInput::default()
+        });
+        assert_eq!(vram_only.pressure, Some(PressureState::Warm));
+        assert_eq!(vram_only.recommended_upload_spares, None);
+        assert_eq!(vram_only.recommended_pc_heap_mb, None);
+
+        // Owner v0.1.12 RTX 3050 6 GB / 16 GB RAM snapshot (full unmeasured FG net reserve).
         let laptop = c.plan(BudgetInput {
             vram_budget_mb: Some(5_233),
             vram_used_mb: Some(4_950),
             shared_budget_mb: Some(8_192),
             shared_used_mb: Some(1_233),
-            fg_reserve_mb: 283,
-            fg_initialized: false,
+            fg_net_reserve_mb: 283,
             ram_free_mb: Some(643),
             commit_free_mb: Some(2_875),
             process_commit_mb: Some(16_780),
         });
         assert_eq!(laptop.vram_headroom_mb, Some(0));
-        assert_eq!(laptop.recommended_upload_spares, 0);
-        assert_eq!(laptop.recommended_pc_heap_mb, 32);
+        assert_eq!(laptop.recommended_upload_spares, Some(0));
+        assert_eq!(laptop.recommended_pc_heap_mb, Some(32));
         assert!(!laptop.allow_speculative_preload);
         assert_eq!(laptop.pressure, Some(PressureState::Emergency));
 
-        // Same VRAM with fg_initialized=true must NOT double-count fg_reserve_mb!
+        // Partial FG initialization (e.g. gross=283, already_measured=200 => net_reserve=83):
+        // Coordinator retains the exact 83 MiB unmeasured demand (neither 0 nor 283).
         let mut c2 = ResourceBudgetCoordinator::new();
-        let no_double = c2.plan(BudgetInput {
+        let partial_fg = c2.plan(BudgetInput {
             vram_budget_mb: Some(5_233),
-            vram_used_mb: Some(4_950),
-            fg_reserve_mb: 283,
-            fg_initialized: true,
+            vram_used_mb: Some(5_000),
+            fg_net_reserve_mb: 83,
             ..BudgetInput::default()
         });
-        assert_eq!(no_double.vram_headroom_mb, Some(283));
-        assert_eq!(no_double.pressure, Some(PressureState::High));
+        assert_eq!(partial_fg.vram_headroom_mb, Some(150));
+        assert_eq!(partial_fg.pressure, Some(PressureState::Critical));
 
         // Gradual recovery from 0 -> 1 -> 2 -> 4 -> 8 (never jumps 0 -> 8 in one tick).
         let ample = BudgetInput {
@@ -983,22 +1023,23 @@ mod coordinator_tests {
             vram_used_mb: Some(10_500),
             shared_budget_mb: Some(16_384),
             shared_used_mb: Some(800),
-            fg_reserve_mb: 400,
-            fg_initialized: false,
+            fg_net_reserve_mb: 400,
             ram_free_mb: Some(18_000),
             commit_free_mb: Some(20_000),
             process_commit_mb: Some(9_000),
         };
-        assert_eq!(c.plan(ample).recommended_upload_spares, 0);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 1);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 1);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 2);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 2);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 4);
-        assert_eq!(c.plan(ample).recommended_upload_spares, 4);
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(0)); // calm 1
+        // Unknown sample in between must NOT advance calm_ticks or overwrite last_spares.
+        assert_eq!(c.plan(BudgetInput::default()).recommended_upload_spares, None);
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(1)); // calm 2 -> step 0->1
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(1));
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(2));
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(2));
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(4));
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(4));
         let settled = c.plan(ample);
-        assert_eq!(settled.recommended_upload_spares, 8);
-        assert_eq!(settled.recommended_pc_heap_mb, 64);
+        assert_eq!(settled.recommended_upload_spares, Some(8));
+        assert_eq!(settled.recommended_pc_heap_mb, Some(64));
         assert!(settled.allow_speculative_preload);
         assert_eq!(settled.pressure, Some(PressureState::Clear));
     }

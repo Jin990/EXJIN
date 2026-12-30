@@ -576,20 +576,23 @@ fn merge_raw_batch_reuse(
 }
 
 /// Epoch-stamped double-buffered GPU span queue:
-/// - Producers load `active_epoch`, lock `slots[epoch & 1]`, **verify
+/// - Producers load `active_epoch`, try-lock `slots[epoch & 1]`, **verify
 ///   `guard.epoch == epoch`**, and append in O(1) (never sorting/compacting under lock).
-///   If the consumer flipped epochs while a producer was paused, the producer
-///   retries the new active epoch once or counts a contention drop — it can never
-///   contaminate a drained or wrong window.
-/// - The single Pulse consumer advances `active_epoch`, stamps the new active slot,
-///   swaps out the drained slot's `Vec` using a recycled buffer (no repeated
-///   reallocation), drops every lock, and sorts/merges strictly off-lock.
+///   If the consumer flipped epochs while a producer was paused or swapping the slot,
+///   the producer retries the latest active epoch once (bounded, non-blocking) and
+///   otherwise increments `contention_drops` lock-free.
+/// - Consumer drains serialize via non-blocking `drain_lock.try_lock()`, stamp (and
+///   clear if stale) the incoming slot **before** publishing `active_epoch`, swap out
+///   the drained slot's `Vec` using a recycled buffer, drop every lock, and sort/merge
+///   strictly off-lock. Per-slot `stale_mask` bits remain set until each slot is
+///   actually locked and cleared.
 pub struct DoubleBufferedSpanQueue {
     active_epoch: std::sync::atomic::AtomicU64,
     slots: [std::sync::Mutex<GpuIntervalMerger>; 2],
     recycle: std::sync::Mutex<Vec<(u64, u64)>>,
+    drain_lock: std::sync::Mutex<()>,
     contention_drops: std::sync::atomic::AtomicU64,
-    stale: std::sync::atomic::AtomicBool,
+    stale_mask: std::sync::atomic::AtomicU8,
 }
 
 impl DoubleBufferedSpanQueue {
@@ -602,8 +605,9 @@ impl DoubleBufferedSpanQueue {
             active_epoch: std::sync::atomic::AtomicU64::new(0),
             slots: [std::sync::Mutex::new(s0), std::sync::Mutex::new(s1)],
             recycle: std::sync::Mutex::new(Vec::new()),
+            drain_lock: std::sync::Mutex::new(()),
             contention_drops: std::sync::atomic::AtomicU64::new(0),
-            stale: std::sync::atomic::AtomicBool::new(false),
+            stale_mask: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
@@ -625,42 +629,71 @@ impl DoubleBufferedSpanQueue {
                 guard.push_at(start_tick, end_tick, frame);
                 return;
             }
-            // Consumer flipped and re-stamped this slot while we paused: do NOT contaminate!
             drop(guard);
-            if allow_retry {
-                let latest = self.active_epoch.load(Ordering::Acquire);
-                if latest != epoch {
-                    self.push_for_epoch(latest, start_tick, end_tick, frame, false);
-                    return;
-                }
+        }
+        // Retry once if the consumer flipped epochs while we paused or held the slot.
+        if allow_retry {
+            let latest = self.active_epoch.load(Ordering::Acquire);
+            if latest != epoch {
+                self.push_for_epoch(latest, start_tick, end_tick, frame, false);
+                return;
             }
         }
         self.contention_drops.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Advances the active epoch, swaps out the previous epoch's raw spans using
-    /// a recycled buffer, and merges completely outside every lock.
+    /// Advances the active epoch after stamping the incoming slot, swaps out the
+    /// previous epoch's raw spans using a recycled buffer, and merges off-lock.
     pub fn drain_window(&self, frames: u64, frequency_hz: u64) -> (GpuSpanWindow, u64) {
         use std::sync::atomic::Ordering;
-        let contention = self.contention_drops.swap(0, Ordering::Relaxed);
-        let old_epoch = self.active_epoch.fetch_add(1, Ordering::AcqRel);
-        let new_epoch = old_epoch + 1;
+        let Ok(_drain_guard) = self.drain_lock.try_lock() else {
+            return (
+                GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
+                0,
+            );
+        };
+
+        let old_epoch = self.active_epoch.load(Ordering::Acquire);
+        let new_epoch = old_epoch.wrapping_add(1);
         let old_idx = (old_epoch & 1) as usize;
         let new_idx = (new_epoch & 1) as usize;
+        let old_bit = 1u8 << old_idx;
+        let new_bit = 1u8 << new_idx;
 
-        // Stamp the newly active slot before any producer flips into it (bounded retries).
-        let mut stamped_new = false;
+        // 1. Acquire and stamp the incoming slot BEFORE publishing `new_epoch`.
+        //    If stamping fails, leave `active_epoch` at `old_epoch` so producers
+        //    continue cleanly without hitting an unstamped slot.
+        let mut next_guard = None;
         for attempt in 0..8 {
-            if let Ok(mut next_guard) = self.slots[new_idx].try_lock() {
-                next_guard.epoch = new_epoch;
-                stamped_new = true;
+            if let Ok(guard) = self.slots[new_idx].try_lock() {
+                next_guard = Some(guard);
                 break;
             }
             if attempt < 7 {
                 std::thread::yield_now();
             }
         }
+        let Some(mut next_guard) = next_guard else {
+            self.stale_mask.fetch_or(old_bit | new_bit, Ordering::Release);
+            let contention = self.contention_drops.swap(0, Ordering::Relaxed);
+            return (
+                GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
+                contention,
+            );
+        };
 
+        let mut recovered_stale = false;
+        if self.stale_mask.load(Ordering::Acquire) & new_bit != 0 {
+            next_guard.clear();
+            self.stale_mask.fetch_and(!new_bit, Ordering::AcqRel);
+            recovered_stale = true;
+        }
+        next_guard.epoch = new_epoch;
+        // Publish `new_epoch` while holding `next_guard` so there is zero unstamped gap.
+        self.active_epoch.store(new_epoch, Ordering::Release);
+        drop(next_guard);
+
+        // 2. Acquire and drain the previous slot (bounded retries).
         let mut acquired = None;
         for attempt in 0..8 {
             if let Ok(guard) = self.slots[old_idx].try_lock() {
@@ -671,24 +704,20 @@ impl DoubleBufferedSpanQueue {
                 std::thread::yield_now();
             }
         }
-
-        let (Some(mut guard), true) = (acquired, stamped_new) else {
-            self.stale.store(true, Ordering::Release);
+        let contention = self.contention_drops.swap(0, Ordering::Relaxed);
+        let Some(mut guard) = acquired else {
+            // Keep `old_bit` set until `old_idx` is actually locked and cleared.
+            self.stale_mask.fetch_or(old_bit, Ordering::Release);
             return (
                 GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
                 contention,
             );
         };
 
-        if self.stale.swap(false, Ordering::AcqRel) {
+        if self.stale_mask.load(Ordering::Acquire) & old_bit != 0 {
             guard.clear();
-            // Advance this slot's epoch past current so late producers cannot write into it.
-            guard.epoch = new_epoch.saturating_add(1);
-            drop(guard);
-            if let Ok(mut other) = self.slots[new_idx].try_lock() {
-                other.clear();
-                other.epoch = new_epoch;
-            }
+            guard.epoch = new_epoch.wrapping_add(1);
+            self.stale_mask.fetch_and(!old_bit, Ordering::AcqRel);
             return (
                 GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
                 contention,
@@ -701,12 +730,12 @@ impl DoubleBufferedSpanQueue {
             .unwrap_or_else(|e| e.into_inner());
         let batch = guard.take_raw(&mut recycle);
         // Mark drained slot with next future epoch so any late producer with `old_epoch` refuses it.
-        guard.epoch = new_epoch.saturating_add(1);
+        guard.epoch = new_epoch.wrapping_add(1);
         drop(guard);
         let (mut window, returned_buf) = merge_raw_batch_reuse(batch, frames, frequency_hz);
         *recycle = returned_buf;
         drop(recycle);
-        if contention > 0 {
+        if contention > 0 || recovered_stale {
             window.incomplete = true;
         }
         (window, contention)
@@ -715,6 +744,11 @@ impl DoubleBufferedSpanQueue {
     #[cfg(test)]
     fn current_epoch(&self) -> u64 {
         self.active_epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn stale_bits(&self) -> u8 {
+        self.stale_mask.load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -785,14 +819,13 @@ mod merger_tests {
         let paused_epoch = q.current_epoch();
         q.push_at(10_000_000, 30_000_000, 10);
 
-        // Consumer flips epoch 0 -> 1 and drains slot 0 (which is now stamped epoch 2).
+        // Consumer flips epoch 0 -> 1 and drains slot 0 (now stamped epoch 2).
         let (w1, d1) = q.drain_window(1, hz);
         assert_eq!(d1, 0);
         assert!(!w1.incomplete);
         assert!((w1.busy_ms.unwrap() - 20.0).abs() < 0.001);
 
         // Paused producer wakes with stale epoch 0 and MUST NOT write into slot 0 (epoch 2).
-        // With allow_retry=false it counts a contention drop; slot 0 stays completely clean.
         q.push_for_epoch(paused_epoch, 99_000_000, 199_000_000, 999, false);
         let (w2, d2) = q.drain_window(1, hz);
         assert_eq!(w2.span_count, 0);
@@ -810,6 +843,38 @@ mod merger_tests {
     }
 
     #[test]
+    fn double_buffered_span_queue_failed_stamp_keeps_epoch_and_clears_stale_per_slot() {
+        let hz = 1_000_000_000;
+        let q = DoubleBufferedSpanQueue::new(64);
+        q.push_at(10_000_000, 20_000_000, 1);
+
+        // Hold incoming slot 1: drain MUST NOT flip active_epoch away from 0,
+        // and must mark both slots stale until each is actually locked and cleared.
+        {
+            let _held = q.lock_slot(1);
+            let (missed, d) = q.drain_window(1, hz);
+            assert_eq!(d, 0);
+            assert_eq!(missed.busy_ms, None);
+            assert!(missed.incomplete);
+            assert_eq!(q.current_epoch(), 0);
+            assert_eq!(q.stale_bits(), 0b11);
+        }
+
+        // Next drain acquires & clears slot 1 (bit 1) AND acquires & clears slot 0 (bit 0).
+        let (rec, _) = q.drain_window(1, hz);
+        assert_eq!(rec.busy_ms, None);
+        assert!(rec.incomplete);
+        assert_eq!(q.stale_bits(), 0);
+
+        // Subsequent clean window succeeds with no stale bleed.
+        q.push_at(0, 12_000_000, 5);
+        let (clean, d) = q.drain_window(1, hz);
+        assert_eq!(d, 0);
+        assert!(!clean.incomplete);
+        assert!((clean.busy_ms.unwrap() - 12.0).abs() < 0.001);
+    }
+
+    #[test]
     fn double_buffered_span_queue_flips_off_lock_and_recovers_from_stale_drain() {
         let hz = 1_000_000_000;
         let q = DoubleBufferedSpanQueue::new(1_024);
@@ -822,7 +887,8 @@ mod merger_tests {
         assert_eq!((w.min_frame, w.max_frame), (Some(10), Some(12)));
         assert!((w.busy_ms.unwrap() - 20.0).abs() < 0.001);
 
-        // Hold active slot (now slot 1): push counts contention, drain marks stale.
+        // Hold old slot (slot 1): push counts contention; drain stamps slot 0, flips to epoch 2,
+        // and leaves bit 1 set until slot 1 is actually locked and cleared.
         {
             let _held = q.lock_slot(1);
             q.push_at(1_000_000, 2_000_000, 20);
@@ -830,10 +896,22 @@ mod merger_tests {
             assert_eq!(missed.busy_ms, None);
             assert!(missed.incomplete);
             assert_eq!(drops, 1);
+            assert_eq!(q.stale_bits() & 0b10, 0b10);
+            assert_eq!(q.current_epoch(), 2);
         }
-        let (stale, _) = q.drain_window(1, hz);
-        assert_eq!(stale.busy_ms, None);
-        assert!(stale.incomplete);
+        // Hold slot 1 a second time: stale bit 1 must STILL remain set until cleared!
+        {
+            let _held = q.lock_slot(1);
+            let (still_stale, _) = q.drain_window(1, hz);
+            assert!(still_stale.incomplete);
+            assert_eq!(q.stale_bits() & 0b10, 0b10);
+        }
+        // Release slot 1: recovery drains & clears stale bit(s).
+        let (rec1, _) = q.drain_window(1, hz);
+        assert!(rec1.incomplete);
+        let (rec2, _) = q.drain_window(1, hz);
+        assert!(rec2.incomplete || q.stale_bits() == 0);
+        assert_eq!(q.stale_bits(), 0);
 
         q.push_at(0, 10_000_000, 30);
         let (clean, drops) = q.drain_window(1, hz);
