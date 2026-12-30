@@ -1,16 +1,49 @@
 # EXJIN
 
-[![Latest public release](https://img.shields.io/github/v/release/Jin990/EXJIN?label=public%20release)](https://github.com/Jin990/EXJIN/releases/latest) [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](https://github.com/Jin990/EXJIN/releases) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE) [![v0.1.11 candidate CI passed](https://img.shields.io/badge/v0.1.11%20candidate%20CI-passed-green)](#v0111-beta--frame-pacing--streaming-reliability)
+[![Latest public release](https://img.shields.io/github/v/release/Jin990/EXJIN?label=public%20release)](https://github.com/Jin990/EXJIN/releases/latest) [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](https://github.com/Jin990/EXJIN/releases) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-[Download EXJIN v0.1.11 Beta](https://github.com/Jin990/EXJIN/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
+[Download EXJIN v0.1.12](https://github.com/Jin990/EXJIN/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
 
 EXJIN is an experimental open-source PC compatibility layer and launcher that began with VODKA v0.9.2 by **skuza and the original contributors**. Since then, EXJIN has gradually evolved through its own launcher interface, graphics controls, streaming and rendering improvements, FPS and frame-pacing investigations, memory management and VRAM optimization. The goal is consistent visual quality and playable performance across budget and high-end hardware, including 6 GB VRAM GPUs. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
+## v0.1.12 — Runtime & Reliability Update
+
+**Published Windows release · experimental qualification ongoing (30 December 2026).** [Download installer or portable ZIP](https://github.com/Jin990/EXJIN/releases/tag/v0.1.12).
+
+The revised integration build `f18550a326ae7c679cc79ef493ec73c1160c42b7` passed its consolidated [validation workflow](https://github.com/ss-kit/EXJIN-Test/actions/runs/52728476401) (private development repository). Owner diagnostics identify both launcher and runtime as build `f18550a326ae-20261230102900`.
+
+### Highlights of the tested revision
+
+- Improved experimental memory budgeting, heap recovery and frame-generation resource accounting.
+- Independent telemetry windows, improved GPU timing diagnostics and clearer memory reporting.
+- Resolution-aware lens-flare correction and settings-lock reliability fix; not a general bloom intensity control.
+- Startup update notification, per-version dismissal and Update & Restart implementation; end-to-end qualification remains pending.
+- Compatible cache reuse and existing graphics settings retained during the owner's update. Adaptive streaming remains partly advisory.
+
+### Owner gameplay test — 30 December 2026
+
+A seven-minute Windows 11 playtest on an RTX 3050 Laptop 6 GB, Intel Core i5-13420H and 16 GB DDR5 RAM used Series S at 1080p, DLSS Performance, XeSS 2×, Reflex Boost, 80% draw distance and texture detail one level down.
+
+| Observation | Result |
+| --- | --- |
+| Native FPS during driving | Typically 14–19, with brief dips to 12 |
+| Lighter scenes | Runtime logged approximately 22 native FPS and 44 displayed pictures/s |
+| Dedicated VRAM (owner overlay) | Approximately 4.9–5.1 GB |
+| Graphics and perceived smoothness | Decent visuals; no noticeable stutter reported during this drive |
+| Shader preparation | Completed successfully |
+| Demand pipeline stalls | Zero reported in captured gameplay windows |
+
+The session ended from the launcher without a reported Play failure. This is encouraging single-device evidence, not a controlled performance benchmark. Frame times, RAM pressure, distant vegetation and glare remain optimization priorities. GPU execution timing is incomplete and the adaptive policy was Observe; no guaranteed FPS uplift is claimed.
+
+### Release integrity and source provenance
+
+The public release contains `EXJIN-Setup.exe`, `exjin-win64.zip` and `SHA256SUMS.txt`. GitHub reports SHA-256 digests for all three assets; their correspondence to the revised candidate and the contents of the checksum manifest have not yet been independently verified. The public tag points to `6aafeda13ae04acd7b1643ce33ea6aeeeecda467`, not the tested revision above. Exact corresponding source and build inputs must be made available and verified before claiming source-to-binary equivalence. GitHub regular-release status does not imply stable hardware qualification.
+
 ## v0.1.11 Beta — Frame Pacing & Streaming Reliability
 
-**Published Windows beta · GitHub Latest · experimental, not stable (30 December 2026).** The published installer, portable ZIP and checksum file all match the successful integration build `2db9b95ec0fd-20261229201605` at revision `2db9b95ec0fde8de07d8e362401143b724092fb6`. All four validation jobs passed, the Windows launcher UI suite passed 559 tests, the isolated installer was tested, and all 184 packaged/installed original replacement shaders were verified. Hosted tests are not physical GPU qualification. The Windows WARP software-shader diagnostic still reproduces `c0000005`.
+**Historical Windows beta · experimental, not stable (30 December 2026).** The published installer, portable ZIP and checksum file all match the successful integration build `2db9b95ec0fd-20261229201605` at revision `2db9b95ec0fde8de07d8e362401143b724092fb6`. All four validation jobs passed, the Windows launcher UI suite passed 559 tests, the isolated installer was tested, and all 184 packaged/installed original replacement shaders were verified. Hosted tests are not physical GPU qualification. The Windows WARP software-shader diagnostic still reproduces `c0000005`.
 
 ### Changes in the candidate
 
@@ -52,7 +85,7 @@ Download from [v0.1.11 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.1
 
 ## v0.1.10 Beta — Runtime & Launcher Reliability
 
-**Published Windows beta · experimental, not stable.** GitHub marks v0.1.10 as a regular release; v0.1.11 supersedes it as Latest.
+**Published Windows beta · experimental, not stable.** GitHub marks v0.1.10 as a regular release; v0.1.12 is the newer public release.
 
 The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by the successful candidate workflow for build `90ac5e8cf0ab-20261229171925`. The candidate passed offline policy/launcher preflight, native launcher, Linux portable and Windows validation jobs, including the original 184 packaged replacement shader checks. This is automated validation, not a physical GPU benchmark.
 
