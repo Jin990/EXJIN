@@ -380,12 +380,13 @@ fn limit_now(wanted: u8) -> u32 {
     sl_limit_us(limit, wanted != Mode::Off as u8, crate::frame::interval_us(), generated_each)
 }
 
-/// Whether `LARP_SL_REFLEX_LIMIT` is configured to own frame pacing when Reflex is active.
-pub(crate) fn sl_limit_configured() -> bool {
+/// Whether `LARP_SL_REFLEX_LIMIT` is configured *and* Reflex is currently enabled
+/// (Streamline ignores the limit while Reflex mode is Off).
+pub(crate) fn sl_limit_active() -> bool {
     static CONFIGURED: OnceLock<bool> = OnceLock::new();
     *CONFIGURED.get_or_init(|| {
         parse_limit(&std::env::var("LARP_SL_REFLEX_LIMIT").unwrap_or_default()) != Limit::Off
-    })
+    }) && wanted_now() != Mode::Off as u8
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

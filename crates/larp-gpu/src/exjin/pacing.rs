@@ -170,6 +170,13 @@ pub fn resolve_pacing_controls(
                     swapchain_buffers_hint: None,
                     effective: "adaptive_hold_yielded",
                 }
+            } else if !base_adaptive {
+                PacingControls {
+                    allow_adaptive_flip: false,
+                    allow_present_gate: base_gate,
+                    swapchain_buffers_hint: None,
+                    effective: "adaptive_base_off",
+                }
             } else {
                 PacingControls {
                     allow_adaptive_flip: true,
@@ -710,7 +717,10 @@ mod tests {
         let sup = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, true, true);
         assert!(!sup.allow_adaptive_flip);
         assert_eq!(sup.effective, "adaptive_hold_yielded");
-        let ok = resolve_pacing_controls(FramePacingMode::Adaptive, false, true, false, false, false, true);
+        let base_off = resolve_pacing_controls(FramePacingMode::Adaptive, false, true, false, false, false, true);
+        assert!(!base_off.allow_adaptive_flip);
+        assert_eq!(base_off.effective, "adaptive_base_off");
+        let ok = resolve_pacing_controls(FramePacingMode::Adaptive, true, true, false, false, false, true);
         assert!(ok.allow_adaptive_flip);
         assert_eq!(ok.effective, "adaptive_balanced");
     }

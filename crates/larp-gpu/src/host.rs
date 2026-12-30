@@ -22033,15 +22033,19 @@ fn buffers() -> u32 {
             if env.as_deref().is_some_and(|v| !v.trim().is_empty()) {
                 return parse_swapchain_buffers(env.as_deref());
             }
+            let fg_requested = crate::xefg::on() || crate::dlssfg::fsr_wanted();
             let ctrl = crate::exjin::resolve_pacing_controls(
                 crate::exjin::frame_pacing_mode(),
                 true,
                 true,
-                false,
+                fg_requested,
                 false,
                 false,
                 crate::exjin::telemetry_enabled(),
             );
+            if fg_requested {
+                return ASKED_BY_DEFAULT;
+            }
             ctrl.swapchain_buffers_hint
                 .map_or(ASKED_BY_DEFAULT, |n| n.clamp(2, 4))
         })

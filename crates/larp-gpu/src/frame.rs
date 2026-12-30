@@ -773,7 +773,7 @@ pub(crate) extern "system" fn wait(
             || crate::xefg::presents()
             || crate::dlssfg::OBSERVED.generating()
     );
-    let sl_limit = kind == FLIP && crate::reflex::sl_limit_configured();
+    let sl_limit = kind == FLIP && crate::reflex::sl_limit_active();
     let fp_controls = crate::exjin::resolve_pacing_controls(
         crate::exjin::frame_pacing_mode(),
         base_adaptive,
