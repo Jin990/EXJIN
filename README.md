@@ -8,6 +8,27 @@ EXJIN is an experimental open-source PC compatibility layer and launcher that be
 
 **License:** [GPL-3.0-or-later](LICENSE). The original source and notices are preserved in the [upstream snapshot](https://github.com/Jin990/EXJIN/tree/vodka-v0.9.2-original). Changes are available in this repository. Original credits and third-party licenses remain applicable.
 
+## v0.1.13 Beta — Performance & Memory Update
+
+**Validated build candidate; public release and physical GPU qualification pending.**
+
+The integration revision `a7d65c217ed160aeb4b1eebd44da515a46cb2a9f` passed [consolidated validation](https://github.com/ss-kit/EXJIN-Test/actions/runs/52768266887) in the private development repository.
+
+- Experimental tighten-only memory caps, measured headroom and net frame-generation reserve accounting; baseline heap policy retained in Off/Observe.
+- Improved non-blocking GPU span collection and deduplicated shader-cache distrust warnings; unchanged cache keys and bundled shaders.
+- Improved hardware advisor evidence labels, cache status, update modal locking and local mod import safeguards.
+- Deadline streaming planner and pacing advice remain advisory; bloom/glare intensity and weather/time controls remain unavailable.
+
+| Automated validation | Result |
+| --- | --- |
+| Offline policy and launcher preflight | Passed |
+| Windows runtime, launcher and packaging job | Passed |
+| Linux portable | Passed |
+| Native launcher | Passed |
+| Draft release | Skipped |
+
+Hosted validation is not physical GPU qualification. No v0.1.13 matched gameplay results have been verified for this documentation update; earlier owner results below remain version-specific. No guaranteed FPS or VRAM improvement is claimed. Publish only after matching the release assets and checksums to the tested revision and making corresponding source and build inputs publicly available.
+
 ## v0.1.12 — Runtime & Reliability Update
 
 **Published Windows release · experimental qualification ongoing (30 December 2026).** [Download installer or portable ZIP](https://github.com/Jin990/EXJIN/releases/tag/v0.1.12).
