@@ -22535,7 +22535,7 @@ impl Meter {
                     crate::ram::memory().map(|m| (m.free, m.commit_free))
                 });
                 crate::exjin::register_process_memory_provider(crate::ram::process_checked);
-                crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool);
+                crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool_count);
                 crate::exjin::register_queue_freq_provider(|q| {
                     host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
                 });

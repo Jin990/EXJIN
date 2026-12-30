@@ -41,12 +41,13 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use cadence::{
-    CadenceReport, CadenceSample, CadenceTracker, GpuIntervalMerger, GpuTimestampRing, PredictionMode,
+    CadenceReport, CadenceSample, CadenceTracker, DEFAULT_SPAN_CAP, GpuIntervalMerger, GpuSpanWindow,
+    GpuTimestampRing, PredictionMode,
 };
 pub use memory_policy::{
     MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample, PressureState, ResidencyZone,
@@ -216,7 +217,7 @@ pub type HostMemoryFn = fn() -> Option<(u64, u64)>;
 
 static HOST_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
 static PROCESS_MEM_FN: OnceLock<HostMemoryFn> = OnceLock::new();
-static TRIM_READ_POOL_FN: OnceLock<fn()> = OnceLock::new();
+static TRIM_READ_POOL_FN: OnceLock<fn() -> usize> = OnceLock::new();
 
 pub fn register_host_memory_provider(provider: HostMemoryFn) {
     let _ = HOST_MEM_FN.set(provider);
@@ -228,9 +229,10 @@ pub fn register_process_memory_provider(provider: HostMemoryFn) {
     let _ = PROCESS_MEM_FN.set(provider);
 }
 
-/// Registers a bounded, lock-safe read-pool trim callback invoked only in
-/// `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals memory pressure.
-pub fn register_trim_read_pool(trim_fn: fn()) {
+/// Registers a bounded, lock-safe read-pool trim callback returning the number
+/// of idle blocks actually released (`0` on contention or no work). Invoked only
+/// in `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals pressure.
+pub fn register_trim_read_pool(trim_fn: fn() -> usize) {
     let _ = TRIM_READ_POOL_FN.set(trim_fn);
 }
 
@@ -239,35 +241,54 @@ pub type QueueFreqFn = fn(usize) -> Option<u64>;
 
 static QUEUE_FREQ_FN: OnceLock<QueueFreqFn> = OnceLock::new();
 static GPU_SPANS: [OnceLock<Mutex<GpuIntervalMerger>>; 2] = [OnceLock::new(), OnceLock::new()];
+static GPU_SPAN_CONTENTION_DROPS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// Set when a window drain fails `try_lock()`, so the next window discards stale
+/// accumulated spans rather than silently blending two windows together.
+static GPU_SPAN_STALE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 pub fn register_queue_freq_provider(provider: QueueFreqFn) {
     let _ = QUEUE_FREQ_FN.set(provider);
 }
 
 /// Records one landed command-list timestamp span `[start_ticks, end_ticks]`
-/// on host queue `queue` (`0 = graphics`, `1 = compute`). Never blocks flight landing.
-pub fn record_gpu_exec_span(queue: usize, start_ticks: u64, end_ticks: u64) {
+/// on host queue `queue` (`0 = graphics`, `1 = compute`) tagged with engine `frame`.
+/// Never blocks flight landing; contention drops are counted lock-free.
+pub fn record_gpu_exec_span(queue: usize, start_ticks: u64, end_ticks: u64, frame: u64) {
     if queue >= GPU_SPANS.len() || !gpu_exec_enabled() {
         return;
     }
-    record_gpu_exec_span_inner(queue, start_ticks, end_ticks);
+    record_gpu_exec_span_inner(queue, start_ticks, end_ticks, frame);
 }
 
-fn record_gpu_exec_span_inner(queue: usize, start_ticks: u64, end_ticks: u64) {
-    let mutex = GPU_SPANS[queue].get_or_init(|| Mutex::new(GpuIntervalMerger::new(2_048)));
-    if let Ok(mut guard) = mutex.try_lock() {
-        guard.push(start_ticks, end_ticks);
+fn record_gpu_exec_span_inner(queue: usize, start_ticks: u64, end_ticks: u64, frame: u64) {
+    let mutex = GPU_SPANS[queue].get_or_init(|| Mutex::new(GpuIntervalMerger::new(DEFAULT_SPAN_CAP)));
+    match mutex.try_lock() {
+        Ok(mut guard) => guard.push_at(start_ticks, end_ticks, frame),
+        Err(_) => {
+            GPU_SPAN_CONTENTION_DROPS[queue].fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
-fn drain_gpu_exec_ms(queue: usize, frames: u64, hz: u64) -> (Option<f64>, u64) {
+fn drain_gpu_exec_window(queue: usize, frames: u64, hz: u64) -> (GpuSpanWindow, u64) {
+    let contention = GPU_SPAN_CONTENTION_DROPS.get(queue).map_or(0, |c| c.swap(0, Ordering::Relaxed));
     let Some(mutex) = GPU_SPANS.get(queue).and_then(OnceLock::get) else {
-        return (None, 0);
+        return (GpuSpanWindow { incomplete: contention > 0, ..GpuSpanWindow::default() }, contention);
     };
     let Ok(mut guard) = mutex.try_lock() else {
-        return (None, 0);
+        GPU_SPAN_STALE[queue].store(true, Ordering::Release);
+        return (GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() }, contention);
     };
-    guard.drain_busy_ms(frames, hz)
+    if GPU_SPAN_STALE[queue].swap(false, Ordering::AcqRel) {
+        // Previous window missed its drain lock; discard blended stale spans explicitly.
+        guard.clear();
+        return (GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() }, contention);
+    }
+    let mut w = guard.drain_window(frames, hz);
+    if contention > 0 {
+        w.incomplete = true;
+    }
+    (w, contention)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,7 +335,6 @@ struct PublishedReserve {
 static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
 static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
 static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
-static LAST_FG_MULT: AtomicU32 = AtomicU32::new(1);
 static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_STALLS: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_MAX_MS: AtomicU64 = AtomicU64::new(0);
@@ -464,7 +484,6 @@ pub fn evaluate_adaptive_reserve(snap: VramSnapshot, fg: FgState) -> Option<Rese
         backend: backend_name(fg.backend),
         shared_used_mb: snap.shared_used_mb,
     };
-    LAST_FG_MULT.store(decision.effective_multiplier.max(1), Ordering::Relaxed);
     Some(decision)
 }
 
@@ -533,10 +552,6 @@ fn pulse_producer() -> &'static PulseProducer {
                 let mut processor = PulseProcessor::new(topo, 0, mode, report_every);
                 let mut mem_ctrl = MemoryPolicyController::new(MemoryConfig::default());
                 let stream_ctrl = StreamController::new(StreamConfig::default());
-                let mut cadence = CadenceTracker::new(
-                    telemetry::DEFAULT_CAPACITY,
-                    PredictionMode::parse(std::env::var("EXJIN_PREDICTION").ok().as_deref()),
-                );
                 let mut last_mem = HostMemorySnapshot::default();
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
                 let mut queue_hz: [u64; 2] = [0; 2];
@@ -591,19 +606,11 @@ fn pulse_producer() -> &'static PulseProducer {
                             if s.commit_free_mb.is_none() {
                                 s.commit_free_mb = last_mem.commit_free_mb;
                             }
-                            let fg_mult = LAST_FG_MULT.load(Ordering::Relaxed).clamp(1, 4) as u8;
-                            cadence.push(CadenceSample {
-                                native_dt_us: s.dt_us,
-                                displayed_count: fg_mult,
-                                measured_latency_us: None,
-                                gpu_time_us: None, // A wait duration is not a GPU execution-time measurement.
-                            });
                             PulseMsg::Frame(s)
                         }
                         other => other,
                     };
                     if let Some(report) = processor.handle(enriched) {
-                        let cad = cadence.summarize();
                         if let Some(freq_fn) = QUEUE_FREQ_FN.get() {
                             for (q, slot) in queue_hz.iter_mut().enumerate() {
                                 if *slot == 0 {
@@ -612,9 +619,26 @@ fn pulse_producer() -> &'static PulseProducer {
                             }
                         }
                         let window_frames = report.summary.frames as u64;
-                        let (gpu_exec_ms, gfx_dropped) = drain_gpu_exec_ms(0, window_frames, queue_hz[0]);
-                        let (compute_exec_ms, cmp_dropped) = drain_gpu_exec_ms(1, window_frames, queue_hz[1]);
-                        let gpu_exec_dropped_spans = gfx_dropped.saturating_add(cmp_dropped);
+                        let (gfx_win, gfx_contention) = drain_gpu_exec_window(0, window_frames, queue_hz[0]);
+                        let (cmp_win, cmp_contention) = drain_gpu_exec_window(1, window_frames, queue_hz[1]);
+                        let gpu_exec_contention_drops = gfx_contention.saturating_add(cmp_contention);
+                        let gpu_exec_dropped_spans = gfx_win
+                            .overflow_drops
+                            .saturating_add(cmp_win.overflow_drops)
+                            .saturating_add(gpu_exec_contention_drops);
+                        let gpu_exec_span_count = gfx_win.span_count.saturating_add(cmp_win.span_count);
+                        let gpu_exec_min_frame = match (gfx_win.min_frame, cmp_win.min_frame) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                        let gpu_exec_max_frame = match (gfx_win.max_frame, cmp_win.max_frame) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            (a, b) => a.or(b),
+                        };
+                        let gpu_on = gpu_exec_enabled();
+                        let gpu_exec_mode = if gpu_on { "list_span_approx" } else { "disabled" };
+                        let gpu_exec_alignment = if gpu_on { "landed_window" } else { "none" };
+                        let gpu_exec_incomplete = gfx_win.incomplete || cmp_win.incomplete;
                         let res = RESERVE_CTRL
                             .get()
                             .and_then(|m| m.try_lock().ok().map(|g| g.1))
@@ -642,8 +666,9 @@ fn pulse_producer() -> &'static PulseProducer {
                             report.summary.commit_free_mb_min,
                         ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
                         {
-                            trim_fn();
-                            actions.push("read_pool_trimmed".to_owned());
+                            if trim_fn() > 0 {
+                                actions.push("read_pool_trimmed".to_owned());
+                            }
                         }
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                         LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
@@ -659,7 +684,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             window_end_frame: report.window_end_frame,
                             window_mode: report.window_mode,
                             warmup: report.warmup,
-                            native_fps: cad.native_fps,
+                            native_fps: report.summary.real_fps,
                             generated_fps: None, // No independent generated/presented frame counter yet.
                             displayed_fps: None,
                             p50_ms: f64::from(report.summary.p50_us) / 1e3,
@@ -673,9 +698,16 @@ fn pulse_producer() -> &'static PulseProducer {
                             thin_inline_ms: report.summary.avg_thin_inline_us / 1e3,
                             thin_sleep_ms: report.summary.avg_thin_sleep_us / 1e3,
                             thin_close_ms: report.summary.avg_thin_close_us / 1e3,
-                            gpu_exec_ms,
-                            compute_exec_ms,
+                            gpu_exec_ms: gfx_win.busy_ms,
+                            compute_exec_ms: cmp_win.busy_ms,
+                            gpu_exec_mode,
+                            gpu_exec_alignment,
+                            gpu_exec_incomplete,
+                            gpu_exec_span_count,
+                            gpu_exec_contention_drops,
                             gpu_exec_dropped_spans,
+                            gpu_exec_min_frame,
+                            gpu_exec_max_frame,
                             gpu_wait_ms: report.summary.avg_gpu_wait_us / 1e3,
                             present_ms: report.summary.avg_present_us / 1e3,
                             residency_ms: report.summary.avg_residency_us / 1e3,
@@ -883,15 +915,43 @@ mod tests {
             assert!(!parse_bool_default_on(off));
         }
         // Unknown queue index is ignored safely.
-        record_gpu_exec_span(2, 0, 1_000_000);
-        assert_eq!(drain_gpu_exec_ms(2, 1, 1_000_000_000), (None, 0));
+        record_gpu_exec_span(2, 0, 1_000_000, 1);
+        let (w, contention) = drain_gpu_exec_window(2, 1, 1_000_000_000);
+        assert_eq!((w, contention), (GpuSpanWindow::default(), 0));
 
-        // Overlapping spans on queue 0 merge cleanly and reset after drain.
-        record_gpu_exec_span_inner(0, 10_000_000, 30_000_000);
-        record_gpu_exec_span_inner(0, 20_000_000, 50_000_000);
-        let (ms, dropped) = drain_gpu_exec_ms(0, 2, 1_000_000_000);
-        assert_eq!(dropped, 0);
-        assert!((ms.unwrap() - 20.0).abs() < 0.001);
-        assert_eq!(drain_gpu_exec_ms(0, 2, 1_000_000_000), (None, 0));
+        // Overlapping spans on queue 0 merge cleanly, keep frame bounds, and reset after drain.
+        record_gpu_exec_span_inner(0, 10_000_000, 30_000_000, 101);
+        record_gpu_exec_span_inner(0, 20_000_000, 50_000_000, 104);
+        let (w, contention) = drain_gpu_exec_window(0, 2, 1_000_000_000);
+        assert_eq!(contention, 0);
+        assert_eq!(w.overflow_drops, 0);
+        assert!(!w.incomplete);
+        assert_eq!(w.span_count, 2);
+        assert_eq!((w.min_frame, w.max_frame), (Some(101), Some(104)));
+        assert!((w.busy_ms.unwrap() - 20.0).abs() < 0.001);
+        assert_eq!(drain_gpu_exec_window(0, 2, 1_000_000_000).0, GpuSpanWindow::default());
+
+        // Contended record increments lock-free drop counter and contended drain marks stale.
+        record_gpu_exec_span_inner(0, 1_000_000, 2_000_000, 200);
+        {
+            let _held = GPU_SPANS[0].get().unwrap().lock().unwrap();
+            record_gpu_exec_span_inner(0, 2_000_000, 3_000_000, 201);
+            let (missed, drops) = drain_gpu_exec_window(0, 1, 1_000_000_000);
+            assert_eq!(missed.busy_ms, None);
+            assert!(missed.incomplete);
+            assert_eq!(drops, 1);
+        }
+        // Next window must discard the stale frame-200 span and flag incomplete=true.
+        let (after, drops_after) = drain_gpu_exec_window(0, 1, 1_000_000_000);
+        assert_eq!(after.busy_ms, None);
+        assert_eq!(after.span_count, 0);
+        assert!(after.incomplete);
+        assert_eq!(drops_after, 0);
+        // Following clean window is completely recovered.
+        record_gpu_exec_span_inner(0, 5_000_000, 15_000_000, 300);
+        let (clean, drops_clean) = drain_gpu_exec_window(0, 1, 1_000_000_000);
+        assert_eq!(drops_clean, 0);
+        assert!(!clean.incomplete);
+        assert!((clean.busy_ms.unwrap() - 10.0).abs() < 0.001);
     }
 }

@@ -710,7 +710,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
     if crate::exjin::gpu_exec_enabled() && m.closed >= 2 {
-        crate::exjin::record_gpu_exec_span(queue, t[0], t[m.closed - 1]);
+        crate::exjin::record_gpu_exec_span(queue, t[0], t[m.closed - 1], crate::frame::current());
     }
     if times() {
         sum(queue, &m.marks, t);
