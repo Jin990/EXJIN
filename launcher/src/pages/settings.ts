@@ -11,9 +11,10 @@ import { setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
 import { saveConfig, saveTitleSetting } from '../persistence'
 import {
-  el, focusPath, formatChoiceLabel, formatSliderReadout, launchChoiceLabel, neuralRenderingWarning,
+  el, focusPath, formatChoiceLabel, formatSliderReadout, isBusyProcess, launchChoiceLabel, neuralRenderingWarning,
   replaceContent, runtimeNote, selectedFrameGenProvider, settingValue, tx,
 } from '../render'
+import { renderLightingPostProcessingCard } from '../exjin/lighting-contract'
 import { state } from '../state'
 import type { LaunchOptions, SettingsTab } from '../types'
 import { esc } from '../ui'
@@ -397,6 +398,20 @@ function drawSettingsTabContent(): void {
   const top = !filtering && state.settingsTab === 'graphics'
   drawGraphicsTop(fit, top)
   const selected = replaceSettingsRows(host, fragment, fallback)
+  if (top && typeof host.insertAdjacentHTML === 'function') {
+    host.insertAdjacentHTML('beforeend', renderLightingPostProcessingCard(state.values, isBusyProcess()))
+    const openBtn = el<HTMLButtonElement>('lighting-open-overrides-btn')
+    if (openBtn) openBtn.onclick = () => {
+      state.settingsTab = 'experimental'
+      drawSettingsTabContent()
+    }
+    const restoreBtn = el<HTMLButtonElement>('lighting-restore-btn')
+    if (restoreBtn) restoreBtn.onclick = () => {
+      if (isBusyProcess()) return
+      saveTitleSetting('lens_flares_screen_res_div_exponent', 'default')
+      drawSettingsTabContent()
+    }
+  }
   syncSettingsCounts()
   // Start on the current mix and follow keyboard focus through preset changes.
   if (top && !prevRow) showPreset(document.activeElement?.closest<HTMLElement>('.look')?.dataset.profile)

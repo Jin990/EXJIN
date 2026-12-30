@@ -2049,6 +2049,11 @@ progress,
   background: color-mix(in srgb, var(--bg) 42%, transparent);
   font: 500 11px/1.35 var(--font-sans);
   color: var(--fg-muted);
+  overflow: hidden;
+}
+.cc-contract-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .cc-contract-row strong {
   color: var(--fg);
@@ -2103,3 +2108,27 @@ progress,
 .cc-lc.experimental { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 42%, transparent); }
 .cc-lc.unsupported { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 42%, transparent); }
 
+/* EXJIN v0.1.14 — Dedicated Lighting & Post-Processing contract card on Graphics */
+.lighting-pp-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg-elevated) 72%, var(--surface) 22%);
+  box-shadow: inset 0 1px 0 var(--glass-shine);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lighting-pp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.lighting-pp-head h3 {
+  margin: 0 0 4px;
+  font: 700 14px/1.2 var(--font-sans);
+  color: var(--fg);
+}

@@ -13,7 +13,10 @@ import {
   buildAdvisorRecommendation,
   describeEffectivePacingState,
   formatCacheSize,
+  formatCoveragePct,
   FRAME_PACING_CONTRACT,
+  isUnobservedPacingState,
+  LIGHTING_CONTRACT,
   parseModManifest,
   renderFrameTimeHistoryChart,
   sanitizeReportText,
@@ -152,6 +155,8 @@ interface TelemetryWindow {
   gpuExecCoveragePct?: number | null
   framePacingMode?: string | null
   framePacingEffective?: string | null
+  internalVramMb?: number | null
+  windowPhase?: string | null
 }
 
 interface SessionTelemetrySnapshot {
@@ -349,6 +354,11 @@ function buildAdvisorContext() {
       lateResources: w.lateResources ?? null,
       missingResources: w.missingResources ?? null,
       residencyChurn: w.residencyChurn ?? null,
+      storageQueueWaiting: w.storageQueueWaiting ?? null,
+      dominantSpikeCause: w.dominantSpikeCause ?? null,
+      windowPhase: w.windowPhase ?? null,
+      framePacingEffective: w.framePacingEffective ?? null,
+      internalVramMb: w.internalVramMb ?? null,
     } : null,
   }
 }
@@ -517,9 +527,11 @@ function renderTelemetryBody(): string {
     ? `${esc(w.advisoryMode)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
     : na()
   const effectivePacingDecoded = describeEffectivePacingState(w?.framePacingEffective)
-  const effectivePacingTag = effectivePacingDecoded
-    ? `${esc(effectivePacingDecoded)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
-    : na()
+  const effectivePacingTag = isUnobservedPacingState(w?.framePacingEffective)
+    ? `<span class="cc-na">Unobserved</span> <small class="cc-src-tag hist">Awaiting FLIP</small>`
+    : effectivePacingDecoded
+      ? `${esc(effectivePacingDecoded)} <small class="cc-src-tag${telemetrySnap?.isStale ? ' hist' : ''}">${esc(telemetrySnap?.isStale ? 'Historical' : t('Measured'))}</small>`
+      : na()
 
   const gpuApprox = w?.gpuExecMode === 'list_span_approx' || w?.gpuExecAlignment === 'landed_window'
   const gpuIncomplete = !!w?.gpuExecIncomplete
@@ -535,11 +547,16 @@ function renderTelemetryBody(): string {
     if (!badges.length) badges.push(`<small class="cc-src-tag">${esc(t('Measured'))}</small>`)
     return `${msOrNa(ms, 2)} ${badges.join(' ')}`
   }
+  const coverageInfo = formatCoveragePct(w?.gpuExecCoveragePct)
   const gpuSpanDetail = (() => {
     if (w?.gpuExecSpanCount == null && w?.gpuExecDroppedSpans == null && w?.gpuExecContentionDrops == null && w?.gpuExecCoveragePct == null) return na()
     const parts: string[] = []
     if (w?.gpuExecSpanCount != null) parts.push(`${w.gpuExecSpanCount} spans`)
-    if (w?.gpuExecCoveragePct != null && Number.isFinite(w.gpuExecCoveragePct)) parts.push(`${w.gpuExecCoveragePct.toFixed(1)}% coverage`)
+    if (w?.gpuExecCoveragePct != null) {
+      parts.push(coverageInfo.invalidOutOfRange
+        ? `<small class="cc-src-tag warn">${esc(coverageInfo.text)}</small>`
+        : `${esc(coverageInfo.text)} frame coverage`)
+    }
     if (w?.gpuExecDroppedSpans != null) parts.push(`${w.gpuExecDroppedSpans} dropped`)
     if (w?.gpuExecContentionDrops != null) parts.push(`${w.gpuExecContentionDrops} contention`)
     if (w?.gpuExecMinFrame != null && w?.gpuExecMaxFrame != null) parts.push(`frames ${w.gpuExecMinFrame}–${w.gpuExecMaxFrame}`)
@@ -568,6 +585,7 @@ function renderTelemetryBody(): string {
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
     metricRow('Dominant Spike Cause', w.dominantSpikeCause ? esc(w.dominantSpikeCause) : na()),
+    metricRow('Window Phase / Event Tag', w.windowPhase ? `<code>${esc(w.windowPhase)}</code>` : `<span class="cc-na">Unavailable (awaiting event tags)</span>`),
     metricRow('Frame Pacing (Requested / Effective)', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}${w.framePacingMode && w.framePacingMode !== reqPacingMode ? ` <small class="cc-src-tag hist">Session mode: ${esc(w.framePacingMode)}</small>` : ''}`),
     metricRow('CPU Inline / Sleep / Close Delay', (w.thinInlineMs != null || w.thinSleepMs != null || w.thinCloseMs != null)
       ? `${w.thinInlineMs != null ? w.thinInlineMs.toFixed(2) : '—'} / ${w.thinSleepMs != null ? w.thinSleepMs.toFixed(2) : '—'} / ${w.thinCloseMs != null ? w.thinCloseMs.toFixed(2) : '—'} ms <small class="cc-src-tag">${esc(t('Measured'))}</small>`
@@ -583,7 +601,8 @@ function renderTelemetryBody(): string {
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Residency Wait (Window)', w.residencyMs != null ? `${msOrNa(w.residencyMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
-    metricRow(t('VRAM Peak / Budget Min'), w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB` : na()),
+    metricRow('Adapter VRAM Peak / Budget Min (DXGI)', w.vramPeakMb != null ? `${w.vramPeakMb} / ${w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('Internal Pool Allocations (Tracked)', taggedMb(w.internalVramMb, 'measured')),
     metricRow(t('Shared GPU Memory'), taggedMb(w.sharedGpuMemMb, 'measured')),
     metricRow(t('FG Overhead (Actual)'), taggedMb(w.fgMeasuredOverheadMb, 'measured')),
     metricRow(t('FG Reserve (Budget)'), taggedMb(w.fgReservedBudgetMb, 'estimated')),
@@ -1196,10 +1215,12 @@ async function runControlCenterAction(action: string): Promise<void> {
         flaggedWindowCount: telemetrySnap.flaggedWindowCount ?? null,
         translationProfileDistrusted: !!telemetrySnap.translationProfileDistrusted,
         windowKind: latest?.windowKind ?? null,
+        windowPhase: latest?.windowPhase ?? null,
         buildFingerprint: latest?.buildFingerprint ?? null,
         sessionId: latest?.sessionId ?? null,
         timingIncomplete: latest?.timingIncomplete ?? null,
       } : null,
+      lightingContract: LIGHTING_CONTRACT.map(c => ({ id: c.id, status: c.status, runtimeKey: c.runtimeKey })),
       runtimePrefs,
       telemetry: telemetrySnap,
       settings: state.values,

@@ -145,6 +145,10 @@ pub struct TelemetryWindow {
     pub gpu_exec_coverage_pct: Option<f64>,
     pub frame_pacing_mode: Option<String>,
     pub frame_pacing_effective: Option<String>,
+    // v0.1.14 additive separation: internally tracked pool allocations (never conflated with DXGI adapter VRAM)
+    // and optional runtime event/phase tag (`settings_transition` | `loading` | `steady_gameplay` | `pause` | `menu`).
+    pub internal_vram_mb: Option<u32>,
+    pub window_phase: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -390,6 +394,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         gpu_exec_coverage_pct: f64_opt("gpu_exec_coverage_pct"),
         frame_pacing_mode: str_opt("frame_pacing_mode"),
         frame_pacing_effective: str_opt("frame_pacing_effective"),
+        internal_vram_mb: u32_opt("internal_vram_mb").or_else(|| u32_opt("pool_used_mb")),
+        window_phase: str_opt("window_phase").or_else(|| str_opt("event_tag")),
     };
     window.bottleneck = emitted_bottleneck.unwrap_or_else(|| classify_bottleneck(&window));
     Some(window)
@@ -909,6 +915,21 @@ gpu_exec_coverage_pct=100.0 frame_pacing_mode=adaptive frame_pacing_effective=ad
         assert_eq!(w.gpu_exec_coverage_pct, Some(100.0));
         assert_eq!(w.frame_pacing_mode.as_deref(), Some("adaptive"));
         assert_eq!(w.frame_pacing_effective.as_deref(), Some("adaptive_hold_yielded"));
+    }
+
+    #[test]
+    fn parses_v0114_phase_and_internal_vram_fields() {
+        let line = "INFO exjin-pulse: frames=300 real_fps=32.0 vram_peak_mb=4600 vram_budget_min_mb=5120 \
+internal_vram_mb=3100 window_phase=settings_transition frame_pacing_effective=unobserved";
+        let w = parse_telemetry_line(line).expect("should parse v0.1.14 line");
+        assert_eq!(w.vram_peak_mb, Some(4600));
+        assert_eq!(w.internal_vram_mb, Some(3100));
+        assert_eq!(w.window_phase.as_deref(), Some("settings_transition"));
+        assert_eq!(w.frame_pacing_effective.as_deref(), Some("unobserved"));
+
+        let missing = parse_telemetry_line("INFO exjin-pulse: frames=300 real_fps=32.0").unwrap();
+        assert_eq!(missing.internal_vram_mb, None);
+        assert_eq!(missing.window_phase, None);
     }
 }
 
