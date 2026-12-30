@@ -3380,6 +3380,20 @@ pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
     (budget != 0).then_some([budget, used])
 }
 
+/// Last observed DXGI `NON_LOCAL` (shared system-memory GPU) usage in bytes,
+/// with zero driver calls or locks.
+pub(crate) fn card_memory_shared_seen() -> u64 {
+    CARD_MEMORY[2].load(Ordering::Relaxed)
+}
+
+/// Last known swap-chain output extent `(width, height)`, with zero locks.
+/// Returns `None` before the swap chain has been created.
+pub(crate) fn swapchain_extent_seen() -> Option<(u32, u32)> {
+    let packed = SWAPCHAIN_SIZE.load(Ordering::Acquire);
+    let (w, h) = ((packed >> 32) as u32, packed as u32);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
 /// What the runtime does when the host GPU fails for good: report it like a
 /// crash and end the run. The console has no such state, and carrying on
 /// draws nothing at seconds per frame.

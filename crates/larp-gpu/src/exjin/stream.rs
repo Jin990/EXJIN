@@ -95,6 +95,7 @@ pub struct StreamController {
     dropped_overflow: u64,
     suppressed_cooldown: u64,
     blocked_incomplete: u64,
+    churn_events: u64,
 }
 
 impl StreamController {
@@ -106,6 +107,7 @@ impl StreamController {
             dropped_overflow: 0,
             suppressed_cooldown: 0,
             blocked_incomplete: 0,
+            churn_events: 0,
         }
     }
 
@@ -125,26 +127,36 @@ impl StreamController {
         self.blocked_incomplete
     }
 
+    pub fn churn_events(&self) -> u64 {
+        self.churn_events
+    }
+
     /// Marks `id` as evicted at `frame` so rapid thrashing is damped.
     pub fn note_evicted(&mut self, id: u64, frame: u64) {
         self.evicted_at.insert(id, frame);
     }
 
-    /// Removes stale cooldown entries older than `cooldown` frames.
+    /// Removes stale cooldown entries older than `2 * cooldown` frames so
+    /// post-cooldown churn remains measurable.
     pub fn prune_cooldowns(&mut self, now_frame: u64) {
-        let cd = self.cfg.eviction_cooldown_frames;
-        self.evicted_at.retain(|_, &mut at| now_frame.saturating_sub(at) < cd);
+        let keep = self.cfg.eviction_cooldown_frames.saturating_mul(2);
+        self.evicted_at.retain(|_, &mut at| now_frame.saturating_sub(at) < keep);
     }
 
     /// Enqueues a request unless suppressed by eviction cooldown or queue limit.
     /// Urgent visible requests bypass cooldown and can displace a prefetch item.
     pub fn enqueue(&mut self, req: StreamRequest, now_frame: u64) -> bool {
-        if req.priority != StreamPriority::UrgentVisible
-            && let Some(&at) = self.evicted_at.get(&req.id)
-            && now_frame.saturating_sub(at) < self.cfg.eviction_cooldown_frames
-        {
-            self.suppressed_cooldown = self.suppressed_cooldown.saturating_add(1);
-            return false;
+        if let Some(&at) = self.evicted_at.get(&req.id) {
+            let age = now_frame.saturating_sub(at);
+            if age < self.cfg.eviction_cooldown_frames {
+                self.churn_events = self.churn_events.saturating_add(1);
+                if req.priority != StreamPriority::UrgentVisible {
+                    self.suppressed_cooldown = self.suppressed_cooldown.saturating_add(1);
+                    return false;
+                }
+            } else if age < self.cfg.eviction_cooldown_frames.saturating_mul(2) {
+                self.churn_events = self.churn_events.saturating_add(1);
+            }
         }
 
         // Deduplicate: upgrade priority if already queued.
@@ -354,8 +366,10 @@ mod tests {
         assert!(!sc.enqueue(req(42, StreamPriority::Distant, 4, true, true), 120));
         assert_eq!(sc.suppressed_cooldown(), 1);
         assert!(sc.enqueue(req(42, StreamPriority::UrgentVisible, 4, true, true), 120));
+        assert_eq!(sc.churn_events(), 2);
         sc.prune_cooldowns(200);
         assert!(sc.enqueue(req(42, StreamPriority::Distant, 4, true, true), 200));
+        assert_eq!(sc.churn_events(), 3);
     }
 
     #[test]

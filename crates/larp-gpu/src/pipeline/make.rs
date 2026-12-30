@@ -341,6 +341,7 @@ fn preload_allowed_for(tier: u8) -> bool {
     if !allowed {
         PRELOAD_RAM_SKIPPED.fetch_add(1, Ordering::Relaxed);
     }
+    crate::exjin::note_preload_ram_decision(allowed);
     allowed
 }
 

@@ -65,6 +65,7 @@ impl LatencyAgg {
 pub struct StreamingDiagnostics {
     storage_read: LatencyAgg,
     decompress: [LatencyAgg; 3],
+    gpu_residency: LatencyAgg,
     queue_seen: AtomicBool,
     queue_waiting: AtomicU64,
     queue_waiting_peak: AtomicU64,
@@ -74,6 +75,9 @@ pub struct StreamingDiagnostics {
     staging_refusals: AtomicU64,
     head_bypasses: AtomicU64,
     max_head_bypasses: AtomicU64,
+    late_resources: AtomicU64,
+    missing_resources: AtomicU64,
+    residency_churn: AtomicU64,
     tex_seen: AtomicBool,
     pending_tex_loaded: AtomicU64,
     pending_tex_loaded_peak: AtomicU64,
@@ -90,6 +94,7 @@ impl StreamingDiagnostics {
         Self {
             storage_read: LatencyAgg::new(),
             decompress: [LatencyAgg::new(), LatencyAgg::new(), LatencyAgg::new()],
+            gpu_residency: LatencyAgg::new(),
             queue_seen: AtomicBool::new(false),
             queue_waiting: AtomicU64::new(0),
             queue_waiting_peak: AtomicU64::new(0),
@@ -99,6 +104,9 @@ impl StreamingDiagnostics {
             staging_refusals: AtomicU64::new(0),
             head_bypasses: AtomicU64::new(0),
             max_head_bypasses: AtomicU64::new(0),
+            late_resources: AtomicU64::new(0),
+            missing_resources: AtomicU64::new(0),
+            residency_churn: AtomicU64::new(0),
             tex_seen: AtomicBool::new(false),
             pending_tex_loaded: AtomicU64::new(0),
             pending_tex_loaded_peak: AtomicU64::new(0),
@@ -117,6 +125,22 @@ impl StreamingDiagnostics {
 
     pub fn note_decompress_us(&self, kind: DecompressKind, us: u64) {
         self.decompress[kind as usize].record(us);
+    }
+
+    pub fn note_gpu_residency_us(&self, us: u64) {
+        self.gpu_residency.record(us);
+    }
+
+    pub fn note_late_resource(&self) {
+        self.late_resources.fetch_add(1, Relaxed);
+    }
+
+    pub fn note_missing_resource(&self) {
+        self.missing_resources.fetch_add(1, Relaxed);
+    }
+
+    pub fn note_residency_churn(&self) {
+        self.residency_churn.fetch_add(1, Relaxed);
     }
 
     pub fn note_storage_queue(&self, waiting: u64, running: u64, oldest_wait_ms: u64) {
@@ -163,6 +187,7 @@ impl StreamingDiagnostics {
             self.decompress[DecompressKind::BcPack as usize].snapshot();
         let (store_count, store_avg_ms, store_max_ms) =
             self.decompress[DecompressKind::Store as usize].snapshot();
+        let (residency_count, residency_avg_ms, residency_max_ms) = self.gpu_residency.snapshot();
 
         let queue_seen = self.queue_seen.load(Relaxed);
         let tex_seen = self.tex_seen.load(Relaxed);
@@ -181,6 +206,9 @@ impl StreamingDiagnostics {
             store_count,
             store_avg_ms,
             store_max_ms,
+            residency_count,
+            residency_avg_ms,
+            residency_max_ms,
             queue_waiting: queue_seen.then(|| self.queue_waiting.load(Relaxed)),
             queue_waiting_peak: queue_seen.then(|| self.queue_waiting_peak.load(Relaxed)),
             queue_running: queue_seen.then(|| self.queue_running.load(Relaxed)),
@@ -189,6 +217,9 @@ impl StreamingDiagnostics {
             staging_refusals: self.staging_refusals.load(Relaxed),
             head_bypasses: self.head_bypasses.load(Relaxed),
             max_head_bypasses: self.max_head_bypasses.load(Relaxed),
+            late_resources: self.late_resources.load(Relaxed),
+            missing_resources: self.missing_resources.load(Relaxed),
+            residency_churn: self.residency_churn.load(Relaxed),
             pending_tex_loaded: tex_seen.then(|| self.pending_tex_loaded.load(Relaxed)),
             pending_tex_loaded_peak: tex_seen.then(|| self.pending_tex_loaded_peak.load(Relaxed)),
             geo_last_batch_copies: geo_seen.then(|| self.geo_last_batch_copies.load(Relaxed)),
@@ -208,6 +239,7 @@ impl StreamingDiagnostics {
         for d in &self.decompress {
             d.reset();
         }
+        self.gpu_residency.reset();
         self.queue_seen.store(false, Relaxed);
         self.queue_waiting.store(0, Relaxed);
         self.queue_waiting_peak.store(0, Relaxed);
@@ -217,6 +249,9 @@ impl StreamingDiagnostics {
         self.staging_refusals.store(0, Relaxed);
         self.head_bypasses.store(0, Relaxed);
         self.max_head_bypasses.store(0, Relaxed);
+        self.late_resources.store(0, Relaxed);
+        self.missing_resources.store(0, Relaxed);
+        self.residency_churn.store(0, Relaxed);
         self.tex_seen.store(false, Relaxed);
         self.pending_tex_loaded.store(0, Relaxed);
         self.pending_tex_loaded_peak.store(0, Relaxed);
@@ -245,6 +280,9 @@ pub struct StreamingSnapshot {
     pub store_count: u64,
     pub store_avg_ms: Option<f64>,
     pub store_max_ms: Option<f64>,
+    pub residency_count: u64,
+    pub residency_avg_ms: Option<f64>,
+    pub residency_max_ms: Option<f64>,
     pub queue_waiting: Option<u64>,
     pub queue_waiting_peak: Option<u64>,
     pub queue_running: Option<u64>,
@@ -253,6 +291,9 @@ pub struct StreamingSnapshot {
     pub staging_refusals: u64,
     pub head_bypasses: u64,
     pub max_head_bypasses: u64,
+    pub late_resources: u64,
+    pub missing_resources: u64,
+    pub residency_churn: u64,
     pub pending_tex_loaded: Option<u64>,
     pub pending_tex_loaded_peak: Option<u64>,
     pub geo_last_batch_copies: Option<u64>,
@@ -277,8 +318,10 @@ impl StreamingSnapshot {
              inflate_n={} inflate_avg_ms={} inflate_max_ms={} \
              bcpack_n={} bcpack_avg_ms={} bcpack_max_ms={} \
              store_n={} store_avg_ms={} store_max_ms={} \
+             residency_n={} residency_avg_ms={} residency_max_ms={} \
              q_wait={} q_wait_peak={} q_run={} q_oldest_ms={} q_oldest_peak_ms={} \
              staging_refusals={} head_bypasses={} max_head_bypasses={} \
+             late_resources={} missing_resources={} residency_churn={} \
              tex_pending={} tex_pending_peak={} \
              geo_last_copies={} geo_last_mb={} geo_peak_mb={} geo_batches={} geo_total_mb={}",
             self.read_count,
@@ -293,6 +336,9 @@ impl StreamingSnapshot {
             self.store_count,
             fmt_opt_f64(self.store_avg_ms),
             fmt_opt_f64(self.store_max_ms),
+            self.residency_count,
+            fmt_opt_f64(self.residency_avg_ms),
+            fmt_opt_f64(self.residency_max_ms),
             fmt_opt_u64(self.queue_waiting),
             fmt_opt_u64(self.queue_waiting_peak),
             fmt_opt_u64(self.queue_running),
@@ -301,6 +347,9 @@ impl StreamingSnapshot {
             self.staging_refusals,
             self.head_bypasses,
             self.max_head_bypasses,
+            self.late_resources,
+            self.missing_resources,
+            self.residency_churn,
             fmt_opt_u64(self.pending_tex_loaded),
             fmt_opt_u64(self.pending_tex_loaded_peak),
             fmt_opt_u64(self.geo_last_batch_copies),
@@ -323,11 +372,13 @@ mod tests {
         assert_eq!(snap.read_avg_ms, None);
         assert_eq!(snap.inflate_max_ms, None);
         assert_eq!(snap.bcpack_avg_ms, None);
+        assert_eq!(snap.residency_avg_ms, None);
         assert_eq!(snap.queue_waiting, None);
         assert_eq!(snap.pending_tex_loaded, None);
         assert_eq!(snap.geo_last_batch_copies, None);
         let line = snap.to_log_line();
         assert!(line.contains("read_avg_ms=unknown"));
+        assert!(line.contains("residency_avg_ms=unknown"));
         assert!(line.contains("q_wait=unknown"));
         assert!(line.contains("tex_pending=unknown"));
         assert!(line.contains("geo_last_copies=unknown"));
@@ -341,10 +392,15 @@ mod tests {
         diag.note_decompress_us(DecompressKind::Inflate, 1_500);
         diag.note_decompress_us(DecompressKind::BcPack, 4_000);
         diag.note_decompress_us(DecompressKind::Store, 500);
+        diag.note_gpu_residency_us(3_000);
+        diag.note_gpu_residency_us(7_000);
         diag.note_storage_queue(12, 4, 85);
         diag.note_storage_queue(2, 1, 10);
         diag.note_staging_refusal();
         diag.note_head_bypass(3);
+        diag.note_late_resource();
+        diag.note_missing_resource();
+        diag.note_residency_churn();
         diag.note_pending_texture_loaded(7);
         diag.note_pending_texture_loaded(2);
         diag.note_geometry_uploads(4, 8 << 20);
@@ -357,6 +413,9 @@ mod tests {
         assert_eq!(s.inflate_avg_ms, Some(1.5));
         assert_eq!(s.bcpack_avg_ms, Some(4.0));
         assert_eq!(s.store_avg_ms, Some(0.5));
+        assert_eq!(s.residency_count, 2);
+        assert_eq!(s.residency_avg_ms, Some(5.0));
+        assert_eq!(s.residency_max_ms, Some(7.0));
         assert_eq!(s.queue_waiting, Some(2));
         assert_eq!(s.queue_waiting_peak, Some(12));
         assert_eq!(s.queue_running, Some(1));
@@ -365,6 +424,9 @@ mod tests {
         assert_eq!(s.staging_refusals, 1);
         assert_eq!(s.head_bypasses, 1);
         assert_eq!(s.max_head_bypasses, 3);
+        assert_eq!(s.late_resources, 1);
+        assert_eq!(s.missing_resources, 1);
+        assert_eq!(s.residency_churn, 1);
         assert_eq!(s.pending_tex_loaded, Some(2));
         assert_eq!(s.pending_tex_loaded_peak, Some(7));
         assert_eq!(s.geo_last_batch_copies, Some(2));

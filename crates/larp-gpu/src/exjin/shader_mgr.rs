@@ -144,6 +144,10 @@ pub struct CompileScheduler {
     queued_prio: HashMap<String, CompilePriority>,
     in_flight: HashSet<String>,
     ram_floor_mb: u32,
+    ram_resume_margin_mb: u32,
+    preload_paused: bool,
+    preload_pause_events: u64,
+    preload_recoveries: u64,
     deduped: u64,
     ram_deferred: u64,
     demand_stalls: u64,
@@ -158,12 +162,45 @@ impl CompileScheduler {
             queued_prio: HashMap::new(),
             in_flight: HashSet::new(),
             ram_floor_mb,
+            ram_resume_margin_mb: 512,
+            preload_paused: false,
+            preload_pause_events: 0,
+            preload_recoveries: 0,
             deduped: 0,
             ram_deferred: 0,
             demand_stalls: 0,
             max_demand_stall_ms: 0,
             yield_until_frame: 0,
         }
+    }
+
+    pub fn preload_paused(&self) -> bool {
+        self.preload_paused
+    }
+
+    pub fn preload_pause_events(&self) -> u64 {
+        self.preload_pause_events
+    }
+
+    pub fn preload_recoveries(&self) -> u64 {
+        self.preload_recoveries
+    }
+
+    /// Updates the hysteretic RAM-floor preload gate (`floor` to pause,
+    /// `floor + margin` to resume), keeping the safety floor intact.
+    pub fn update_ram_gate(&mut self, ram_free_mb: Option<u32>) -> bool {
+        let Some(free) = ram_free_mb else {
+            return !self.preload_paused;
+        };
+        let resume_at = self.ram_floor_mb.saturating_add(self.ram_resume_margin_mb);
+        if !self.preload_paused && free < self.ram_floor_mb {
+            self.preload_paused = true;
+            self.preload_pause_events = self.preload_pause_events.saturating_add(1);
+        } else if self.preload_paused && free >= resume_at {
+            self.preload_paused = false;
+            self.preload_recoveries = self.preload_recoveries.saturating_add(1);
+        }
+        !self.preload_paused
     }
 
     /// Records a demand pipeline stall (ms) and activates a bounded preload
@@ -216,7 +253,7 @@ impl CompileScheduler {
     /// `ram_free_mb == None` means RAM query is unavailable (unknown), so we
     /// never mistake unknown for zero; we still allow critical and bounded work.
     pub fn next_job(&mut self, ram_free_mb: Option<u32>, presentation_busy: bool) -> Option<(String, CompilePriority)> {
-        let ram_low = ram_free_mb.is_some_and(|free| free < self.ram_floor_mb);
+        let ram_low = !self.update_ram_gate(ram_free_mb);
         for (idx, q) in self.queues.iter_mut().enumerate() {
             let prio = match idx {
                 0 => CompilePriority::DrawCritical,
@@ -328,8 +365,15 @@ mod tests {
         assert!(!s.submit("k_bg".into(), CompilePriority::DrawCritical));
         s.finish("k_bg");
 
-        // Unknown RAM (None) does not block Preload when presentation is idle.
-        assert_eq!(s.next_job(None, false), Some(("k_pre".into(), CompilePriority::Preload)));
+        // While paused, an unknown RAM sample (None) must NOT admit on a missed sample.
+        assert_eq!(s.next_job(None, false), None);
+        // Once RAM recovers past floor + 512 MiB margin, Preload resumes cleanly.
+        assert_eq!(s.next_job(Some(4_608), false), Some(("k_pre".into(), CompilePriority::Preload)));
+
+        // A fresh unpaused scheduler with unknown RAM (None) still allows Preload when idle.
+        let mut fresh = CompileScheduler::new(4_096);
+        assert!(fresh.submit("k_fresh".into(), CompilePriority::Preload));
+        assert_eq!(fresh.next_job(None, false), Some(("k_fresh".into(), CompilePriority::Preload)));
     }
 
     #[test]
@@ -363,5 +407,31 @@ mod tests {
         assert_eq!(s.max_demand_stall_ms(), 918);
         assert!(s.demand_yield_active(120));
         assert!(!s.demand_yield_active(200));
+    }
+
+    #[test]
+    fn ram_gate_uses_hysteresis_without_lowering_safety_floor() {
+        let mut s = CompileScheduler::new(4_096);
+        assert!(s.update_ram_gate(Some(4_200)));
+        assert!(!s.preload_paused());
+
+        // Drop below 4096 MiB safety floor -> paused.
+        assert!(!s.update_ram_gate(Some(4_000)));
+        assert!(s.preload_paused());
+        assert_eq!(s.preload_pause_events(), 1);
+
+        // Between 4096 and 4608 MiB stays paused (prevents flapping).
+        assert!(!s.update_ram_gate(Some(4_400)));
+        assert!(s.preload_paused());
+        assert_eq!(s.preload_recoveries(), 0);
+
+        // Unknown sample preserves paused state instead of fabricating free RAM.
+        assert!(!s.update_ram_gate(None));
+        assert!(s.preload_paused());
+
+        // Crossing floor + 512 MiB recovery margin resumes preloads cleanly.
+        assert!(s.update_ram_gate(Some(4_608)));
+        assert!(!s.preload_paused());
+        assert_eq!(s.preload_recoveries(), 1);
     }
 }

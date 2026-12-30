@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub use cadence::{CadenceReport, CadenceSample, CadenceTracker, PredictionMode};
+pub use cadence::{CadenceReport, CadenceSample, CadenceTracker, GpuTimestampRing, PredictionMode};
 pub use memory_policy::{
     MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample, PressureState, ResidencyZone,
     can_reclaim_after_fence,
@@ -309,6 +309,55 @@ pub fn note_geometry_uploads(copies: u64, bytes: u64) {
     }
 }
 
+pub fn note_gpu_residency_us(us: u64) {
+    if telemetry_enabled() {
+        STREAM_DIAG.note_gpu_residency_us(us);
+    }
+}
+
+pub fn note_late_resource() {
+    if telemetry_enabled() {
+        STREAM_DIAG.note_late_resource();
+    }
+}
+
+pub fn note_missing_resource() {
+    if telemetry_enabled() {
+        STREAM_DIAG.note_missing_resource();
+    }
+}
+
+pub fn note_residency_churn() {
+    if telemetry_enabled() {
+        STREAM_DIAG.note_residency_churn();
+    }
+}
+
+static PRELOAD_RAM_SKIPPED_EXJIN: AtomicU64 = AtomicU64::new(0);
+static PRELOAD_RAM_RECOVERIES: AtomicU64 = AtomicU64::new(0);
+static PRELOAD_RAM_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records a RAM-floor preload admission outcome without relaxing the safety floor.
+pub fn note_preload_ram_decision(allowed: bool) {
+    if allowed {
+        if PRELOAD_RAM_PAUSED.swap(false, Ordering::Relaxed) {
+            PRELOAD_RAM_RECOVERIES.fetch_add(1, Ordering::Relaxed);
+        }
+    } else {
+        PRELOAD_RAM_SKIPPED_EXJIN.fetch_add(1, Ordering::Relaxed);
+        PRELOAD_RAM_PAUSED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Returns `(skipped_count, recovery_transitions, currently_paused)`.
+pub fn preload_ram_stats() -> (u64, u64, bool) {
+    (
+        PRELOAD_RAM_SKIPPED_EXJIN.load(Ordering::Relaxed),
+        PRELOAD_RAM_RECOVERIES.load(Ordering::Relaxed),
+        PRELOAD_RAM_PAUSED.load(Ordering::Relaxed),
+    )
+}
+
 pub fn streaming_snapshot() -> StreamingSnapshot {
     STREAM_DIAG.snapshot()
 }
@@ -507,11 +556,14 @@ fn pulse_producer() -> &'static PulseProducer {
                             applied_actions: actions,
                         };
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
+                        let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
                         let streaming = streaming_snapshot().to_log_line();
                         tracing::info!(
                             advice = ?report.advice,
                             demand_pso_stalls,
                             demand_pso_max_ms,
+                            preload_ram_skipped,
+                            preload_ram_recoveries,
                             telemetry = %snapshot.to_log_line(),
                             streaming = %streaming,
                             "exjin-pulse: session telemetry snapshot"
@@ -599,5 +651,23 @@ mod tests {
         let (after_count, after_max) = demand_pso_stall_stats();
         assert_eq!(after_count, before_count + 3);
         assert_eq!(after_max, before_max.max(918));
+    }
+
+    #[test]
+    fn preload_ram_decision_tracks_skips_and_recoveries() {
+        let (skip0, rec0, _) = preload_ram_stats();
+        note_preload_ram_decision(false);
+        note_preload_ram_decision(false);
+        let (skip1, rec1, paused1) = preload_ram_stats();
+        assert_eq!(skip1, skip0 + 2);
+        assert_eq!(rec1, rec0);
+        assert!(paused1);
+
+        note_preload_ram_decision(true);
+        note_preload_ram_decision(true);
+        let (skip2, rec2, paused2) = preload_ram_stats();
+        assert_eq!(skip2, skip0 + 2);
+        assert_eq!(rec2, rec0 + 1);
+        assert!(!paused2);
     }
 }

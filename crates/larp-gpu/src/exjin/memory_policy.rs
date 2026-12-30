@@ -733,4 +733,42 @@ mod tests {
         );
         assert_eq!(ctrl.recoveries(), 2);
     }
+
+    #[test]
+    fn v0111_fg_on_vs_off_6gb_headroom_and_no_room_recovery() {
+        let cfg = MemoryConfig { raise_frames: 2, compaction_cooldown_frames: 2, ..MemoryConfig::default() };
+        let mut ctrl = MemoryPolicyController::new(cfg);
+
+        // FG-on diagnostic profile: 4930 MiB used vs 5233 MiB budget with 283 MiB reserve.
+        let fg_on = MemorySample {
+            vram_used_mb: 4_930,
+            vram_effective_budget_mb: 5_233,
+            fg_reserve_mb: 283,
+            largest_free_block_mb: 32,
+            total_free_mb: 300,
+            failed_allocs: 1,
+            ram_free_mb: Some(5_500),
+            commit_free_mb: Some(7_000),
+            elapsed_ms: 55,
+            ..MemorySample::default()
+        };
+        assert_eq!(ctrl.step(fg_on), MemoryAction::ThrottleStreaming { max_upgrades_per_frame: 4 });
+        assert_eq!(ctrl.step(fg_on), MemoryAction::DegradeZone { zone: ResidencyZone::DistantStreaming, target_drop: 3 });
+
+        // FG-off diagnostic profile: 4622 MiB used vs 5233 MiB budget with 0 reserve and 0 failed allocs.
+        let fg_off = MemorySample {
+            vram_used_mb: 4_622,
+            vram_effective_budget_mb: 5_233,
+            fg_reserve_mb: 0,
+            failed_allocs: 0,
+            ram_free_mb: Some(5_500),
+            commit_free_mb: Some(7_000),
+            elapsed_ms: 55,
+            ..MemorySample::default()
+        };
+        assert_eq!(ctrl.zones().nearby, 0);
+        // 4622 / 5233 = 88% (Warm), not Emergency -> nearby foreground stays protected.
+        let act = ctrl.step(fg_off);
+        assert!(!matches!(act, MemoryAction::DegradeZone { zone: ResidencyZone::NearbyForeground, .. }));
+    }
 }

@@ -253,4 +253,118 @@ mod tests {
         assert!(r.native_jitter_us >= 55_000);
         assert_eq!(r.native_max_us, 95_000);
     }
+
+    #[test]
+    fn gpu_timestamp_ring_resolves_only_signaled_fences_without_waiting() {
+        let mut ring = GpuTimestampRing::new(4, 1_000_000_000); // 1 GHz = 1 ns/tick
+        assert_eq!(ring.poll(10), None);
+
+        ring.record(10, 1_000_000, 17_500_000); // 16.5 ms GPU exec
+        ring.record(12, 20_000_000, 45_000_000); // 25.0 ms GPU exec
+        // Fence 9 not reached yet -> nothing resolved, zero blocking.
+        assert_eq!(ring.poll(9), None);
+        assert_eq!(ring.pending_len(), 2);
+
+        // Fence 11 signaled -> only submission 10 resolves.
+        assert_eq!(ring.poll(11), Some(16_500));
+        assert_eq!(ring.pending_len(), 1);
+        assert_eq!(ring.poll(11), None);
+
+        // Fence 12 signaled -> submission 12 resolves.
+        assert_eq!(ring.poll(12), Some(25_000));
+        assert_eq!(ring.pending_len(), 0);
+        assert_eq!(ring.dropped_overflow(), 0);
+
+        // Invalid/inverted ticks and zero frequency yield None cleanly (never fake 0).
+        ring.record(13, 50_000, 40_000);
+        assert_eq!(ring.poll(13), None);
+        let mut disabled = GpuTimestampRing::new(4, 0);
+        disabled.record(1, 0, 100);
+        assert_eq!(disabled.poll(1), None);
+
+        // Overflow drops oldest pending slot safely and counts it.
+        for f in 1..=6u64 {
+            ring.record(f, 0, 1_000_000);
+        }
+        assert_eq!(ring.dropped_overflow(), 2);
+        assert_eq!(ring.pending_len(), 4);
+    }
+}
+
+/// Fence-safe ring buffer for asynchronous GPU timestamp query pairs.
+///
+/// Stores `(submission_fence, start_tick, end_tick)` and resolves GPU execution
+/// duration **only** once the existing submission fence has already signaled —
+/// adding zero extra CPU/GPU synchronization or per-frame fence waits.
+pub struct GpuTimestampRing {
+    entries: std::collections::VecDeque<(u64, u64, u64)>,
+    cap: usize,
+    frequency_hz: u64,
+    dropped_overflow: u64,
+    last_exec_us: Option<u64>,
+}
+
+impl GpuTimestampRing {
+    pub fn new(capacity: usize, frequency_hz: u64) -> Self {
+        let cap = capacity.clamp(1, 64);
+        Self {
+            entries: std::collections::VecDeque::with_capacity(cap),
+            cap,
+            frequency_hz,
+            dropped_overflow: 0,
+            last_exec_us: None,
+        }
+    }
+
+    /// Updates the queue timestamp frequency (Hz). `0` disables resolution safely.
+    pub fn set_frequency_hz(&mut self, frequency_hz: u64) {
+        self.frequency_hz = frequency_hz;
+    }
+
+    /// Records a timestamp query pair submitted on `fence`.
+    pub fn record(&mut self, fence: u64, start_tick: u64, end_tick: u64) {
+        if self.frequency_hz == 0 {
+            return;
+        }
+        if self.entries.len() == self.cap {
+            self.entries.pop_front();
+            self.dropped_overflow = self.dropped_overflow.saturating_add(1);
+        }
+        self.entries.push_back((fence, start_tick, end_tick));
+    }
+
+    /// Non-blockingly resolves the next signaled entry (`completed_fence >= entry.fence`).
+    /// Returns `None` if no entry has signaled, frequency is 0, or ticks are inverted.
+    pub fn poll(&mut self, completed_fence: u64) -> Option<u64> {
+        if self.frequency_hz == 0 {
+            self.entries.clear();
+            return None;
+        }
+        while let Some(&(fence, start, end)) = self.entries.front() {
+            if fence > completed_fence {
+                break;
+            }
+            self.entries.pop_front();
+            if end >= start {
+                let delta = end - start;
+                let us = ((u128::from(delta) * 1_000_000) / u128::from(self.frequency_hz))
+                    .min(u128::from(u64::MAX)) as u64;
+                self.last_exec_us = Some(us);
+                return Some(us);
+            }
+        }
+        None
+    }
+
+    pub fn last_exec_us(&self) -> Option<u64> {
+        self.last_exec_us
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn dropped_overflow(&self) -> u64 {
+        self.dropped_overflow
+    }
 }
