@@ -50,8 +50,28 @@ pub struct TelemetryWindow {
     pub thin_inline_ms: Option<f64>,
     pub thin_sleep_ms: Option<f64>,
     pub thin_close_ms: Option<f64>,
-    /// Asynchronous GPU execution duration (from signaled timestamp queries), strictly separate from fence wait.
+    /// Approximate graphics-queue command-list duration (ms/frame, merged non-overlapping), not a per-pass timer.
     pub gpu_exec_ms: Option<f64>,
+    /// Approximate compute-queue command-list duration (ms/frame, merged non-overlapping), emitted by MK 2c726f8+.
+    pub compute_exec_ms: Option<f64>,
+    /// `"disabled"` or `"list_span_approx"` (MK 4fd5737+).
+    pub gpu_exec_mode: Option<String>,
+    /// `"none"` or `"landed_window"` — spans grouped by landing window, not submission frame (MK 4fd5737+).
+    pub gpu_exec_alignment: Option<String>,
+    /// Runtime flag indicating overflow, contention drops, failed drain lock, or stale-window discard (MK 4fd5737+).
+    pub gpu_exec_incomplete: Option<bool>,
+    /// Valid command-list timestamp spans collected across queues in this window (MK 4fd5737+).
+    pub gpu_exec_span_count: Option<u64>,
+    /// Timestamp spans dropped due to lock contention (MK 4fd5737+).
+    pub gpu_exec_contention_drops: Option<u64>,
+    /// GPU timestamp spans dropped due to cap overflow or contention in this window (MK 2c726f8+).
+    pub gpu_exec_dropped_spans: Option<u64>,
+    /// Lowest engine frame counter observed among landed spans in this window (MK 4fd5737+).
+    pub gpu_exec_min_frame: Option<u64>,
+    /// Highest engine frame counter observed among landed spans in this window (MK 4fd5737+).
+    pub gpu_exec_max_frame: Option<u64>,
+    /// True when runtime marks spans incomplete, spans/samples dropped, startup/warmup, or low sample count.
+    pub timing_incomplete: bool,
     /// CPU time spent waiting on GPU fences (`gpu_wait_ms`).
     pub gpu_wait_ms: Option<f64>,
     /// Presentation wait duration (`present_ms`).
@@ -94,13 +114,15 @@ pub struct TelemetryWindow {
     pub storage_queue_oldest_ms: Option<u64>,
     pub pending_texture_upgrades: Option<u64>,
     pub geometry_uploaded_mb: Option<f64>,
-    // Reproducibility / explicit window identity & boundary metadata.
+    // Reproducibility / explicit window identity & boundary metadata (MK 0519643+).
     pub window_index: usize,
     pub window_id: Option<String>,
     pub sample_count: u64,
     pub start_frame: Option<u64>,
     pub end_frame: Option<u64>,
     pub window_kind: &'static str,
+    pub build_fingerprint: Option<String>,
+    pub session_id: Option<String>,
     pub startup_likely: bool,
     pub low_sample_count: bool,
     /// True ONLY when explicit `window_id` or `(start_frame, end_frame)` boundaries duplicate a prior window.
@@ -182,7 +204,7 @@ fn classify_bottleneck(w: &TelemetryWindow) -> String {
     }
 }
 
-/// Parses one MK `exjin-pulse` (v0.1.10–v0.1.12) or legacy `exjin` telemetry line.
+/// Parses one MK `exjin-pulse` (v0.1.10–v0.1.12+) or legacy `exjin` telemetry line.
 /// Missing or `unknown` fields always remain `None`, never fabricated zeroes.
 /// Measured zero values (e.g. `shared_gpu_mem_mb=0`) are preserved as `Some(0)`.
 pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
@@ -204,10 +226,17 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
             }
         })
     };
+    let str_opt = |k: &str| {
+        kv.get(k)
+            .filter(|v| !is_missing(v) && !v.is_empty())
+            .map(|s| (*s).to_owned())
+    };
     let bool_opt = |k: &str| kv.get(k).map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let frames = u64_opt("frames")?;
-    let sample_count = u64_opt("window_samples").or_else(|| u64_opt("sample_count")).unwrap_or(frames);
+    let sample_count = u64_opt("window_samples")
+        .or_else(|| u64_opt("sample_count"))
+        .unwrap_or(frames);
     let native_fps = f64_opt("real_fps")?;
     let is_pulse_v2 = line.contains("exjin-pulse") || kv.contains_key("commit_free_min_mb");
     let format_version = if is_pulse_v2 { "exjin-pulse-v2" } else { "exjin-telemetry-v1" };
@@ -230,12 +259,13 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect())
         .unwrap_or_default();
 
-    let window_id = kv
-        .get("window_id")
-        .filter(|v| !is_missing(v) && !v.is_empty())
-        .map(|s| (*s).to_owned());
-    let start_frame = u64_opt("window_start_frame").or_else(|| u64_opt("start_frame")).or_else(|| u64_opt("frame_start"));
-    let end_frame = u64_opt("window_end_frame").or_else(|| u64_opt("end_frame")).or_else(|| u64_opt("frame_end"));
+    let window_id = str_opt("window_id");
+    let start_frame = u64_opt("window_start_frame")
+        .or_else(|| u64_opt("start_frame"))
+        .or_else(|| u64_opt("frame_start"));
+    let end_frame = u64_opt("window_end_frame")
+        .or_else(|| u64_opt("end_frame"))
+        .or_else(|| u64_opt("frame_end"));
     let explicit_mode = kv.get("window_mode").or_else(|| kv.get("window_type")).map(|s| s.to_ascii_lowercase());
     let explicit_warmup = bool_opt("warmup").unwrap_or(false)
         || bool_opt("startup").unwrap_or(false)
@@ -244,7 +274,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         Some("startup") => "startup",
         Some("warmup") => "warmup",
         Some("rolling") => "rolling",
-        Some("disjoint" | "independent") => "independent",
+        Some("disjoint") => "disjoint",
+        Some("independent") => "independent",
         _ if explicit_warmup => "warmup",
         _ => "unverified-boundaries",
     };
@@ -268,6 +299,21 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         thin_sleep_ms: f64_opt("thin_sleep_ms"),
         thin_close_ms: f64_opt("thin_close_ms"),
         gpu_exec_ms: f64_opt("gpu_exec_ms").or_else(|| f64_opt("gpu_time_ms")),
+        compute_exec_ms: f64_opt("compute_exec_ms"),
+        gpu_exec_mode: str_opt("gpu_exec_mode"),
+        gpu_exec_alignment: str_opt("gpu_exec_alignment"),
+        gpu_exec_incomplete: bool_opt("gpu_exec_incomplete"),
+        gpu_exec_span_count: u64_opt("gpu_exec_span_count"),
+        gpu_exec_contention_drops: u64_opt("gpu_exec_contention_drops"),
+        gpu_exec_dropped_spans: u64_opt("gpu_exec_dropped_spans"),
+        gpu_exec_min_frame: u64_opt("gpu_exec_min_frame"),
+        gpu_exec_max_frame: u64_opt("gpu_exec_max_frame"),
+        timing_incomplete: bool_opt("gpu_exec_incomplete").unwrap_or(false)
+            || u64_opt("gpu_exec_contention_drops").unwrap_or(0) > 0
+            || u64_opt("gpu_exec_dropped_spans").unwrap_or(0) > 0
+            || dropped_samples.unwrap_or(0) > 0
+            || explicit_warmup
+            || sample_count < 60,
         gpu_wait_ms: f64_opt("gpu_wait_ms"),
         present_ms: f64_opt("present_ms"),
         residency_ms: f64_opt("residency_ms"),
@@ -311,6 +357,8 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         start_frame,
         end_frame,
         window_kind,
+        build_fingerprint: str_opt("build_fingerprint").or_else(|| str_opt("build_id")),
+        session_id: str_opt("session_id"),
         startup_likely: explicit_warmup,
         low_sample_count: sample_count < 60,
         duplicate_window: false,
@@ -332,8 +380,9 @@ fn same_window_signature(a: &TelemetryWindow, b: &TelemetryWindow) -> bool {
         && a.max_ms == b.max_ms
 }
 
-/// Scans a log text buffer for MK telemetry windows, distinguishing confirmed duplicates
-/// (explicit ID or identical frame bounds), overlapping ranges, rolling windows, startup/warmup
+/// Scans a log text buffer for MK telemetry windows, resetting identity tracking on
+/// runtime hub restarts (`exjin-pulse: async runtime hub started`, per integration b916921)
+/// and distinguishing confirmed duplicates, overlapping ranges, rolling windows, startup/warmup
 /// windows, and mere identical consecutive metrics without explicit identity.
 pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
     let mut windows: Vec<TelemetryWindow> = Vec::new();
@@ -352,6 +401,9 @@ pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
                 || w.demand_pso_stalls.unwrap_or(0) > 0
                 || w.residency_ms.unwrap_or(0.0) > 5.0
                 || w.stalls_250 > 0;
+        }
+        if w.startup_likely {
+            w.timing_incomplete = true;
         }
         if let Some(id) = w.window_id.clone() {
             if !seen_ids.insert(id) {
@@ -475,7 +527,13 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
 
     let flagged_window_count = windows
         .iter()
-        .filter(|w| w.startup_likely || w.low_sample_count || w.duplicate_window || w.overlapping_window || w.window_kind != "independent")
+        .filter(|w| {
+            w.startup_likely
+                || w.low_sample_count
+                || w.duplicate_window
+                || w.overlapping_window
+                || (w.window_kind != "disjoint" && w.window_kind != "independent")
+        })
         .count();
     let reproducible_window_count = windows.len().saturating_sub(flagged_window_count);
     let latest = windows.last().cloned();
@@ -483,7 +541,12 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let note = if is_stale {
         "Loaded previous session telemetry (stale: older than 1 hour).".to_owned()
     } else if flagged_window_count > 0 {
-        format!("Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping/unverified).", windows.len(), reproducible_window_count, flagged_window_count)
+        format!(
+            "Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping/unverified).",
+            windows.len(),
+            reproducible_window_count,
+            flagged_window_count
+        )
     } else {
         "Loaded measured windows emitted by EXJIN runtime telemetry.".to_owned()
     };
@@ -691,6 +754,68 @@ exjin-pulse: window_id=w3 start_frame=550 end_frame=849 window_mode=independent 
     }
 
     #[test]
+    fn parses_mk_0519643_disjoint_window_and_diagnostic_scenario() {
+        let line = "INFO exjin-pulse: session telemetry snapshot telemetry=\"schema_version=1 controller_mode=experimental \
+            frames=600 real_fps=16.6 generated_fps=unknown displayed_fps=unknown p50_ms=66.4 p95_ms=75.2 p99_ms=78.1 \
+            gpu_exec_ms=unknown gpu_wait_ms=18.40 present_ms=21.27 residency_ms=1.10 \
+            vram_peak_mb=4920 vram_budget_min_mb=5120 shared_gpu_mem_mb=1319 \
+            fg_backend=none fg_mult=1 fg_reserve_mb=0 fg_memory_overhead_mb=unknown \
+            ram_free_min_mb=376 commit_free_min_mb=2048 process_working_set_mb=6200 process_commit_mb=17512 \
+            applied_actions=read_pool_trimmed window_id=2 window_samples=300 \
+            window_start_frame=301 window_end_frame=600 window_mode=disjoint warmup=false \
+            build_fingerprint=0519643 session_id=sess-20261230-a\"";
+        let w = parse_telemetry_line(line).expect("should parse MK 0519643 disjoint line");
+        assert_eq!(w.window_id.as_deref(), Some("2"));
+        assert_eq!(w.sample_count, 300);
+        assert_eq!(w.start_frame, Some(301));
+        assert_eq!(w.end_frame, Some(600));
+        assert_eq!(w.window_kind, "disjoint");
+        assert!(!w.startup_likely);
+        assert_eq!(w.native_fps, 16.6);
+        assert_eq!(w.present_ms, Some(21.27));
+        assert_eq!(w.shared_gpu_mem_mb, Some(1319));
+        assert_eq!(w.ram_free_min_mb, Some(376));
+        assert_eq!(w.process_commit_mb, Some(17512));
+        assert_eq!(w.gpu_exec_ms, None);
+        assert_eq!(w.fg_measured_overhead_mb, None);
+        assert_eq!(w.applied_actions, vec!["read_pool_trimmed"]);
+        assert_eq!(w.build_fingerprint.as_deref(), Some("0519643"));
+        assert_eq!(w.session_id.as_deref(), Some("sess-20261230-a"));
+    }
+
+    #[test]
+    fn parses_mk_4fd5737_gpu_span_timing_and_hub_reset() {
+        let log = "\
+INFO exjin-pulse: schema_version=1 frames=300 real_fps=40.0 window_id=1 window_samples=300 window_start_frame=1 window_end_frame=300 window_mode=disjoint warmup=false
+INFO exjin-pulse: async runtime hub started
+INFO exjin-pulse: schema_version=1 controller_mode=observe frames=300 real_fps=20.0 \
+window_id=1 window_samples=300 window_start_frame=301 window_end_frame=600 window_mode=disjoint warmup=false \
+gpu_exec_ms=22.50 compute_exec_ms=unknown gpu_exec_dropped_spans=3 \
+gpu_exec_mode=list_span_approx gpu_exec_alignment=landed_window gpu_exec_incomplete=true \
+gpu_exec_span_count=142 gpu_exec_contention_drops=2 gpu_exec_min_frame=299 gpu_exec_max_frame=600 \
+build_fingerprint=4fd5737 session_id=sess-20261230-b";
+        let windows = parse_telemetry_log(log, 10);
+        // Hub restart clears prior session windows & seen_ids so new session's window_id=1 is NOT a duplicate.
+        assert_eq!(windows.len(), 1);
+        let w = &windows[0];
+        assert!(!w.duplicate_window);
+        assert_eq!(w.window_kind, "disjoint");
+        assert_eq!(w.gpu_exec_ms, Some(22.5));
+        assert_eq!(w.compute_exec_ms, None);
+        assert_eq!(w.gpu_exec_mode.as_deref(), Some("list_span_approx"));
+        assert_eq!(w.gpu_exec_alignment.as_deref(), Some("landed_window"));
+        assert_eq!(w.gpu_exec_incomplete, Some(true));
+        assert_eq!(w.gpu_exec_span_count, Some(142));
+        assert_eq!(w.gpu_exec_contention_drops, Some(2));
+        assert_eq!(w.gpu_exec_dropped_spans, Some(3));
+        assert_eq!(w.gpu_exec_min_frame, Some(299));
+        assert_eq!(w.gpu_exec_max_frame, Some(600));
+        assert!(w.timing_incomplete);
+        assert_eq!(w.build_fingerprint.as_deref(), Some("4fd5737"));
+        assert_eq!(w.session_id.as_deref(), Some("sess-20261230-b"));
+    }
+
+    #[test]
     fn accepts_actual_mk_disjoint_schema_and_restarts_session_identity() {
         let log = "exjin-pulse: window_id=1 window_samples=300 window_start_frame=1 window_end_frame=300 window_mode=disjoint warmup=false frames=300 real_fps=20.0\n\
 exjin-pulse: async runtime hub started\n\
@@ -701,7 +826,7 @@ exjin-pulse: window_id=2 window_samples=1200 window_start_frame=1201 window_end_
         assert_eq!(windows[0].sample_count, 1200);
         assert_eq!(windows[0].start_frame, Some(1));
         assert_eq!(windows[0].end_frame, Some(1200));
-        assert_eq!(windows[0].window_kind, "independent");
+        assert_eq!(windows[0].window_kind, "disjoint");
         assert!(!windows[0].duplicate_window);
         assert_eq!(windows[1].start_frame, Some(1201));
         assert_eq!(windows[1].end_frame, Some(2400));

@@ -287,8 +287,16 @@ export function validateConfiguration(input: {
     })
   }
 
-  // 4b. Visual & streaming override audit (keep Console Default clean unless intentionally overridden)
-  const overrideAuditKeys = ['timecycle_quality', 'texture_streaming_quality', 'tree_quality', 'gamma', 'vignette'] as const
+  // 4b. Visual, lighting & streaming override audit (keep Console Default clean unless intentionally overridden)
+  const overrideAuditKeys = [
+    'timecycle_quality',
+    'global_illumination_quality',
+    'texture_streaming_quality',
+    'tree_quality',
+    'lens_flares_screen_res_div_exponent',
+    'gamma',
+    'vignette',
+  ] as const
   const activeVisualOverrides = overrideAuditKeys.filter(k => isActive(get(k)))
   if (activeVisualOverrides.length) {
     findings.push({
@@ -297,7 +305,34 @@ export function validateConfiguration(input: {
       category: 'visual',
       keys: [...activeVisualOverrides],
       summary: `Explicit visual/streaming override(s): ${activeVisualOverrides.join(', ')}`,
-      explanation: 'These overrides replace the console default (timecycle_quality, texture_streaming_quality, and tree_quality are marked untested in settings.rs; no defect is asserted without evidence). Leave at Default to restore console-native behavior. Restart required where noted in Settings.',
+      explanation: 'These overrides replace the console default (timecycle_quality, global_illumination_quality, texture_streaming_quality, tree_quality, and lens_flares_screen_res_div_exponent are marked untested in settings.rs; lens_flares_screen_res_div_exponent is a flare resolution shift — MK 4fd5737 applies a dynamic floor 2..=3 keeping BrightPass <=270px at >1080p or with external upscalers, opt-out LARP_LENS_FLARES_ABOVE_RETAIL=1 — NOT bloom/glare intensity; no defect is asserted without evidence). Leave at Default to restore console-native behavior. Restart required where noted in Settings.',
+    })
+  }
+
+  const distantTexKeys = [
+    'tex_lod_scale_global',
+    'tex_lod_scale_mat_high',
+    'tex_lod_scale_mat_med',
+    'tex_lod_scale_mat_low',
+    'tex_lod_scale_buildings',
+    'tex_lod_scale_objects',
+    'tex_lod_scale_hd',
+    'tex_lod_scale_orphan_hd',
+    'tex_lod_scale_lod',
+    'tex_lod_scale_slod1',
+    'tex_lod_scale_slod2',
+    'tex_lod_scale_slod3',
+    'tex_lod_scale_slod4',
+  ].filter(k => isActive(get(k)))
+  if (distantTexKeys.length) {
+    findings.push({
+      id: 'distant-texture-lod-overrides',
+      severity: 'warning',
+      category: 'visual',
+      keys: distantTexKeys,
+      summary: `Manual distant-texture LOD override(s) active (${distantTexKeys.length})`,
+      explanation: 'Manual tex_lod_scale_* values are marked untested in settings.rs and may cause softer or inconsistent distant rendering when set below console defaults. Reset to Default unless intentionally comparing distance scaling.',
+      suggestedFix: 'Reset manual tex_lod_scale_* keys to Default.',
     })
   }
 

@@ -106,18 +106,19 @@ function drawUpdateUi(): void {
   banner.hidden = !available || !state.ready || !!state.process?.active || state.updateInstalling ||
     available.latestVersion === state.dismissedVersion
   if (!available || banner.hidden) return
-  if (banner.dataset.version !== available.latestVersion) {
-    banner.dataset.version = available.latestVersion
+  const bannerKey = `${version}->${available.latestVersion}`
+  if (banner.dataset.version !== bannerKey) {
+    banner.dataset.version = bannerKey
     banner.innerHTML = `
       <div class="update-banner-head">
         ${icons.download}
         <div class="update-banner-copy">
           <strong>${tx('VODKA {0} is available', available.latestVersion)}</strong>
-          <small>${esc(releaseSummary(available))}</small>
+          <small>v${esc(version)} → v${esc(available.latestVersion)} · ${esc(releaseSummary(available))}</small>
         </div>
         <div class="update-banner-actions">
-          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Later')}</button>
-          <button type="button" class="btn sm primary" data-action="review-update">${tx('Update')}</button>
+          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Dismiss')}</button>
+          <button type="button" class="btn sm primary" data-action="review-update">${tx('Update & Restart')}</button>
         </div>
       </div>`
   }

@@ -102,6 +102,59 @@ fn queue_taa_for_switch(opts: &mut [Opt]) -> bool {
     false
 }
 
+/// Dynamic floor (`2..=3`) for `lens_flares_screen_res_div_exponent` so BrightPass
+/// stays `<= 270px` tall at >1080p or with external upscalers running at output
+/// resolution (prevents oversized starburst night flares; NOT a glare intensity control).
+/// Adapted from Tequila v0.8.2 / Issue #129 (wbkepler), larp-more-better
+/// (ce391be, fb6174f, 9fc9098), and neon-flamingo (534a9de, 55dab14), GPL-3.0-or-later.
+fn lens_flares_min_div((out_w, out_h): (u32, u32), external_upscaler: bool) -> u32 {
+    let (pw, ph) = if external_upscaler { (out_w, out_h) } else { (out_w * 2 / 3, out_h * 2 / 3) };
+    let mut div = 2u32;
+    while div < 3 && (ph >> div) > 270 {
+        div += 1;
+    }
+    while div > 2 && (pw.max(ph) >> div) < 128 {
+        div -= 1;
+    }
+    div
+}
+
+fn clamp_lens_flares(
+    key: &str,
+    written: Option<f64>,
+    title: Option<f64>,
+    output: Option<(u32, u32)>,
+    external_upscaler: bool,
+    allow_above_retail: bool,
+) -> Option<f64> {
+    if key != "lens_flares_screen_res_div_exponent" || allow_above_retail {
+        return written;
+    }
+    let Some(size) = output else { return written };
+    let Some(want) = written.or(title) else { return written };
+    let floor = f64::from(lens_flares_min_div(size, external_upscaler));
+    if want < floor {
+        Some(floor)
+    } else {
+        written
+    }
+}
+
+fn queue_lens_flares_for_switch(opts: &mut [Opt]) -> bool {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.key == "lens_flares_screen_res_div_exponent")
+        && o.queued.is_none()
+    {
+        o.queued = Some(o.running);
+        return true;
+    }
+    false
+}
+
+fn run_output_size() -> Option<(u32, u32)> {
+    let guard = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    (guard.size.0 > 0 && guard.size.1 > 0).then_some(guard.size)
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -1407,6 +1460,46 @@ pub unsafe fn applying(block: *mut u8) {
     }
     // SAFETY: the caller's block, writable.
     unsafe { ui_layout(block, first) };
+    // Clamp `lens_flares_screen_res_div_exponent` after `ui_layout` settles `RUN_OUTPUT`,
+    // without overwriting `o.title` so live upscaler switches restore cleanly.
+    if let Some(o) = s.opts.iter().find(|o| o.def.key == "lens_flares_screen_res_div_exponent") {
+        static LENS_FLARES_FREE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let allow = *LENS_FLARES_FREE
+            .get_or_init(|| std::env::var("LARP_LENS_FLARES_ABOVE_RETAIL").is_ok_and(|v| v.trim() == "1"));
+        // The settings mutex is already held here. Do not call output_size(), which locks it again.
+        let output = run_output_size().or_else(|| {
+            s.opts.iter().find(|opt| matches!(opt.def.target, Target::OutputSize { .. }))
+                .and_then(|opt| opt.env.as_ref().map(|(_, v)| size_of(*v)))
+        });
+        let written = o.written();
+        let clamped = clamp_lens_flares(
+            o.def.key,
+            written,
+            o.title,
+            output,
+            larp_gpu::dlss::external_requested(),
+            allow,
+        );
+        if clamped != written
+            && let Some(val) = clamped
+        {
+            // SAFETY: caller's writable `BLOCK_SIZE` block.
+            unsafe { put(block, o.def.target, val) };
+            if let Some((w, h)) = output {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                let want = written.or(o.title).unwrap_or_default();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        floor = val,
+                        want,
+                        width = w,
+                        height = h,
+                        "settings: lens_flares_screen_res_div_exponent held at {val} (from {want}) for {w}x{h} (LARP_LENS_FLARES_ABOVE_RETAIL=1 lets it run)"
+                    );
+                });
+            }
+        }
+    }
     if HDR_STEP.load(Ordering::Acquire) == STEP_GIVEN {
         if let Some(at) = black_level_at() {
             // SAFETY: the caller's block, writable; a field of the table.
@@ -2995,5 +3088,27 @@ mod tests {
         }
         assert_eq!(parse(def, "0.75").unwrap(), Some(1), "a number names its choice too");
         assert_eq!(parse(def, "0.25"), Some(Some(3)));
+    }
+
+    #[test]
+    fn lens_flares_clamp_tracks_resolution_and_upscaler() {
+        let key = "lens_flares_screen_res_div_exponent";
+        // 1080p: external upscaler keeps BrightPass at 1080>>2 = 270px (floor=2);
+        // 1440p external: 1440>>2 = 360 > 270 -> floor=3 (180px).
+        assert_eq!(lens_flares_min_div((1920, 1080), true), 2);
+        assert_eq!(lens_flares_min_div((2560, 1440), true), 3);
+        assert_eq!(lens_flares_min_div((3840, 2160), true), 3);
+        // Internal 2/3 dynamic scale at 1440p: (960 >> 2) = 240 <= 270 -> floor=2.
+        assert_eq!(lens_flares_min_div((2560, 1440), false), 2);
+        // 4K internal: (1440 >> 2) = 360 > 270 -> floor=3.
+        assert_eq!(lens_flares_min_div((3840, 2160), false), 3);
+
+        // Clamp raises values below floor, keeps higher values, honors opt-out, ignores None output.
+        assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), Some((2560, 1440)), true, false), Some(3.0));
+        assert_eq!(clamp_lens_flares(key, None, Some(1.0), Some((2560, 1440)), true, false), Some(3.0));
+        assert_eq!(clamp_lens_flares(key, Some(4.0), Some(1.0), Some((2560, 1440)), true, false), Some(4.0));
+        assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), Some((2560, 1440)), true, true), Some(0.0));
+        assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), None, true, false), Some(0.0));
+        assert_eq!(clamp_lens_flares("other_key", Some(0.0), Some(0.0), Some((3840, 2160)), true, false), Some(0.0));
     }
 }

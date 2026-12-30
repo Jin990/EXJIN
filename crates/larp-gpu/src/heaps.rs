@@ -348,7 +348,14 @@ static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 // It is independent of the texture arena, which itself needs upload heaps.
 static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
 const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-const UPLOAD_LIMIT: usize = 8;
+// Baseline and tiered upload-spare limits adapted from Tequila v0.8.2 / VODKA v0.9.1
+// (GPL-3.0-or-later): avoid pinning 8 idle upload heaps when RAM/commit or shared
+// GPU memory is tight, while keeping burst spares on systems with ample headroom.
+const UPLOAD_LIMIT: usize = 2;
+const UPLOAD_AMPLE: usize = 4;
+const UPLOAD_AMPLE_RAM: u64 = 8 << 30;
+const UPLOAD_KEPT: usize = 8;
+const UPLOAD_KEPT_RAM: u64 = 12 << 30;
 const UPLOAD_IDLE_MS: u64 = 10_000;
 // Publish the entire reserve policy at once to growth and return paths.
 static UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(UPLOAD_LIMIT);
@@ -380,12 +387,30 @@ fn card_short(video: Option<[u64; 4]>) -> bool {
     video.is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3)
 }
 
+fn ample(headroom: Option<(u64, u64)>, video: Option<[u64; 4]>) -> bool {
+    headroom.is_some_and(|(commit, physical)| commit.min(physical) >= UPLOAD_AMPLE_RAM)
+        && video.is_some_and(|[own_budget, own_used, budget, used]| {
+            budget > 0 && used <= budget / 2 && own_budget > 0 && own_used <= own_budget / 8 * 7
+        })
+}
+
+fn keeps(headroom: Option<(u64, u64)>, video: Option<[u64; 4]>) -> bool {
+    headroom.is_some_and(|(commit, physical)| commit.min(physical) >= UPLOAD_KEPT_RAM)
+        && video.is_some_and(|[_, _, budget, used]| budget > 0 && used <= budget / 2)
+}
+
 fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]>, previous: usize) -> usize {
     if card_short(video) {
         return 0; // Preserve the shared video memory budget guard.
     }
     if !ram {
-        return UPLOAD_LIMIT;
+        return if keeps(headroom, video) {
+            UPLOAD_KEPT
+        } else if ample(headroom, video) {
+            UPLOAD_AMPLE
+        } else {
+            UPLOAD_LIMIT
+        };
     }
     // Match the pipeline workers' critical floor. A failed sample must
     // not relax an existing critical limit.
@@ -399,7 +424,7 @@ fn upload_growth_allowed() -> bool {
 }
 
 fn growth_ahead(spares: usize, ram: bool) -> bool {
-    spares == UPLOAD_LIMIT && !ram
+    spares >= UPLOAD_LIMIT && !ram
 }
 
 fn needs_room(pool: &Pool) -> bool {
@@ -451,7 +476,7 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, limit: usize, newest:
     match limit {
         0 => true,
         1 => !newest || since.is_none_or(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS),
-        _ => empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS),
+        n => empty > n && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS),
     }
 }
 
@@ -477,11 +502,12 @@ pub(crate) fn second() {
         crate::mips::trim_read_pool();
     }
     let video = crate::host::host().and_then(|h| h.video_memory());
-    let limit = upload_spares(give, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
+    let prev = UPLOAD_SPARES.load(Ordering::Relaxed);
+    let limit = upload_spares(give, headroom, video, prev);
     UPLOAD_SPARES.store(limit, Ordering::Relaxed);
     CARD_SHORT.store(card_short(video), Ordering::Relaxed);
     crate::detile_gpu::trim_idle();
-    let pressure = limit < UPLOAD_LIMIT;
+    let pressure = limit < UPLOAD_LIMIT || limit < prev;
     if pressure || crate::perf_flags::upload_heap_retain() {
         trim_upload_spares(ram, limit);
     }
@@ -513,7 +539,7 @@ fn trim_upload_spares(ram: bool, limit: usize) {
                 } else if let Some(heap) = slot.take() {
                     retired.push((Kind::Upload, heap));
                 }
-                if limit == UPLOAD_LIMIT {
+                if limit >= UPLOAD_LIMIT {
                     break;
                 }
             }
@@ -642,8 +668,8 @@ fn defer_heap(kind: Kind, heap: Heap, relief: bool) -> Option<Heap> {
 /// How many empty heaps of `kind` stay when one is given back: uploads have
 /// `limit` of them with the reserve on (`retain`) or under pressure, every
 /// other pool one.
-fn spares_kept(kind: Kind, limit: usize, retain: bool) -> usize {
-    if kind == Kind::Upload && (retain || limit < UPLOAD_LIMIT) { limit } else { 1 }
+fn spares_kept(kind: Kind, limit: usize, _retain: bool) -> usize {
+    if kind == Kind::Upload { limit } else { 1 }
 }
 
 /// Whether one of `empties` empty heaps goes only because the PC is short of
@@ -651,7 +677,7 @@ fn spares_kept(kind: Kind, limit: usize, retain: bool) -> usize {
 fn let_go_for_ram(kind: Kind, empties: usize) -> bool {
     crate::ram::giving()
         && !CARD_SHORT.load(Ordering::Relaxed)
-        && empties <= spares_kept(kind, UPLOAD_LIMIT, crate::perf_flags::upload_heap_retain())
+        && empties <= spares_kept(kind, UPLOAD_KEPT, crate::perf_flags::upload_heap_retain())
 }
 
 /// Offers what the release thread refused again, until each pool is back at
@@ -875,7 +901,7 @@ fn return_piece<H>(
         (i != heap && h.as_ref().is_some_and(Heap::empty)).then_some(i)
     });
     // As many stay as [`spares_kept`] says.
-    if kind == Kind::Upload && (retain || limit < UPLOAD_LIMIT) {
+    if kind == Kind::Upload {
         retire_on_return(limit, heap, others)
     } else {
         others.next().map(|_| heap)
@@ -1133,13 +1159,17 @@ mod tests {
         assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, UPLOAD_LIMIT, false));
         assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_LIMIT, false));
         assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_LIMIT, false));
+        assert!(!trim_upload(4, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_AMPLE, false));
+        assert!(trim_upload(5, Some(20), UPLOAD_IDLE_MS + 20, UPLOAD_AMPLE, false));
         assert!(trim_upload(1, Some(20), 20, 0, true));
         assert!(trim_upload(2, Some(20), 20, 1, false));
         assert!(!trim_upload(2, Some(20), 20, 1, true));
         assert!(trim_upload(1, Some(20), UPLOAD_IDLE_MS + 20, 1, true));
         assert_eq!(retire_on_return(1, 4, [2].into_iter()), Some(2));
-        assert_eq!(retire_on_return(UPLOAD_LIMIT, 8, 0..8), Some(8));
-        assert_eq!(retire_on_return(UPLOAD_LIMIT, 7, 0..7), None);
+        assert_eq!(retire_on_return(UPLOAD_LIMIT, 2, 0..2), Some(2));
+        assert_eq!(retire_on_return(UPLOAD_LIMIT, 1, 0..1), None);
+        assert_eq!(retire_on_return(UPLOAD_KEPT, 8, 0..8), Some(8));
+        assert_eq!(retire_on_return(UPLOAD_KEPT, 7, 0..7), None);
     }
 
     #[test]
@@ -1173,12 +1203,29 @@ mod tests {
 
     #[test]
     fn no_heap_is_made_ahead_of_need_once_the_pc_is_short_of_memory() {
-        assert!(growth_ahead(UPLOAD_LIMIT, false));
-        // The first seconds of pressure, while every spare may still stay.
-        assert!(!growth_ahead(UPLOAD_LIMIT, true));
+        for spares in [UPLOAD_LIMIT, UPLOAD_AMPLE, UPLOAD_KEPT] {
+            assert!(growth_ahead(spares, false));
+            // The first seconds of pressure, while every spare may still stay.
+            assert!(!growth_ahead(spares, true));
+        }
         for spares in [0, 1] {
             assert!(!growth_ahead(spares, false));
         }
+    }
+
+    #[test]
+    fn tiered_upload_spares_scale_with_ram_and_video_headroom() {
+        let gib = 1 << 30;
+        let calm = Some([6 * gib, 4 * gib, 8 * gib, 2 * gib]); // <=87.5% VRAM, <=50% shared
+        let hot_vram = Some([6 * gib, 6 * gib, 8 * gib, 2 * gib]); // >87.5% VRAM, <=50% shared
+        let hot_shared = Some([6 * gib, 3 * gib, 8 * gib, 5 * gib]); // >50% shared
+        assert_eq!(upload_spares(false, Some((6 * gib, 6 * gib)), calm, 0), UPLOAD_LIMIT);
+        assert_eq!(upload_spares(false, Some((8 * gib, 8 * gib)), calm, 0), UPLOAD_AMPLE);
+        assert_eq!(upload_spares(false, Some((8 * gib, 8 * gib)), hot_vram, 0), UPLOAD_LIMIT);
+        assert_eq!(upload_spares(false, Some((8 * gib, 8 * gib)), hot_shared, 0), UPLOAD_LIMIT);
+        assert_eq!(upload_spares(false, Some((12 * gib, 12 * gib)), calm, 0), UPLOAD_KEPT);
+        assert_eq!(upload_spares(false, Some((12 * gib, 12 * gib)), hot_vram, 0), UPLOAD_KEPT);
+        assert_eq!(upload_spares(false, Some((12 * gib, 12 * gib)), hot_shared, 0), UPLOAD_LIMIT);
     }
 
     #[test]
@@ -1260,8 +1307,8 @@ mod tests {
     #[test]
     fn the_spares_a_pool_keeps_are_the_same_on_return_and_on_a_retry() {
         for kind in PC_KINDS {
-            for (limit, retain) in [0, 1, UPLOAD_LIMIT].into_iter().flat_map(|n| [(n, false), (n, true)]) {
-                let mut heaps: Vec<_> = (0..UPLOAD_LIMIT + 2).map(|_| {
+            for (limit, retain) in [0, 1, UPLOAD_LIMIT, UPLOAD_AMPLE, UPLOAD_KEPT].into_iter().flat_map(|n| [(n, false), (n, true)]) {
+                let mut heaps: Vec<_> = (0..UPLOAD_KEPT + 2).map(|_| {
                     Some(Heap { heap: (), size: 64, free: BTreeMap::new(), free_bytes: 0, empty_since: None })
                 }).collect();
                 for i in 0..heaps.len() {

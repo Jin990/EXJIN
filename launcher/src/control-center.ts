@@ -72,6 +72,16 @@ interface TelemetryWindow {
   thinSleepMs: number | null
   thinCloseMs: number | null
   gpuExecMs?: number | null
+  computeExecMs?: number | null
+  gpuExecMode?: string | null
+  gpuExecAlignment?: string | null
+  gpuExecIncomplete?: boolean | null
+  gpuExecSpanCount?: number | null
+  gpuExecContentionDrops?: number | null
+  gpuExecDroppedSpans?: number | null
+  gpuExecMinFrame?: number | null
+  gpuExecMaxFrame?: number | null
+  timingIncomplete?: boolean
   gpuWaitMs: number | null
   presentMs: number | null
   residencyMs: number | null
@@ -115,6 +125,8 @@ interface TelemetryWindow {
   startFrame?: number | null
   endFrame?: number | null
   windowKind?: string
+  buildFingerprint?: string | null
+  sessionId?: string | null
   startupLikely?: boolean
   lowSampleCount?: boolean
   duplicateWindow?: boolean
@@ -347,6 +359,31 @@ function renderTelemetryBody(): string {
     ? lcBadge('experimental', 'Experimental')
     : lcBadge('active', 'Active')
 
+  const gpuApprox = w?.gpuExecMode === 'list_span_approx' || w?.gpuExecAlignment === 'landed_window'
+  const gpuIncomplete = !!w?.gpuExecIncomplete
+    || (w?.gpuExecContentionDrops ?? 0) > 0
+    || (w?.gpuExecDroppedSpans ?? 0) > 0
+    || (w?.droppedSamples ?? 0) > 0
+    || !!w?.timingIncomplete
+  const execTag = (ms: number | null | undefined) => {
+    if (ms == null) return na()
+    const badges: string[] = []
+    if (gpuApprox) badges.push(`<small class="cc-src-tag warn">${esc('Approx')}</small>`)
+    if (gpuIncomplete) badges.push(`<small class="cc-src-tag warn">${esc('Incomplete')}</small>`)
+    if (!badges.length) badges.push(`<small class="cc-src-tag">${esc(t('Measured'))}</small>`)
+    return `${msOrNa(ms, 2)} ${badges.join(' ')}`
+  }
+  const gpuSpanDetail = (() => {
+    if (w?.gpuExecSpanCount == null && w?.gpuExecDroppedSpans == null && w?.gpuExecContentionDrops == null) return na()
+    const parts: string[] = []
+    if (w?.gpuExecSpanCount != null) parts.push(`${w.gpuExecSpanCount} spans`)
+    if (w?.gpuExecDroppedSpans != null) parts.push(`${w.gpuExecDroppedSpans} dropped`)
+    if (w?.gpuExecContentionDrops != null) parts.push(`${w.gpuExecContentionDrops} contention`)
+    if (w?.gpuExecMinFrame != null && w?.gpuExecMaxFrame != null) parts.push(`frames ${w.gpuExecMinFrame}–${w.gpuExecMaxFrame}`)
+    if (gpuIncomplete) parts.push('<small class="cc-src-tag warn">Incomplete</small>')
+    return parts.join(' · ')
+  })()
+
   const rows = w ? [
     metricRow(t('Native FPS'), `${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`),
     metricRow(t('Generated FPS'), w.generatedFps != null ? `${w.generatedFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
@@ -354,7 +391,10 @@ function renderTelemetryBody(): string {
     metricRow(t('Frame Time (p50 / p95 / p99)'), framePctText),
     metricRow(t('Max / Jitter'), maxJitterText),
     metricRow(t('Hitches (>50 / >100 / >250 ms)'), `${w.stalls50} / ${w.stalls100} / ${w.stalls250}`),
-    metricRow('GPU Execution Time', w.gpuExecMs != null ? `${msOrNa(w.gpuExecMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
+    metricRow('Graphics Exec (GPU)', execTag(w.gpuExecMs)),
+    metricRow('Compute Exec (GPU)', execTag(w.computeExecMs)),
+    metricRow('GPU Timestamp Dropped Spans', w.gpuExecDroppedSpans != null ? `${w.gpuExecDroppedSpans}${w.gpuExecDroppedSpans > 0 ? ' <small class="cc-src-tag warn">Incomplete</small>' : ''}` : na()),
+    metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow(t('Bottleneck'), w.bottleneck === 'Unavailable' ? na() : esc(w.bottleneck)),
@@ -371,7 +411,7 @@ function renderTelemetryBody(): string {
     metricRow('RAM Preload Skips / Recoveries', w.preloadRamSkipped != null || w.preloadRamRecoveries != null ? `${w.preloadRamSkipped ?? '—'} / ${w.preloadRamRecoveries ?? '—'}` : na()),
     metricRow('Demand pipeline stalls / worst (session)', w.demandPsoStalls != null ? `${w.demandPsoStalls} / ${w.demandPsoMaxMs ?? '—'} ms` : na()),
     metricRow('Storage read average / max (session)', w.storageReadAvgMs != null ? `${w.storageReadAvgMs.toFixed(2)} / ${w.storageReadMaxMs?.toFixed(2) ?? '—'} ms` : na()),
-    metricRow('Texture upload-enqueue latency (n · avg / max)', residencyText),
+    metricRow('GPU residency (n · avg / max)', residencyText),
     metricRow('Late / missing / churn resources', (w.lateResources != null || w.missingResources != null || w.residencyChurn != null) ? `${w.lateResources ?? '—'} / ${w.missingResources ?? '—'} / ${w.residencyChurn ?? '—'}` : na()),
     metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
     metricRow('Pending texture uploads', w.pendingTextureUpgrades != null ? String(w.pendingTextureUpgrades) : na()),
@@ -389,13 +429,23 @@ function renderTelemetryBody(): string {
         </div>
       </div>
       ${telemetrySnap?.isStale ? `<div class="cc-banner warn" role="status">${tx('Stale session (older than 1 hour)')}</div>` : ''}
-      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping).</div>` : ''}
-      ${w?.startupLikely || w?.lowSampleCount || w?.duplicateWindow || w?.overlappingWindow ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : ''].filter(Boolean).join(', ')}.</p>` : ''}
+      ${flaggedCount > 0 ? `<div class="cc-banner warn" role="status">Window hygiene: ${reproCount} reproducible · ${flaggedCount} flagged (startup / low-sample / duplicate / overlapping / unverified).</div>` : ''}
+      ${w && (w.startupLikely || w.lowSampleCount || w.duplicateWindow || w.overlappingWindow || gpuIncomplete) ? `<p class="cc-muted">Latest window flags: ${[w.startupLikely ? 'startup/warmup' : '', w.lowSampleCount ? 'low-sample (<60)' : '', w.duplicateWindow ? 'duplicate (confirmed ID/bounds)' : '', w.overlappingWindow ? 'overlapping frame bounds' : '', gpuIncomplete ? 'incomplete timing/dropped spans' : ''].filter(Boolean).join(', ')}.</p>` : ''}
       ${w?.repeatedMetricsOnly ? `<p class="cc-muted">Note: identical consecutive metrics without explicit window ID/bounds — not proof of a duplicate window.</p>` : ''}
-      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}</p>` : ''}
+      ${w ? `<p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>` : ''}
+      ${w && (w.nativeFps < 24 || (w.presentMs != null && w.presentMs >= 10) || (w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512) || (w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024)) ? `
+        <div class="cc-banner warn" role="status">
+          ${[
+            w.nativeFps < 24 ? `Low native FPS (${w.nativeFps.toFixed(1)}): check pacing/pressure before enabling Frame Generation.` : '',
+            w.presentMs != null && w.presentMs >= 10 ? `Elevated presentation wait (${w.presentMs.toFixed(2)} ms).` : '',
+            w.sharedGpuMemMb != null && w.sharedGpuMemMb >= 512 ? `High shared GPU memory spill (${w.sharedGpuMemMb} MiB).` : '',
+            w.ramFreeMinMb != null && w.ramFreeMinMb <= 1024 ? `Critical physical RAM headroom (${w.ramFreeMinMb} MiB free).` : '',
+          ].filter(Boolean).join(' ')}
+        </div>` : ''}
       ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w?.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
       <p class="cc-muted">${esc(telemetrySnap?.note ?? 'Click Refresh to load EXJIN_TELEMETRY=1 summaries from runtime logs.')}</p>
       ${w ? `<div class="cc-grid">${rows}</div>
+        <p class="cc-muted">Adapter VRAM values reflect driver/DXGI measurements, not internal pool estimates. ${gpuApprox ? 'GPU command-list span timings (<code>list_span_approx</code> / <code>landed_window</code>) are approximate and can land 1–2 frames late — not exact per-pass GPU timers. ' : ''}Graphics/compute GPU times are marked Incomplete whenever spans or samples are dropped.</p>
         ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}`
         : `<div class="cc-empty">Unmeasured fields remain Unavailable until the runtime emits <code>EXJIN_TELEMETRY=1</code> logs.</div>`}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
@@ -412,7 +462,7 @@ function renderTelemetryBody(): string {
         <select class="input" id="cc-pref-policy">
           <option value="off"${runtimePrefs.adaptivePolicy === 'off' ? ' selected' : ''}>Safe / Default (off)</option>
           <option value="observe"${runtimePrefs.adaptivePolicy === 'observe' ? ' selected' : ''}>Diagnostic / Observe (observation-only logging)</option>
-          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve; streaming caps not yet applied)</option>
+          <option value="experimental"${runtimePrefs.adaptivePolicy === 'experimental' ? ' selected' : ''}>Experimental (adaptive reserve + read_pool_trimmed under pressure; streaming caps not yet applied)</option>
         </select>
       </div>
       <div class="cc-field">
@@ -429,7 +479,7 @@ function renderTelemetryBody(): string {
         <label for="cc-pref-window">Report interval (<strong>frames</strong>, 30–3600; default 300 frames — not seconds) <span class="cc-lc-row">${lcBadge('active', 'Active')}${lcBadge('restart', 'Restart required')}</span></label>
         <input class="input" id="cc-pref-window" type="number" min="30" max="3600" step="10" value="${runtimePrefs.telemetryWindow}">
       </div>
-      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Streaming cap enforcement · Live GPU timestamp export awaiting runtime integration · PortWatch API.</p>
+      <p class="cc-muted">Not yet emitted / unsupported: ${lcBadge('unsupported', 'Unsupported')} Bloom &amp; Glare Intensity (MK 4fd5737 adds a dynamic floor clamp on <code>lens_flares_screen_res_div_exponent</code> — BrightPass &le;270px flare resolution shift at &gt;1080p/external upscalers, NOT intensity; gamma is not substituted) · Streaming cap enforcement · PortWatch API.</p>
       <div class="cc-actions">
         <button type="button" class="btn sm primary" data-cc-action="save-prefs">${tx('Save')}</button>
       </div>

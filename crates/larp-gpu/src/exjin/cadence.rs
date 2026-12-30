@@ -368,3 +368,223 @@ impl GpuTimestampRing {
         self.dropped_overflow
     }
 }
+
+/// Default per-queue command-list span capacity (~256 KiB per queue), sized for
+/// 300-frame windows at 50+ command lists/frame before compaction is needed.
+pub const DEFAULT_SPAN_CAP: usize = 16_384;
+
+/// Result drained from [`GpuIntervalMerger`] at a disjoint Pulse window boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuSpanWindow {
+    /// Merged non-overlapping command-list duration (ms/frame), `None` when
+    /// unmeasured, `frames == 0`, `frequency_hz == 0`, or invalidated by a failed drain.
+    pub busy_ms: Option<f64>,
+    /// Total valid spans recorded in this window (before compaction).
+    pub span_count: u64,
+    /// Spans dropped because capacity remained full even after in-place compaction.
+    pub overflow_drops: u64,
+    /// Lowest frame number observed across spans in this window.
+    pub min_frame: Option<u64>,
+    /// Highest frame number observed across spans in this window.
+    pub max_frame: Option<u64>,
+    /// True when overflow occurred (or flagged externally for contention/stale drain).
+    pub incomplete: bool,
+}
+
+/// Bounded per-queue interval merger that converts landed D3D12 command-list
+/// timestamp spans `[start, end]` into approximate non-overlapping queue busy
+/// milliseconds per frame — concurrent lists on the same queue are never
+/// double-counted. Note: landed spans can complete 1-2 frames after submission.
+pub struct GpuIntervalMerger {
+    spans: Vec<(u64, u64)>,
+    cap: usize,
+    span_count: u64,
+    overflow_drops: u64,
+    min_frame: Option<u64>,
+    max_frame: Option<u64>,
+}
+
+impl GpuIntervalMerger {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.clamp(16, 65_536);
+        Self {
+            spans: Vec::with_capacity(cap.min(512)),
+            cap,
+            span_count: 0,
+            overflow_drops: 0,
+            min_frame: None,
+            max_frame: None,
+        }
+    }
+
+    /// Merges overlapping intervals in-place to free slots before dropping any span.
+    fn compact(&mut self) {
+        if self.spans.len() <= 1 {
+            return;
+        }
+        self.spans.sort_unstable_by_key(|&(s, _)| s);
+        let mut write = 0usize;
+        for read in 1..self.spans.len() {
+            let (s, e) = self.spans[read];
+            if s <= self.spans[write].1 {
+                self.spans[write].1 = self.spans[write].1.max(e);
+            } else {
+                write += 1;
+                self.spans[write] = (s, e);
+            }
+        }
+        self.spans.truncate(write + 1);
+    }
+
+    /// Records a single landed GPU command-list span `(start_tick, end_tick)`
+    /// without frame tagging. Inverted or zero-length intervals are ignored safely.
+    pub fn push(&mut self, start_tick: u64, end_tick: u64) {
+        self.push_at(start_tick, end_tick, 0);
+    }
+
+    /// Records a single landed GPU command-list span tagged with the observed `frame`
+    /// (`0` = frame unknown). Compacts overlapping intervals before dropping any span.
+    pub fn push_at(&mut self, start_tick: u64, end_tick: u64, frame: u64) {
+        if end_tick <= start_tick {
+            return;
+        }
+        if self.spans.len() >= self.cap {
+            self.compact();
+            if self.spans.len() >= self.cap {
+                self.overflow_drops = self.overflow_drops.saturating_add(1);
+                return;
+            }
+        }
+        self.spans.push((start_tick, end_tick));
+        self.span_count = self.span_count.saturating_add(1);
+        if frame != 0 {
+            self.min_frame = Some(self.min_frame.map_or(frame, |m| m.min(frame)));
+            self.max_frame = Some(self.max_frame.map_or(frame, |m| m.max(frame)));
+        }
+    }
+
+    /// Discards all accumulated spans (used after a failed drain lock so stale
+    /// spans from an earlier window never bleed into a subsequent window).
+    pub fn clear(&mut self) {
+        self.spans.clear();
+        self.span_count = 0;
+        self.overflow_drops = 0;
+        self.min_frame = None;
+        self.max_frame = None;
+    }
+
+    pub fn note_dropped(&mut self) {
+        self.overflow_drops = self.overflow_drops.saturating_add(1);
+    }
+
+    /// Drains all recorded spans, merges overlaps, and returns a [`GpuSpanWindow`].
+    /// Returns `busy_ms: None` when no valid spans arrived or `frames`/`frequency_hz` is `0`.
+    pub fn drain_window(&mut self, frames: u64, frequency_hz: u64) -> GpuSpanWindow {
+        let span_count = self.span_count;
+        let overflow_drops = self.overflow_drops;
+        let min_frame = self.min_frame;
+        let max_frame = self.max_frame;
+        self.span_count = 0;
+        self.overflow_drops = 0;
+        self.min_frame = None;
+        self.max_frame = None;
+        if self.spans.is_empty() || frames == 0 || frequency_hz == 0 {
+            self.spans.clear();
+            return GpuSpanWindow {
+                busy_ms: None,
+                span_count,
+                overflow_drops,
+                min_frame,
+                max_frame,
+                incomplete: overflow_drops > 0,
+            };
+        }
+        self.compact();
+        let merged_ticks: u128 = self
+            .spans
+            .iter()
+            .fold(0u128, |acc, &(s, e)| acc.saturating_add(u128::from(e - s)));
+        self.spans.clear();
+        let ms = (merged_ticks as f64 * 1_000.0) / (frequency_hz as f64 * frames as f64);
+        GpuSpanWindow {
+            busy_ms: Some(ms),
+            span_count,
+            overflow_drops,
+            min_frame,
+            max_frame,
+            incomplete: overflow_drops > 0,
+        }
+    }
+
+    /// Convenience wrapper returning `(busy_ms_per_frame, overflow_drops)`.
+    pub fn drain_busy_ms(&mut self, frames: u64, frequency_hz: u64) -> (Option<f64>, u64) {
+        let w = self.drain_window(frames, frequency_hz);
+        (w.busy_ms, w.overflow_drops)
+    }
+}
+
+#[cfg(test)]
+mod merger_tests {
+    use super::*;
+
+    #[test]
+    fn gpu_interval_merger_merges_overlaps_and_never_fabricates_zero() {
+        let hz = 1_000_000_000; // 1 GHz = 1 ns/tick
+        let mut m = GpuIntervalMerger::new(16);
+        assert_eq!(m.drain_busy_ms(10, hz), (None, 0));
+
+        // Inverted and zero-length spans ignored.
+        m.push_at(500, 400, 5);
+        m.push_at(300, 300, 6);
+        assert_eq!(m.drain_window(1, hz), GpuSpanWindow::default());
+
+        // Two overlapping lists [10..30] ms and [20..50] ms -> merged 40 ms,
+        // plus disjoint [60..70] ms -> 50 ms total over 2 frames = 25.0 ms/frame.
+        m.push_at(20_000_000, 50_000_000, 102);
+        m.push_at(10_000_000, 30_000_000, 100);
+        m.push_at(60_000_000, 70_000_000, 105);
+        let w = m.drain_window(2, hz);
+        assert_eq!(w.span_count, 3);
+        assert_eq!(w.overflow_drops, 0);
+        assert!(!w.incomplete);
+        assert_eq!((w.min_frame, w.max_frame), (Some(100), Some(105)));
+        assert!((w.busy_ms.unwrap() - 25.0).abs() < 0.001);
+
+        // Zero frequency / zero frames yields None cleanly.
+        m.push(0, 1_000_000);
+        assert_eq!(m.drain_busy_ms(1, 0), (None, 0));
+        m.push(0, 1_000_000);
+        assert_eq!(m.drain_busy_ms(0, hz), (None, 0));
+    }
+
+    #[test]
+    fn gpu_interval_merger_compacts_before_dropping_and_flags_overflow() {
+        let hz = 1_000_000_000;
+        let mut m = GpuIntervalMerger::new(16);
+        // 32 overlapping spans compact down to 1 slot -> zero drops!
+        for i in 0..32u64 {
+            m.push_at(i * 10, i * 10 + 20, 1 + i);
+        }
+        let w = m.drain_window(1, hz);
+        assert_eq!(w.overflow_drops, 0);
+        assert!(!w.incomplete);
+        assert_eq!(w.span_count, 32);
+        assert_eq!((w.min_frame, w.max_frame), (Some(1), Some(32)));
+        assert!(w.busy_ms.is_some());
+
+        // 20 strictly disjoint spans against cap 16 -> 4 dropped, incomplete=true.
+        for i in 0..20u64 {
+            m.push_at(i * 10, i * 10 + 5, 50 + i);
+        }
+        let w = m.drain_window(1, hz);
+        assert_eq!(w.overflow_drops, 4);
+        assert!(w.incomplete);
+        assert_eq!(w.span_count, 16);
+        assert!(w.busy_ms.is_some());
+
+        // Clear drops stale spans cleanly without leaking frame bounds.
+        m.push_at(100, 200, 999);
+        m.clear();
+        assert_eq!(m.drain_window(1, hz), GpuSpanWindow::default());
+    }
+}

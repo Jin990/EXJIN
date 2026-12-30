@@ -55,10 +55,29 @@ test('telemetry.rs parses MK v0.1.12 fields, preserves missing timings as None, 
     'pub duplicate_window: bool',
     'pub overlapping_window: bool',
     'pub repeated_metrics_only: bool',
+    'pub build_fingerprint: Option<String>',
+    'pub session_id: Option<String>',
     'pub reproducible_window_count: usize',
     'pub flagged_window_count: usize',
+    'window_samples',
+    'window_start_frame',
+    'window_end_frame',
+    'Some("disjoint") => "disjoint"',
     'parses_mk_v0112_streaming_ram_hysteresis_and_preserves_measured_zero',
     'distinguishes_repeated_metrics_from_explicit_duplicates_and_overlapping_rolling_windows',
+    'parses_mk_0519643_disjoint_window_and_diagnostic_scenario',
+    'compute_exec_ms',
+    'gpu_exec_dropped_spans',
+    'gpu_exec_mode',
+    'gpu_exec_alignment',
+    'gpu_exec_incomplete',
+    'gpu_exec_span_count',
+    'gpu_exec_contention_drops',
+    'gpu_exec_min_frame',
+    'gpu_exec_max_frame',
+    'timing_incomplete',
+    'exjin-pulse: async runtime hub started',
+    'parses_mk_4fd5737_gpu_span_timing_and_hub_reset',
     'accepts_actual_mk_disjoint_schema_and_restarts_session_identity',
   ]) {
     assert.ok(telRs.includes(token), `telemetry.rs missing ${token}`)
@@ -69,18 +88,28 @@ test('telemetry.rs parses MK v0.1.12 fields, preserves missing timings as None, 
 test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hygiene banners, and lifecycle badges', () => {
   const cc = read('../src/control-center.ts')
   for (const label of [
-    'GPU Execution Time',
+    'Graphics Exec (GPU)',
+    'Compute Exec (GPU)',
+    'GPU Timestamp Dropped Spans',
+    'GPU Span Coverage / Mode',
+    'list_span_approx',
+    'landed_window',
+    'Approx',
+    'Incomplete',
     'GPU Fence Wait',
     'Presentation Wait',
     'Process Working Set',
     'Process Commit',
     'RAM Preload Skips / Recoveries',
-    'Texture upload-enqueue latency (n · avg / max)',
+    'GPU residency (n · avg / max)',
     'Late / missing / churn resources',
     'Window hygiene:',
     'not proof of a duplicate window',
     'overlapping frame bounds',
     'Array.isArray(w.appliedActions)',
+    'read_pool_trimmed',
+    'Bloom &amp; Glare',
+    'lens_flares_screen_res_div_exponent',
     'Advisory only',
     'Experimental',
     'Restart required',
@@ -90,6 +119,7 @@ test('Control Center distinguishes GPU exec vs fence wait, process WS/commit, hy
   ]) {
     assert.ok(cc.includes(label), `control-center.ts missing ${label}`)
   }
+  assert.ok(!cc.includes('Live GPU timestamp export'), 'outdated unsupported GPU timestamp export text should be removed')
 })
 
 test('hardware-advisor covers 4GB, RTX 3050 vs 4050 6GB, 8GB, 10-12GB, 16GB+, RAM tiers, driver budget, and hybrid P/E CPUs', () => {
@@ -205,8 +235,11 @@ test('settings-validator flags explicit visual/streaming overrides replacing Con
   const report = validateConfiguration({
     values: {
       timecycle_quality: 'high',
+      global_illumination_quality: 'high',
       texture_streaming_quality: 'high',
       tree_quality: 'high',
+      lens_flares_screen_res_div_exponent: '1',
+      tex_lod_scale_global: '0.5',
       gamma: '18',
       vignette: 'off',
     },
@@ -214,14 +247,31 @@ test('settings-validator flags explicit visual/streaming overrides replacing Con
   })
   const hit = report.findings.find(f => f.id === 'visual-streaming-overrides-active')
   assert.ok(hit)
-  assert.deepEqual(hit.keys, ['timecycle_quality', 'texture_streaming_quality', 'tree_quality', 'gamma', 'vignette'])
+  assert.deepEqual(hit.keys, [
+    'timecycle_quality',
+    'global_illumination_quality',
+    'texture_streaming_quality',
+    'tree_quality',
+    'lens_flares_screen_res_div_exponent',
+    'gamma',
+    'vignette',
+  ])
   assert.match(hit.explanation, /no defect is asserted/i)
+  assert.match(hit.explanation, /LARP_LENS_FLARES_ABOVE_RETAIL=1/)
+
+  const lodHit = report.findings.find(f => f.id === 'distant-texture-lod-overrides')
+  assert.ok(lodHit)
+  assert.deepEqual(lodHit.keys, ['tex_lod_scale_global'])
 
   const savesTs = read('../src/pages/saves.ts')
   assert.match(savesTs, /Array\.isArray\(found\) \? found : \[\]/)
 })
 
-test('updater production pinning, cache retirement, and dashboard read-only contract stay intact', () => {
+test('startup update banner shows current -> available versions with Dismiss and Update & Restart actions', () => {
+  const updates = read('../src/updates.ts')
+  assert.match(updates, /v\$\{esc\(version\)\} → v\$\{esc\(available\.latestVersion\)\}/)
+  assert.match(updates, /data-action="dismiss-update">\$\{tx\('Dismiss'\)\}/)
+  assert.match(updates, /data-action="review-update">\$\{tx\('Update & Restart'\)\}/)
   const githubRs = read('../src-tauri/src/updater/github.rs')
   assert.match(githubRs, /OFFICIAL_REPO:\s*&str\s*=\s*"repos\/Jin990\/EXJIN"/)
   const installRs = read('../src-tauri/src/updater/install.rs')

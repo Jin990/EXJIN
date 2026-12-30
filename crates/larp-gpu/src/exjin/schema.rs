@@ -68,8 +68,27 @@ pub struct TelemetrySnapshotV1 {
     pub thin_inline_ms: f64,
     pub thin_sleep_ms: f64,
     pub thin_close_ms: f64,
-    /// Actual GPU execution time (ms) from timestamps, `None` when unmeasured.
+    /// Approximate graphics-queue command-list duration (ms/frame), merged non-overlapping.
+    /// Not a proven per-pass GPU execution timer; landed spans can finish 1-2 frames late.
     pub gpu_exec_ms: Option<f64>,
+    /// Approximate compute-queue command-list duration (ms/frame), merged non-overlapping.
+    pub compute_exec_ms: Option<f64>,
+    /// `"disabled"` or `"list_span_approx"`.
+    pub gpu_exec_mode: &'static str,
+    /// `"none"` or `"landed_window"` (spans grouped by landing window, not submission frame).
+    pub gpu_exec_alignment: &'static str,
+    /// True if overflow, contention drops, failed drain lock, or stale-window discard occurred.
+    pub gpu_exec_incomplete: bool,
+    /// Valid command-list timestamp spans collected across queues in this window.
+    pub gpu_exec_span_count: u64,
+    /// Spans dropped on lock contention (counted lock-free).
+    pub gpu_exec_contention_drops: u64,
+    /// GPU timestamp spans dropped due to cap overflow or contention in this window.
+    pub gpu_exec_dropped_spans: u64,
+    /// Lowest engine frame counter observed among landed spans in this window.
+    pub gpu_exec_min_frame: Option<u64>,
+    /// Highest engine frame counter observed among landed spans in this window.
+    pub gpu_exec_max_frame: Option<u64>,
     pub gpu_wait_ms: f64,
     pub present_ms: f64,
     pub residency_ms: f64,
@@ -98,11 +117,19 @@ fn fmt_opt_u32(v: Option<u32>) -> String {
     v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
 }
 
+fn fmt_opt_u64(v: Option<u64>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), |n| n.to_string())
+}
+
 fn fmt_opt_f64_2(v: Option<f64>) -> String {
     v.map_or_else(|| "unknown".to_owned(), |n| format!("{n:.2}"))
 }
 
 fn json_opt_u32(v: Option<u32>) -> String {
+    v.map_or_else(|| "null".to_owned(), |n| n.to_string())
+}
+
+fn json_opt_u64(v: Option<u64>) -> String {
     v.map_or_else(|| "null".to_owned(), |n| n.to_string())
 }
 
@@ -132,6 +159,8 @@ impl TelemetrySnapshotV1 {
         let gen_fps = self.generated_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
         let disp_fps = self.displayed_fps.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.1}"));
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
+        let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
+        let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
         let actions = if self.applied_actions.is_empty() {
             "none".to_owned()
         } else {
@@ -148,7 +177,11 @@ impl TelemetrySnapshotV1 {
              ram_free_min_mb={} commit_free_min_mb={} pressure_max={} raises={} recoveries={} \
              dropped_samples={} pulse_overhead_us={} applied_actions={} \
              window_id={} window_samples={} window_start_frame={} window_end_frame={} window_mode={} warmup={} \
-             gpu_exec_ms={} process_working_set_mb={} process_commit_mb={}",
+             gpu_exec_ms={} compute_exec_ms={} gpu_exec_dropped_spans={} \
+             gpu_exec_mode={} gpu_exec_alignment={} gpu_exec_incomplete={} \
+             gpu_exec_span_count={} gpu_exec_contention_drops={} \
+             gpu_exec_min_frame={} gpu_exec_max_frame={} \
+             process_working_set_mb={} process_commit_mb={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -191,6 +224,15 @@ impl TelemetrySnapshotV1 {
             window_mode,
             self.warmup,
             fmt_opt_f64_2(self.gpu_exec_ms),
+            fmt_opt_f64_2(self.compute_exec_ms),
+            self.gpu_exec_dropped_spans,
+            gpu_mode,
+            gpu_align,
+            self.gpu_exec_incomplete,
+            self.gpu_exec_span_count,
+            self.gpu_exec_contention_drops,
+            fmt_opt_u64(self.gpu_exec_min_frame),
+            fmt_opt_u64(self.gpu_exec_max_frame),
             fmt_opt_u32(self.process_working_set_mb),
             fmt_opt_u32(self.process_commit_mb),
         )
@@ -199,6 +241,8 @@ impl TelemetrySnapshotV1 {
     /// Emits a deterministic JSON document without external crate dependencies.
     pub fn to_json(&self) -> String {
         let window_mode = if self.window_mode.is_empty() { "unknown" } else { self.window_mode };
+        let gpu_mode = if self.gpu_exec_mode.is_empty() { "disabled" } else { self.gpu_exec_mode };
+        let gpu_align = if self.gpu_exec_alignment.is_empty() { "none" } else { self.gpu_exec_alignment };
         let actions: Vec<String> = self
             .applied_actions
             .iter()
@@ -212,7 +256,11 @@ impl TelemetrySnapshotV1 {
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
              \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\
              \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
-             \"gpu_exec_ms\":{},\"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
+             \"gpu_exec_ms\":{},\"compute_exec_ms\":{},\"gpu_exec_dropped_spans\":{},\
+             \"gpu_exec_mode\":\"{}\",\"gpu_exec_alignment\":\"{}\",\"gpu_exec_incomplete\":{},\
+             \"gpu_exec_span_count\":{},\"gpu_exec_contention_drops\":{},\
+             \"gpu_exec_min_frame\":{},\"gpu_exec_max_frame\":{},\
+             \"gpu_wait_ms\":{:.2},\"present_ms\":{:.2},\"residency_ms\":{:.2},\
              \"vram_peak_mb\":{},\"vram_budget_min_mb\":{},\"shared_gpu_mem_mb\":{},\
              \"fg_backend\":\"{}\",\"fg_effective_multiplier\":{},\
              \"fg_reserve_mb\":{},\"fg_memory_overhead_mb\":{},\
@@ -244,6 +292,15 @@ impl TelemetrySnapshotV1 {
             self.thin_sleep_ms,
             self.thin_close_ms,
             json_opt_f64(self.gpu_exec_ms),
+            json_opt_f64(self.compute_exec_ms),
+            self.gpu_exec_dropped_spans,
+            json_escape(gpu_mode),
+            json_escape(gpu_align),
+            self.gpu_exec_incomplete,
+            self.gpu_exec_span_count,
+            self.gpu_exec_contention_drops,
+            json_opt_u64(self.gpu_exec_min_frame),
+            json_opt_u64(self.gpu_exec_max_frame),
             self.gpu_wait_ms,
             self.present_ms,
             self.residency_ms,
@@ -296,7 +353,16 @@ mod tests {
             native_fps: 20.0,
             generated_fps: Some(20.0),
             displayed_fps: Some(40.0),
-            gpu_exec_ms: None,
+            gpu_exec_ms: Some(22.5),
+            compute_exec_ms: None,
+            gpu_exec_mode: "list_span_approx",
+            gpu_exec_alignment: "landed_window",
+            gpu_exec_incomplete: true,
+            gpu_exec_span_count: 142,
+            gpu_exec_contention_drops: 2,
+            gpu_exec_dropped_spans: 3,
+            gpu_exec_min_frame: Some(299),
+            gpu_exec_max_frame: Some(600),
             fg_backend: "dlss",
             fg_effective_multiplier: 2,
             fg_reserve_mb: Some(180),
@@ -325,7 +391,16 @@ mod tests {
             "window_end_frame=600",
             "window_mode=disjoint",
             "warmup=false",
-            "gpu_exec_ms=unknown",
+            "gpu_exec_ms=22.50",
+            "compute_exec_ms=unknown",
+            "gpu_exec_mode=list_span_approx",
+            "gpu_exec_alignment=landed_window",
+            "gpu_exec_incomplete=true",
+            "gpu_exec_span_count=142",
+            "gpu_exec_contention_drops=2",
+            "gpu_exec_dropped_spans=3",
+            "gpu_exec_min_frame=299",
+            "gpu_exec_max_frame=600",
             "process_working_set_mb=0",
             "process_commit_mb=unknown",
         ] {
@@ -336,7 +411,16 @@ mod tests {
         assert!(json.contains("\"window_id\":2"));
         assert!(json.contains("\"window_mode\":\"disjoint\""));
         assert!(json.contains("\"warmup\":false"));
-        assert!(json.contains("\"gpu_exec_ms\":null"));
+        assert!(json.contains("\"gpu_exec_ms\":22.50"));
+        assert!(json.contains("\"compute_exec_ms\":null"));
+        assert!(json.contains("\"gpu_exec_mode\":\"list_span_approx\""));
+        assert!(json.contains("\"gpu_exec_alignment\":\"landed_window\""));
+        assert!(json.contains("\"gpu_exec_incomplete\":true"));
+        assert!(json.contains("\"gpu_exec_span_count\":142"));
+        assert!(json.contains("\"gpu_exec_contention_drops\":2"));
+        assert!(json.contains("\"gpu_exec_dropped_spans\":3"));
+        assert!(json.contains("\"gpu_exec_min_frame\":299"));
+        assert!(json.contains("\"gpu_exec_max_frame\":600"));
         assert!(json.contains("\"fg_memory_overhead_mb\":null"));
         assert!(json.contains("\"ram_free_min_mb\":null"));
         assert!(json.contains("\"process_working_set_mb\":0"));
