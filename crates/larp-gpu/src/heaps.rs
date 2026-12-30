@@ -162,15 +162,62 @@ fn card_heap_override(raw: &str) -> Option<u64> {
     }
 }
 
-fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<u64>) -> u64 {
-    selected_heap_size_with(kind, automatic, card, crate::pieces::geometry_sizing)
+fn pc_heap_override(raw: &str) -> Option<u64> {
+    match raw.trim() {
+        "32" => Some(32 << 20),
+        "64" => Some(64 << 20),
+        "128" => Some(128 << 20),
+        _ => None,
+    }
 }
 
+/// Adaptive host-memory heap class: under tight RAM/commit headroom (<8 GiB),
+/// `ReadBack` and `Shared` heaps use 32 MiB (`MOST`) instead of 64-128 MiB to
+/// cut pinned shared/commit overhead without rejecting any allocation up to `MOST`.
+/// `Upload` stays at >=64 MiB automatically to preserve burst refill headroom.
+fn pc_heap_size_for(kind: Kind, automatic: u64, headroom: Option<(u64, u64)>, override_bytes: Option<u64>) -> u64 {
+    if let Some(bytes) = override_bytes {
+        return bytes.max(MOST);
+    }
+    let tight_host = headroom.is_some_and(|(commit, physical)| commit.min(physical) < (8 << 30));
+    if tight_host && matches!(kind, Kind::ReadBack | Kind::Shared) {
+        MOST
+    } else {
+        automatic.max(64 << 20)
+    }
+}
+
+fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<u64>) -> u64 {
+    let pc_override = if matches!(kind, Kind::Upload | Kind::ReadBack | Kind::Shared) {
+        pc_heap_asked()
+    } else {
+        None
+    };
+    let headroom = if matches!(kind, Kind::ReadBack | Kind::Shared) {
+        crate::pipeline::avail_memory_headroom()
+    } else {
+        None
+    };
+    selected_heap_size_with_pc(kind, automatic, card, crate::pieces::geometry_sizing, headroom, pc_override)
+}
+
+#[cfg(test)]
 fn selected_heap_size_with(
     kind: Kind,
     automatic: impl FnOnce() -> u64,
     card: Option<u64>,
     geometry: impl FnOnce() -> (u64, bool),
+) -> u64 {
+    selected_heap_size_with_pc(kind, automatic, card, geometry, None, None)
+}
+
+fn selected_heap_size_with_pc(
+    kind: Kind,
+    automatic: impl FnOnce() -> u64,
+    card: Option<u64>,
+    geometry: impl FnOnce() -> (u64, bool),
+    headroom: Option<(u64, u64)>,
+    pc_override: Option<u64>,
 ) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
@@ -179,9 +226,25 @@ fn selected_heap_size_with(
             geometry_heap_size(chunk, tight)
         }
         Kind::Card => card.unwrap_or_else(automatic),
-        // Preserve system memory heap sizing and the upload refill window.
-        Kind::Upload | Kind::ReadBack | Kind::Shared => automatic().max(64 << 20),
+        // Preserve system memory heap sizing when headroom is ample; halve ReadBack/Shared under pressure.
+        Kind::Upload | Kind::ReadBack | Kind::Shared => {
+            pc_heap_size_for(kind, automatic(), headroom, pc_override)
+        }
     }
+}
+
+fn pc_heap_asked() -> Option<u64> {
+    static PC: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *PC.get_or_init(|| {
+        let raw = std::env::var("EXJIN_PC_HEAP_MB").ok()?;
+        let size = pc_heap_override(&raw);
+        if let Some(bytes) = size {
+            tracing::info!("exjin: PC buffer heap override: {} MiB", bytes >> 20);
+        } else {
+            tracing::warn!("EXJIN_PC_HEAP_MB expects 32, 64 or 128, using automatic sizing");
+        }
+        size
+    })
 }
 
 fn heap_size_of(kind: Kind) -> u64 {
@@ -1611,6 +1674,24 @@ mod tests {
         assert_eq!(heap_size_for(0), HEAP);
         assert!(SMALL_CARD_HEAP >= MOST);
         assert_eq!(SMALL_CARD_HEAP % STEP, 0);
+    }
+
+    #[test]
+    fn adaptive_pc_heap_sizing_halves_readback_and_shared_under_pressure() {
+        let gib = 1 << 30;
+        let tight = Some((4 * gib, 6 * gib));
+        let ample = Some((10 * gib, 12 * gib));
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, tight, None), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, tight, None), 32 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Upload, 32 << 20, tight, None), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, ample, None), 64 << 20);
+        assert_eq!(pc_heap_size_for(Kind::Shared, 128 << 20, ample, None), 128 << 20);
+        assert_eq!(pc_heap_size_for(Kind::ReadBack, 32 << 20, None, None), 64 << 20);
+        assert_eq!(pc_heap_override("32"), Some(32 << 20));
+        assert_eq!(pc_heap_override("64"), Some(64 << 20));
+        assert_eq!(pc_heap_override("128"), Some(128 << 20));
+        assert_eq!(pc_heap_override("16"), None);
+        assert_eq!(pc_heap_size_for(Kind::Upload, 128 << 20, ample, Some(32 << 20)), 32 << 20);
     }
 }
 

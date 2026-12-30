@@ -461,3 +461,164 @@ mod tests {
         }
     }
 }
+
+/// Separates texture and geometry streaming requests so heavy geometry bursts
+/// cannot starve visible foliage/texture uploads (and vice versa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeadlineClass {
+    Texture,
+    Geometry,
+}
+
+/// One resource upload request paired with its deadline frame and class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeadlineRequest {
+    pub req: StreamRequest,
+    pub class: DeadlineClass,
+    /// Target frame by which the resource should be resident (`0` = no hard deadline).
+    pub deadline_frame: u64,
+}
+
+/// Balanced per-frame upload batch separated by class.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeadlineBatch {
+    pub textures: Vec<StreamRequest>,
+    pub geometry: Vec<StreamRequest>,
+    pub deferred_incomplete: usize,
+    pub late_count: usize,
+}
+
+/// Plans a deadline-aware bounded upload batch separating textures and geometry.
+///
+/// - Refuses incomplete uploads whenever a valid resident fallback exists.
+/// - Serves `UrgentVisible` and overdue requests ahead of distant/prefetch work.
+/// - Caps per-class slots when both classes contend so neither starves the other.
+/// - Enforces both upload count and byte budgets from [`FrameBudget`].
+pub fn plan_deadline_batch(
+    pending: &[DeadlineRequest],
+    budget: FrameBudget,
+    current_frame: u64,
+    aging_frames: u64,
+) -> DeadlineBatch {
+    let mut eligible: Vec<(u8, u64, usize, DeadlineRequest)> = Vec::new();
+    let mut deferred_incomplete = 0usize;
+    let mut late_count = 0usize;
+
+    for (idx, item) in pending.iter().copied().enumerate() {
+        if !item.req.complete {
+            deferred_incomplete += 1;
+            continue;
+        }
+        let overdue = item.deadline_frame != 0 && current_frame > item.deadline_frame;
+        if overdue {
+            late_count += 1;
+        }
+        let age = current_frame.saturating_sub(item.req.queued_frame);
+        let boost = if aging_frames > 0 { age / aging_frames } else { 0 };
+        let base_tier = item.req.priority as u64;
+        let eff_tier = if overdue || item.req.priority == StreamPriority::UrgentVisible {
+            0u8
+        } else {
+            base_tier.saturating_sub(boost) as u8
+        };
+        let deadline_sort = if item.deadline_frame == 0 { u64::MAX } else { item.deadline_frame };
+        eligible.push((eff_tier, deadline_sort, idx, item));
+    }
+
+    // Order by effective priority tier, earliest deadline, then FIFO arrival index.
+    eligible.sort_unstable_by_key(|&(tier, dl, idx, _)| (tier, dl, idx));
+
+    let max_uploads = budget.max_uploads;
+    let max_bytes = budget.max_bytes;
+    let has_tex = eligible.iter().any(|(_, _, _, r)| r.class == DeadlineClass::Texture);
+    let has_geo = eligible.iter().any(|(_, _, _, r)| r.class == DeadlineClass::Geometry);
+    // Reserve at least 1 slot for each contending class when budget >= 2.
+    let class_cap = if has_tex && has_geo && max_uploads >= 2 {
+        max_uploads - 1
+    } else {
+        max_uploads
+    };
+
+    let mut out = DeadlineBatch {
+        deferred_incomplete,
+        late_count,
+        ..DeadlineBatch::default()
+    };
+    let mut used_bytes = 0u64;
+    let mut used_uploads = 0usize;
+
+    for (_, _, _, item) in eligible {
+        if used_uploads >= max_uploads {
+            break;
+        }
+        let class_len = match item.class {
+            DeadlineClass::Texture => out.textures.len(),
+            DeadlineClass::Geometry => out.geometry.len(),
+        };
+        if class_len >= class_cap && item.req.priority != StreamPriority::UrgentVisible {
+            continue;
+        }
+        let next_bytes = used_bytes.saturating_add(item.req.size_bytes);
+        if used_uploads > 0 && next_bytes > max_bytes {
+            continue;
+        }
+        used_bytes = next_bytes;
+        used_uploads += 1;
+        match item.class {
+            DeadlineClass::Texture => out.textures.push(item.req),
+            DeadlineClass::Geometry => out.geometry.push(item.req),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn deadline_batch_separates_texture_geometry_blocks_incomplete_and_ages_distant() {
+        let pending = vec![
+            // Incomplete urgent texture must NOT overwrite valid resident fallback.
+            DeadlineRequest {
+                req: StreamRequest { id: 1, priority: StreamPriority::UrgentVisible, size_bytes: 1 << 20, queued_frame: 1, complete: false, has_resident_fallback: true },
+                class: DeadlineClass::Texture,
+                deadline_frame: 10,
+            },
+            // Three nearby textures contending with one distant aged tree geometry.
+            DeadlineRequest {
+                req: StreamRequest { id: 2, priority: StreamPriority::Nearby, size_bytes: 2 << 20, queued_frame: 95, complete: true, has_resident_fallback: true },
+                class: DeadlineClass::Texture,
+                deadline_frame: 120,
+            },
+            DeadlineRequest {
+                req: StreamRequest { id: 3, priority: StreamPriority::Nearby, size_bytes: 2 << 20, queued_frame: 96, complete: true, has_resident_fallback: true },
+                class: DeadlineClass::Texture,
+                deadline_frame: 120,
+            },
+            DeadlineRequest {
+                req: StreamRequest { id: 4, priority: StreamPriority::Nearby, size_bytes: 2 << 20, queued_frame: 97, complete: true, has_resident_fallback: true },
+                class: DeadlineClass::Texture,
+                deadline_frame: 120,
+            },
+            // Overdue distant tree geometry -> promoted to tier 0 and guaranteed a slot.
+            DeadlineRequest {
+                req: StreamRequest { id: 5, priority: StreamPriority::Distant, size_bytes: 2 << 20, queued_frame: 10, complete: true, has_resident_fallback: true },
+                class: DeadlineClass::Geometry,
+                deadline_frame: 90,
+            },
+        ];
+        let batch = plan_deadline_batch(
+            &pending,
+            FrameBudget { max_uploads: 3, max_bytes: 16 << 20 },
+            100,
+            60,
+        );
+        assert_eq!(batch.deferred_incomplete, 1);
+        assert_eq!(batch.late_count, 1);
+        assert_eq!(batch.geometry.len(), 1);
+        assert_eq!(batch.geometry[0].id, 5);
+        assert_eq!(batch.textures.len(), 2);
+        assert!(batch.textures.iter().all(|r| r.id != 1));
+    }
+}

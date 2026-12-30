@@ -772,3 +772,192 @@ mod tests {
         assert!(!matches!(act, MemoryAction::DegradeZone { zone: ResidencyZone::NearbyForeground, .. }));
     }
 }
+
+/// Snapshot combining DXGI adapter budgets, shared GPU memory, host physical RAM,
+/// process commit, system commit headroom, and frame-generation reservation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BudgetInput {
+    pub vram_budget_mb: Option<u32>,
+    pub vram_used_mb: Option<u32>,
+    pub shared_budget_mb: Option<u32>,
+    pub shared_used_mb: Option<u32>,
+    pub fg_reserve_mb: u32,
+    pub ram_free_mb: Option<u32>,
+    pub commit_free_mb: Option<u32>,
+    pub process_commit_mb: Option<u32>,
+}
+
+/// Unified, reversible runtime budget plan emitted by [`ResourceBudgetCoordinator`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetPlan {
+    pub vram_headroom_mb: Option<u32>,
+    pub host_headroom_mb: Option<u32>,
+    /// Recommended idle upload-heap spare cap (`0 | 1 | 2 | 4 | 8`).
+    pub recommended_upload_spares: usize,
+    /// Recommended `ReadBack`/`Shared` PC heap class in MiB (`32` or `64`).
+    pub recommended_pc_heap_mb: u32,
+    /// Whether speculative background pipeline preloads are safe to admit.
+    pub allow_speculative_preload: bool,
+    pub pressure: PressureState,
+}
+
+/// Coordinates GPU VRAM, shared GPU memory, physical RAM, process commit, and
+/// system commit headroom without imposing hardcoded low-end caps on high-RAM PCs.
+#[derive(Default)]
+pub struct ResourceBudgetCoordinator {
+    last_state: PressureState,
+}
+
+impl ResourceBudgetCoordinator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn plan(&mut self, input: BudgetInput) -> BudgetPlan {
+        let vram_headroom_mb = match (input.vram_budget_mb, input.vram_used_mb) {
+            (Some(budget), Some(used)) if budget > 0 => {
+                Some(budget.saturating_sub(input.fg_reserve_mb).saturating_sub(used))
+            }
+            _ => None,
+        };
+        let host_headroom_mb = match (input.ram_free_mb, input.commit_free_mb) {
+            (Some(ram), Some(commit)) => Some(ram.min(commit)),
+            (Some(ram), None) => Some(ram),
+            (None, Some(commit)) => Some(commit),
+            (None, None) => None,
+        };
+        let shared_short = matches!(
+            (input.shared_budget_mb, input.shared_used_mb),
+            (Some(budget), Some(used)) if budget > 0 && used > budget / 4 * 3
+        );
+        let shared_calm = matches!(
+            (input.shared_budget_mb, input.shared_used_mb),
+            (Some(budget), Some(used)) if budget > 0 && used <= budget / 2
+        );
+        let vram_pct = match (input.vram_budget_mb, input.vram_used_mb) {
+            (Some(budget), Some(used)) if budget > 0 => {
+                let eff = budget.saturating_sub(input.fg_reserve_mb).max(1);
+                Some(((u64::from(used) * 100) / u64::from(eff)).min(255) as u8)
+            }
+            _ => None,
+        };
+        let host_low = host_headroom_mb.is_some_and(|h| h < DEFAULT_COMMIT_FLOOR_MB);
+        let ram_below_floor = input.ram_free_mb.is_some_and(|r| r < DEFAULT_RAM_FLOOR_MB);
+
+        let recommended_upload_spares = if shared_short {
+            0
+        } else if host_headroom_mb.is_some_and(|h| h < 1_024) {
+            0
+        } else if host_headroom_mb.is_some_and(|h| h < 2_048) {
+            1
+        } else if host_headroom_mb.is_some_and(|h| h >= 12_288) && shared_calm {
+            8
+        } else if host_headroom_mb.is_some_and(|h| h >= 8_192)
+            && shared_calm
+            && vram_pct.is_some_and(|p| p <= 87)
+        {
+            4
+        } else {
+            2
+        };
+
+        let recommended_pc_heap_mb = if host_headroom_mb.is_some_and(|h| h < 8_192) { 32 } else { 64 };
+        let allow_speculative_preload = !ram_below_floor && !host_low;
+
+        let pressure = if host_headroom_mb.is_some_and(|h| h < 1_024)
+            || vram_pct.is_some_and(|p| p >= 100)
+        {
+            PressureState::Emergency
+        } else if host_headroom_mb.is_some_and(|h| h < 2_048)
+            || vram_pct.is_some_and(|p| p >= 96)
+        {
+            PressureState::Critical
+        } else if shared_short || host_low || vram_pct.is_some_and(|p| p >= 90) {
+            PressureState::High
+        } else if vram_pct.is_some_and(|p| p >= 80) || ram_below_floor {
+            PressureState::Warm
+        } else {
+            PressureState::Clear
+        };
+        self.last_state = pressure;
+
+        BudgetPlan {
+            vram_headroom_mb,
+            host_headroom_mb,
+            recommended_upload_spares,
+            recommended_pc_heap_mb,
+            allow_speculative_preload,
+            pressure,
+        }
+    }
+
+    pub fn last_state(&self) -> PressureState {
+        self.last_state
+    }
+}
+
+#[cfg(test)]
+mod coordinator_tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_scales_across_6gb_to_24gb_and_preserves_unknown_semantics() {
+        let mut c = ResourceBudgetCoordinator::new();
+
+        // All unknown -> never fabricates 0 headroom, defaults safely to baseline.
+        let unk = c.plan(BudgetInput::default());
+        assert_eq!(unk.vram_headroom_mb, None);
+        assert_eq!(unk.host_headroom_mb, None);
+        assert_eq!(unk.recommended_upload_spares, 2);
+        assert_eq!(unk.recommended_pc_heap_mb, 64);
+        assert!(unk.allow_speculative_preload);
+        assert_eq!(unk.pressure, PressureState::Clear);
+
+        // Owner v0.1.12 RTX 3050 6 GB / 16 GB RAM snapshot (643 MB free RAM, 2875 MB free commit, 1233 MB shared).
+        let laptop = c.plan(BudgetInput {
+            vram_budget_mb: Some(5_233),
+            vram_used_mb: Some(4_950),
+            shared_budget_mb: Some(8_192),
+            shared_used_mb: Some(1_233),
+            fg_reserve_mb: 283,
+            ram_free_mb: Some(643),
+            commit_free_mb: Some(2_875),
+            process_commit_mb: Some(16_780),
+        });
+        assert_eq!(laptop.recommended_upload_spares, 0);
+        assert_eq!(laptop.recommended_pc_heap_mb, 32);
+        assert!(!laptop.allow_speculative_preload);
+        assert_eq!(laptop.pressure, PressureState::Emergency);
+
+        // High-end 24 GB GPU / 32 GB RAM -> unrestricted, 8 upload spares, 64 MiB PC heaps.
+        let desktop = c.plan(BudgetInput {
+            vram_budget_mb: Some(23_000),
+            vram_used_mb: Some(10_500),
+            shared_budget_mb: Some(16_384),
+            shared_used_mb: Some(800),
+            fg_reserve_mb: 400,
+            ram_free_mb: Some(18_000),
+            commit_free_mb: Some(20_000),
+            process_commit_mb: Some(9_000),
+        });
+        assert_eq!(desktop.recommended_upload_spares, 8);
+        assert_eq!(desktop.recommended_pc_heap_mb, 64);
+        assert!(desktop.allow_speculative_preload);
+        assert_eq!(desktop.pressure, PressureState::Clear);
+
+        // FG off transition releases reservation headroom cleanly.
+        let fg_off = c.plan(BudgetInput {
+            vram_budget_mb: Some(5_233),
+            vram_used_mb: Some(4_200),
+            shared_budget_mb: Some(8_192),
+            shared_used_mb: Some(900),
+            fg_reserve_mb: 0,
+            ram_free_mb: Some(8_500),
+            commit_free_mb: Some(9_000),
+            process_commit_mb: Some(8_000),
+        });
+        assert_eq!(fg_off.vram_headroom_mb, Some(1_033));
+        assert_eq!(fg_off.recommended_upload_spares, 4);
+        assert!(fg_off.allow_speculative_preload);
+    }
+}

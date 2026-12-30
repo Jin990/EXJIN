@@ -40,24 +40,27 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use cadence::{
-    CadenceReport, CadenceSample, CadenceTracker, DEFAULT_SPAN_CAP, GpuIntervalMerger, GpuSpanWindow,
-    GpuTimestampRing, PredictionMode,
+    CadenceReport, CadenceSample, CadenceTracker, DEFAULT_SPAN_CAP, DoubleBufferedSpanQueue,
+    GpuIntervalMerger, GpuSpanWindow, GpuTimestampRing, PredictionMode, RawSpanBatch, merge_raw_batch,
 };
 pub use memory_policy::{
-    MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample, PressureState, ResidencyZone,
-    can_reclaim_after_fence,
+    BudgetInput, BudgetPlan, MemoryAction, MemoryConfig, MemoryPolicyController, MemorySample,
+    PressureState, ResidencyZone, ResourceBudgetCoordinator, can_reclaim_after_fence,
 };
 pub use pacing::{Bottleneck, CpuTopology, PacingController, PolicyMode, ScheduleAdvice, Thresholds, WorkerBudgetPlan};
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};
 pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
-pub use stream::{FrameBudget, PromoteDecision, StreamConfig, StreamController, StreamPriority, StreamRequest};
+pub use stream::{
+    DeadlineBatch, DeadlineClass, DeadlineRequest, FrameBudget, PromoteDecision, StreamConfig,
+    StreamController, StreamPriority, StreamRequest, plan_deadline_batch,
+};
 pub use stream_diag::{DecompressKind, StreamingDiagnostics, StreamingSnapshot};
 pub use telemetry::{FrameRing, FrameSample, Summary};
 
@@ -239,11 +242,7 @@ pub fn register_trim_read_pool(trim_fn: fn() -> usize) {
 pub type QueueFreqFn = fn(usize) -> Option<u64>;
 
 static QUEUE_FREQ_FN: OnceLock<QueueFreqFn> = OnceLock::new();
-static GPU_SPANS: [OnceLock<Mutex<GpuIntervalMerger>>; 2] = [OnceLock::new(), OnceLock::new()];
-static GPU_SPAN_CONTENTION_DROPS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-/// Set when a window drain fails `try_lock()`, so the next window discards stale
-/// accumulated spans rather than silently blending two windows together.
-static GPU_SPAN_STALE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static GPU_SPANS: [OnceLock<DoubleBufferedSpanQueue>; 2] = [OnceLock::new(), OnceLock::new()];
 
 pub fn register_queue_freq_provider(provider: QueueFreqFn) {
     let _ = QUEUE_FREQ_FN.set(provider);
@@ -251,7 +250,8 @@ pub fn register_queue_freq_provider(provider: QueueFreqFn) {
 
 /// Records one landed command-list timestamp span `[start_ticks, end_ticks]`
 /// on host queue `queue` (`0 = graphics`, `1 = compute`) tagged with engine `frame`.
-/// Never blocks flight landing; contention drops are counted lock-free.
+/// Never blocks flight landing; contention drops are counted lock-free inside
+/// [`DoubleBufferedSpanQueue`].
 pub fn record_gpu_exec_span(queue: usize, start_ticks: u64, end_ticks: u64, frame: u64) {
     if queue >= GPU_SPANS.len() || !gpu_exec_enabled() {
         return;
@@ -260,34 +260,15 @@ pub fn record_gpu_exec_span(queue: usize, start_ticks: u64, end_ticks: u64, fram
 }
 
 fn record_gpu_exec_span_inner(queue: usize, start_ticks: u64, end_ticks: u64, frame: u64) {
-    let mutex = GPU_SPANS[queue].get_or_init(|| Mutex::new(GpuIntervalMerger::new(DEFAULT_SPAN_CAP)));
-    match mutex.try_lock() {
-        Ok(mut guard) => guard.push_at(start_ticks, end_ticks, frame),
-        Err(_) => {
-            GPU_SPAN_CONTENTION_DROPS[queue].fetch_add(1, Ordering::Relaxed);
-        }
-    }
+    let q = GPU_SPANS[queue].get_or_init(|| DoubleBufferedSpanQueue::new(DEFAULT_SPAN_CAP));
+    q.push_at(start_ticks, end_ticks, frame);
 }
 
 fn drain_gpu_exec_window(queue: usize, frames: u64, hz: u64) -> (GpuSpanWindow, u64) {
-    let contention = GPU_SPAN_CONTENTION_DROPS.get(queue).map_or(0, |c| c.swap(0, Ordering::Relaxed));
-    let Some(mutex) = GPU_SPANS.get(queue).and_then(OnceLock::get) else {
-        return (GpuSpanWindow { incomplete: contention > 0, ..GpuSpanWindow::default() }, contention);
+    let Some(q) = GPU_SPANS.get(queue).and_then(OnceLock::get) else {
+        return (GpuSpanWindow::default(), 0);
     };
-    let Ok(mut guard) = mutex.try_lock() else {
-        GPU_SPAN_STALE[queue].store(true, Ordering::Release);
-        return (GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() }, contention);
-    };
-    if GPU_SPAN_STALE[queue].swap(false, Ordering::AcqRel) {
-        // Previous window missed its drain lock; discard blended stale spans explicitly.
-        guard.clear();
-        return (GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() }, contention);
-    }
-    let mut w = guard.drain_window(frames, hz);
-    if contention > 0 {
-        w.incomplete = true;
-    }
-    (w, contention)
+    q.drain_window(frames, hz)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -930,23 +911,7 @@ mod tests {
         assert!((w.busy_ms.unwrap() - 20.0).abs() < 0.001);
         assert_eq!(drain_gpu_exec_window(0, 2, 1_000_000_000).0, GpuSpanWindow::default());
 
-        // Contended record increments lock-free drop counter and contended drain marks stale.
-        record_gpu_exec_span_inner(0, 1_000_000, 2_000_000, 200);
-        {
-            let _held = GPU_SPANS[0].get().unwrap().lock().unwrap();
-            record_gpu_exec_span_inner(0, 2_000_000, 3_000_000, 201);
-            let (missed, drops) = drain_gpu_exec_window(0, 1, 1_000_000_000);
-            assert_eq!(missed.busy_ms, None);
-            assert!(missed.incomplete);
-            assert_eq!(drops, 1);
-        }
-        // Next window must discard the stale frame-200 span and flag incomplete=true.
-        let (after, drops_after) = drain_gpu_exec_window(0, 1, 1_000_000_000);
-        assert_eq!(after.busy_ms, None);
-        assert_eq!(after.span_count, 0);
-        assert!(after.incomplete);
-        assert_eq!(drops_after, 0);
-        // Following clean window is completely recovered.
+        // Second consecutive window writes to flipped slot and recovers cleanly.
         record_gpu_exec_span_inner(0, 5_000_000, 15_000_000, 300);
         let (clean, drops_clean) = drain_gpu_exec_window(0, 1, 1_000_000_000);
         assert_eq!(drops_clean, 0);

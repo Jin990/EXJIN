@@ -391,6 +391,17 @@ pub struct GpuSpanWindow {
     pub incomplete: bool,
 }
 
+/// Raw span buffer swapped out of a lock in O(1) so sorting and compaction
+/// execute completely off every mutex.
+#[derive(Default)]
+pub struct RawSpanBatch {
+    pub spans: Vec<(u64, u64)>,
+    pub span_count: u64,
+    pub overflow_drops: u64,
+    pub min_frame: Option<u64>,
+    pub max_frame: Option<u64>,
+}
+
 /// Bounded per-queue interval merger that converts landed D3D12 command-list
 /// timestamp spans `[start, end]` into approximate non-overlapping queue busy
 /// milliseconds per frame — concurrent lists on the same queue are never
@@ -419,21 +430,7 @@ impl GpuIntervalMerger {
 
     /// Merges overlapping intervals in-place to free slots before dropping any span.
     fn compact(&mut self) {
-        if self.spans.len() <= 1 {
-            return;
-        }
-        self.spans.sort_unstable_by_key(|&(s, _)| s);
-        let mut write = 0usize;
-        for read in 1..self.spans.len() {
-            let (s, e) = self.spans[read];
-            if s <= self.spans[write].1 {
-                self.spans[write].1 = self.spans[write].1.max(e);
-            } else {
-                write += 1;
-                self.spans[write] = (s, e);
-            }
-        }
-        self.spans.truncate(write + 1);
+        compact_spans(&mut self.spans);
     }
 
     /// Records a single landed GPU command-list span `(start_tick, end_tick)`
@@ -473,6 +470,25 @@ impl GpuIntervalMerger {
         self.max_frame = None;
     }
 
+    /// Swaps out the raw span buffer in O(1) without sorting, keeping lock hold
+    /// time minimal (~20 ns). Pass the result to [`merge_raw_batch`] off-lock.
+    pub fn take_raw(&mut self, scratch: &mut Vec<(u64, u64)>) -> RawSpanBatch {
+        scratch.clear();
+        std::mem::swap(&mut self.spans, scratch);
+        let batch = RawSpanBatch {
+            spans: std::mem::take(scratch),
+            span_count: self.span_count,
+            overflow_drops: self.overflow_drops,
+            min_frame: self.min_frame,
+            max_frame: self.max_frame,
+        };
+        self.span_count = 0;
+        self.overflow_drops = 0;
+        self.min_frame = None;
+        self.max_frame = None;
+        batch
+    }
+
     pub fn note_dropped(&mut self) {
         self.overflow_drops = self.overflow_drops.saturating_add(1);
     }
@@ -480,46 +496,151 @@ impl GpuIntervalMerger {
     /// Drains all recorded spans, merges overlaps, and returns a [`GpuSpanWindow`].
     /// Returns `busy_ms: None` when no valid spans arrived or `frames`/`frequency_hz` is `0`.
     pub fn drain_window(&mut self, frames: u64, frequency_hz: u64) -> GpuSpanWindow {
-        let span_count = self.span_count;
-        let overflow_drops = self.overflow_drops;
-        let min_frame = self.min_frame;
-        let max_frame = self.max_frame;
-        self.span_count = 0;
-        self.overflow_drops = 0;
-        self.min_frame = None;
-        self.max_frame = None;
-        if self.spans.is_empty() || frames == 0 || frequency_hz == 0 {
-            self.spans.clear();
-            return GpuSpanWindow {
-                busy_ms: None,
-                span_count,
-                overflow_drops,
-                min_frame,
-                max_frame,
-                incomplete: overflow_drops > 0,
-            };
-        }
-        self.compact();
-        let merged_ticks: u128 = self
-            .spans
-            .iter()
-            .fold(0u128, |acc, &(s, e)| acc.saturating_add(u128::from(e - s)));
-        self.spans.clear();
-        let ms = (merged_ticks as f64 * 1_000.0) / (frequency_hz as f64 * frames as f64);
-        GpuSpanWindow {
-            busy_ms: Some(ms),
-            span_count,
-            overflow_drops,
-            min_frame,
-            max_frame,
-            incomplete: overflow_drops > 0,
-        }
+        let mut scratch = Vec::new();
+        let batch = self.take_raw(&mut scratch);
+        merge_raw_batch(batch, frames, frequency_hz)
     }
 
     /// Convenience wrapper returning `(busy_ms_per_frame, overflow_drops)`.
     pub fn drain_busy_ms(&mut self, frames: u64, frequency_hz: u64) -> (Option<f64>, u64) {
         let w = self.drain_window(frames, frequency_hz);
         (w.busy_ms, w.overflow_drops)
+    }
+}
+
+fn compact_spans(spans: &mut Vec<(u64, u64)>) {
+    if spans.len() <= 1 {
+        return;
+    }
+    spans.sort_unstable_by_key(|&(s, _)| s);
+    let mut write = 0usize;
+    for read in 1..spans.len() {
+        let (s, e) = spans[read];
+        if s <= spans[write].1 {
+            spans[write].1 = spans[write].1.max(e);
+        } else {
+            write += 1;
+            spans[write] = (s, e);
+        }
+    }
+    spans.truncate(write + 1);
+}
+
+/// Pure off-lock interval merger for a [`RawSpanBatch`].
+pub fn merge_raw_batch(mut batch: RawSpanBatch, frames: u64, frequency_hz: u64) -> GpuSpanWindow {
+    if batch.spans.is_empty() || frames == 0 || frequency_hz == 0 {
+        return GpuSpanWindow {
+            busy_ms: None,
+            span_count: batch.span_count,
+            overflow_drops: batch.overflow_drops,
+            min_frame: batch.min_frame,
+            max_frame: batch.max_frame,
+            incomplete: batch.overflow_drops > 0,
+        };
+    }
+    compact_spans(&mut batch.spans);
+    let merged_ticks: u128 = batch
+        .spans
+        .iter()
+        .fold(0u128, |acc, &(s, e)| acc.saturating_add(u128::from(e - s)));
+    let ms = (merged_ticks as f64 * 1_000.0) / (frequency_hz as f64 * frames as f64);
+    GpuSpanWindow {
+        busy_ms: Some(ms),
+        span_count: batch.span_count,
+        overflow_drops: batch.overflow_drops,
+        min_frame: batch.min_frame,
+        max_frame: batch.max_frame,
+        incomplete: batch.overflow_drops > 0,
+    }
+}
+
+/// Double-buffered GPU span queue designed to eliminate drain-vs-producer lock
+/// contention: producers append into `active`, while the single Pulse consumer
+/// atomically flips `active`, swaps out the old slot's `Vec` in ~20 ns, and runs
+/// all sorting and merging completely outside every mutex.
+pub struct DoubleBufferedSpanQueue {
+    active: std::sync::atomic::AtomicUsize,
+    slots: [std::sync::Mutex<GpuIntervalMerger>; 2],
+    contention_drops: std::sync::atomic::AtomicU64,
+    stale: std::sync::atomic::AtomicBool,
+}
+
+impl DoubleBufferedSpanQueue {
+    pub fn new(capacity_per_slot: usize) -> Self {
+        Self {
+            active: std::sync::atomic::AtomicUsize::new(0),
+            slots: [
+                std::sync::Mutex::new(GpuIntervalMerger::new(capacity_per_slot)),
+                std::sync::Mutex::new(GpuIntervalMerger::new(capacity_per_slot)),
+            ],
+            contention_drops: std::sync::atomic::AtomicU64::new(0),
+            stale: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Appends one span into the currently active slot without blocking.
+    /// Contention drops are counted lock-free.
+    pub fn push_at(&self, start_tick: u64, end_tick: u64, frame: u64) {
+        use std::sync::atomic::Ordering;
+        let idx = self.active.load(Ordering::Acquire) & 1;
+        match self.slots[idx].try_lock() {
+            Ok(mut guard) => guard.push_at(start_tick, end_tick, frame),
+            Err(_) => {
+                self.contention_drops.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Atomically flips the active slot, extracts the inactive slot's raw spans
+    /// using bounded non-blocking retries (never waiting on sorting), and merges
+    /// completely outside every lock. Returns `(window, contention_drops)`.
+    pub fn drain_window(&self, frames: u64, frequency_hz: u64) -> (GpuSpanWindow, u64) {
+        use std::sync::atomic::Ordering;
+        let contention = self.contention_drops.swap(0, Ordering::Relaxed);
+        let cur = self.active.load(Ordering::Acquire) & 1;
+        let old = self.active.swap(1 - cur, Ordering::AcqRel) & 1;
+        let mut scratch = Vec::new();
+        let mut acquired = None;
+        for attempt in 0..8 {
+            if let Ok(guard) = self.slots[old].try_lock() {
+                acquired = Some(guard);
+                break;
+            }
+            if attempt < 7 {
+                std::thread::yield_now();
+            }
+        }
+        let Some(mut guard) = acquired else {
+            self.stale.store(true, Ordering::Release);
+            return (
+                GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
+                contention,
+            );
+        };
+        if self.stale.swap(false, Ordering::AcqRel) {
+            guard.clear();
+            drop(guard);
+            // Also clear the other slot on stale recovery to avoid blended remnants.
+            if let Ok(mut other) = self.slots[1 - old].try_lock() {
+                other.clear();
+            }
+            return (
+                GpuSpanWindow { incomplete: true, ..GpuSpanWindow::default() },
+                contention,
+            );
+        }
+        let batch = guard.take_raw(&mut scratch);
+        drop(guard);
+        let mut window = merge_raw_batch(batch, frames, frequency_hz);
+        if contention > 0 {
+            window.incomplete = true;
+        }
+        (window, contention)
+    }
+
+    #[cfg(test)]
+    fn lock_slot(&self, slot: usize) -> std::sync::MutexGuard<'_, GpuIntervalMerger> {
+        self.slots[slot & 1].lock().unwrap()
     }
 }
 
@@ -586,5 +707,72 @@ mod merger_tests {
         m.push_at(100, 200, 999);
         m.clear();
         assert_eq!(m.drain_window(1, hz), GpuSpanWindow::default());
+    }
+
+    #[test]
+    fn double_buffered_span_queue_flips_off_lock_and_recovers_from_stale_drain() {
+        let hz = 1_000_000_000;
+        let q = DoubleBufferedSpanQueue::new(1_024);
+
+        // Clean push & flip-drain.
+        q.push_at(10_000_000, 30_000_000, 10);
+        q.push_at(20_000_000, 50_000_000, 12);
+        let (w, drops) = q.drain_window(2, hz);
+        assert_eq!(drops, 0);
+        assert!(!w.incomplete);
+        assert_eq!((w.min_frame, w.max_frame), (Some(10), Some(12)));
+        assert!((w.busy_ms.unwrap() - 20.0).abs() < 0.001);
+
+        // Hold active slot (now slot 1): push counts contention, drain marks stale.
+        {
+            let _held = q.lock_slot(1);
+            q.push_at(1_000_000, 2_000_000, 20);
+            let (missed, drops) = q.drain_window(1, hz);
+            assert_eq!(missed.busy_ms, None);
+            assert!(missed.incomplete);
+            assert_eq!(drops, 1);
+        }
+        // Next drain clears stale state and flags incomplete=true, then recovers cleanly.
+        let (stale, _) = q.drain_window(1, hz);
+        assert_eq!(stale.busy_ms, None);
+        assert!(stale.incomplete);
+
+        q.push_at(0, 10_000_000, 30);
+        let (clean, drops) = q.drain_window(1, hz);
+        assert_eq!(drops, 0);
+        assert!(!clean.incomplete);
+        assert!((clean.busy_ms.unwrap() - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn double_buffered_span_queue_multithreaded_stress() {
+        let q = std::sync::Arc::new(DoubleBufferedSpanQueue::new(DEFAULT_SPAN_CAP));
+        let mut handles = Vec::new();
+        for t in 0..4u64 {
+            let q = q.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..500u64 {
+                    let s = (t * 1_000 + i) * 1_000;
+                    q.push_at(s, s + 500, i + 1);
+                }
+            }));
+        }
+        let mut seen = 0u64;
+        let mut drops = 0u64;
+        for _ in 0..10 {
+            let (w, d) = q.drain_window(10, 1_000_000_000);
+            seen += w.span_count;
+            drops += d + w.overflow_drops;
+            std::thread::yield_now();
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        for _ in 0..2 {
+            let (w, d) = q.drain_window(10, 1_000_000_000);
+            seen += w.span_count;
+            drops += d + w.overflow_drops;
+        }
+        assert_eq!(seen + drops, 2_000);
     }
 }
