@@ -381,7 +381,9 @@ pub struct GpuSpanWindow {
     pub busy_ms: Option<f64>,
     /// Total valid spans recorded in this window (before compaction).
     pub span_count: u64,
-    /// Spans dropped because capacity remained full even after in-place compaction.
+    /// Distinct non-zero engine frame numbers actually represented by landed spans.
+    pub measured_frames: u64,
+    /// Spans dropped because capacity remained full.
     pub overflow_drops: u64,
     /// Lowest frame number observed across spans in this window.
     pub min_frame: Option<u64>,
@@ -396,6 +398,7 @@ pub struct GpuSpanWindow {
 #[derive(Default)]
 pub struct RawSpanBatch {
     pub spans: Vec<(u64, u64)>,
+    pub frames: Vec<u64>,
     pub span_count: u64,
     pub overflow_drops: u64,
     pub min_frame: Option<u64>,
@@ -408,6 +411,7 @@ pub struct RawSpanBatch {
 /// double-counted. Note: landed spans can complete 1-2 frames after submission.
 pub struct GpuIntervalMerger {
     spans: Vec<(u64, u64)>,
+    frames: Vec<u64>,
     cap: usize,
     epoch: u64,
     span_count: u64,
@@ -421,6 +425,7 @@ impl GpuIntervalMerger {
         let cap = capacity.clamp(16, 65_536);
         Self {
             spans: Vec::with_capacity(cap.min(512)),
+            frames: Vec::with_capacity(cap.min(512)),
             cap,
             epoch: 0,
             span_count: 0,
@@ -450,6 +455,7 @@ impl GpuIntervalMerger {
         self.spans.push((start_tick, end_tick));
         self.span_count = self.span_count.saturating_add(1);
         if frame != 0 {
+            self.frames.push(frame);
             self.min_frame = Some(self.min_frame.map_or(frame, |m| m.min(frame)));
             self.max_frame = Some(self.max_frame.map_or(frame, |m| m.max(frame)));
         }
@@ -459,19 +465,27 @@ impl GpuIntervalMerger {
     /// spans from an earlier window never bleed into a subsequent window).
     pub fn clear(&mut self) {
         self.spans.clear();
+        self.frames.clear();
         self.span_count = 0;
         self.overflow_drops = 0;
         self.min_frame = None;
         self.max_frame = None;
     }
 
-    /// Swaps out the raw span buffer in O(1) with a caller-owned `recycle` buffer
+    /// Swaps out raw span and frame-tag buffers in O(1) with caller-owned recycle buffers
     /// (zero sorting, zero repeated heap reallocation). Pass to [`merge_raw_batch`] off-lock.
-    pub fn take_raw(&mut self, recycle: &mut Vec<(u64, u64)>) -> RawSpanBatch {
-        recycle.clear();
-        std::mem::swap(&mut self.spans, recycle);
+    pub fn take_raw(
+        &mut self,
+        recycle_spans: &mut Vec<(u64, u64)>,
+        recycle_frames: &mut Vec<u64>,
+    ) -> RawSpanBatch {
+        recycle_spans.clear();
+        recycle_frames.clear();
+        std::mem::swap(&mut self.spans, recycle_spans);
+        std::mem::swap(&mut self.frames, recycle_frames);
         let batch = RawSpanBatch {
-            spans: std::mem::take(recycle),
+            spans: std::mem::take(recycle_spans),
+            frames: std::mem::take(recycle_frames),
             span_count: self.span_count,
             overflow_drops: self.overflow_drops,
             min_frame: self.min_frame,
@@ -484,11 +498,15 @@ impl GpuIntervalMerger {
         batch
     }
 
-    /// Returns a drained buffer's backing allocation to this merger if empty.
-    pub fn restore_buf(&mut self, mut buf: Vec<(u64, u64)>) {
-        buf.clear();
-        if self.spans.is_empty() && buf.capacity() > self.spans.capacity() {
-            self.spans = buf;
+    /// Returns drained buffer backing allocations to this merger if empty.
+    pub fn restore_buf(&mut self, mut spans: Vec<(u64, u64)>, mut frames: Vec<u64>) {
+        spans.clear();
+        frames.clear();
+        if self.spans.is_empty() && spans.capacity() > self.spans.capacity() {
+            self.spans = spans;
+        }
+        if self.frames.is_empty() && frames.capacity() > self.frames.capacity() {
+            self.frames = frames;
         }
     }
 
@@ -499,10 +517,11 @@ impl GpuIntervalMerger {
     /// Drains all recorded spans, merges overlaps, and returns a [`GpuSpanWindow`].
     /// Returns `busy_ms: None` when no valid spans arrived or `frames`/`frequency_hz` is `0`.
     pub fn drain_window(&mut self, frames: u64, frequency_hz: u64) -> GpuSpanWindow {
-        let mut scratch = Vec::new();
-        let batch = self.take_raw(&mut scratch);
-        let (window, recycled) = merge_raw_batch_reuse(batch, frames, frequency_hz);
-        self.restore_buf(recycled);
+        let mut scratch_s = Vec::new();
+        let mut scratch_f = Vec::new();
+        let batch = self.take_raw(&mut scratch_s, &mut scratch_f);
+        let (window, rs, rf) = merge_raw_batch_reuse(batch, frames, frequency_hz);
+        self.restore_buf(rs, rf);
         window
     }
 
@@ -536,23 +555,36 @@ pub fn merge_raw_batch(batch: RawSpanBatch, frames: u64, frequency_hz: u64) -> G
     merge_raw_batch_reuse(batch, frames, frequency_hz).0
 }
 
+fn count_distinct_frames(frames: &mut Vec<u64>) -> u64 {
+    if frames.is_empty() {
+        return 0;
+    }
+    frames.sort_unstable();
+    frames.dedup();
+    frames.len() as u64
+}
+
 fn merge_raw_batch_reuse(
     mut batch: RawSpanBatch,
     frames: u64,
     frequency_hz: u64,
-) -> (GpuSpanWindow, Vec<(u64, u64)>) {
+) -> (GpuSpanWindow, Vec<(u64, u64)>, Vec<u64>) {
+    let measured_frames = count_distinct_frames(&mut batch.frames);
+    batch.frames.clear();
     if batch.spans.is_empty() || frames == 0 || frequency_hz == 0 {
         batch.spans.clear();
         return (
             GpuSpanWindow {
                 busy_ms: None,
                 span_count: batch.span_count,
+                measured_frames,
                 overflow_drops: batch.overflow_drops,
                 min_frame: batch.min_frame,
                 max_frame: batch.max_frame,
                 incomplete: batch.overflow_drops > 0,
             },
             batch.spans,
+            batch.frames,
         );
     }
     compact_spans(&mut batch.spans);
@@ -566,12 +598,14 @@ fn merge_raw_batch_reuse(
         GpuSpanWindow {
             busy_ms: Some(ms),
             span_count: batch.span_count,
+            measured_frames,
             overflow_drops: batch.overflow_drops,
             min_frame: batch.min_frame,
             max_frame: batch.max_frame,
             incomplete: batch.overflow_drops > 0,
         },
         batch.spans,
+        batch.frames,
     )
 }
 
@@ -583,13 +617,13 @@ fn merge_raw_batch_reuse(
 ///   otherwise increments `contention_drops` lock-free.
 /// - Consumer drains serialize via non-blocking `drain_lock.try_lock()`, stamp (and
 ///   clear if stale) the incoming slot **before** publishing `active_epoch`, swap out
-///   the drained slot's `Vec` using a recycled buffer, drop every lock, and sort/merge
+///   the drained slot's `Vec`s using recycled buffers, drop every lock, and sort/merge
 ///   strictly off-lock. Per-slot `stale_mask` bits remain set until each slot is
 ///   actually locked and cleared.
 pub struct DoubleBufferedSpanQueue {
     active_epoch: std::sync::atomic::AtomicU64,
     slots: [std::sync::Mutex<GpuIntervalMerger>; 2],
-    recycle: std::sync::Mutex<Vec<(u64, u64)>>,
+    recycle: std::sync::Mutex<(Vec<(u64, u64)>, Vec<u64>)>,
     drain_lock: std::sync::Mutex<()>,
     contention_drops: std::sync::atomic::AtomicU64,
     stale_mask: std::sync::atomic::AtomicU8,
@@ -604,7 +638,7 @@ impl DoubleBufferedSpanQueue {
         Self {
             active_epoch: std::sync::atomic::AtomicU64::new(0),
             slots: [std::sync::Mutex::new(s0), std::sync::Mutex::new(s1)],
-            recycle: std::sync::Mutex::new(Vec::new()),
+            recycle: std::sync::Mutex::new((Vec::new(), Vec::new())),
             drain_lock: std::sync::Mutex::new(()),
             contention_drops: std::sync::atomic::AtomicU64::new(0),
             stale_mask: std::sync::atomic::AtomicU8::new(0),
@@ -728,12 +762,14 @@ impl DoubleBufferedSpanQueue {
             .recycle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let batch = guard.take_raw(&mut recycle);
+        let (ref mut rs, ref mut rf) = *recycle;
+        let batch = guard.take_raw(rs, rf);
         // Mark drained slot with next future epoch so any late producer with `old_epoch` refuses it.
         guard.epoch = new_epoch.wrapping_add(1);
         drop(guard);
-        let (mut window, returned_buf) = merge_raw_batch_reuse(batch, frames, frequency_hz);
-        *recycle = returned_buf;
+        let (mut window, returned_spans, returned_frames) =
+            merge_raw_batch_reuse(batch, frames, frequency_hz);
+        *recycle = (returned_spans, returned_frames);
         drop(recycle);
         if contention > 0 || recovered_stale {
             window.incomplete = true;
@@ -779,10 +815,20 @@ mod merger_tests {
         m.push_at(60_000_000, 70_000_000, 105);
         let w = m.drain_window(2, hz);
         assert_eq!(w.span_count, 3);
+        assert_eq!(w.measured_frames, 3);
         assert_eq!(w.overflow_drops, 0);
         assert!(!w.incomplete);
         assert_eq!((w.min_frame, w.max_frame), (Some(100), Some(105)));
         assert!((w.busy_ms.unwrap() - 25.0).abs() < 0.001);
+
+        // Sparse frames 10 and 300 with duplicate frame 10 -> measured_frames=2 (never 291!).
+        m.push_at(0, 1_000_000, 10);
+        m.push_at(1_000_000, 2_000_000, 10);
+        m.push_at(2_000_000, 3_000_000, 300);
+        let sparse = m.drain_window(300, hz);
+        assert_eq!(sparse.span_count, 3);
+        assert_eq!(sparse.measured_frames, 2);
+        assert_eq!((sparse.min_frame, sparse.max_frame), (Some(10), Some(300)));
 
         // Zero frequency / zero frames yields None cleanly.
         m.push(0, 1_000_000);
@@ -803,6 +849,7 @@ mod merger_tests {
         assert_eq!(w.overflow_drops, 4);
         assert!(w.incomplete);
         assert_eq!(w.span_count, 16);
+        assert_eq!(w.measured_frames, 16);
         assert!(w.busy_ms.is_some());
 
         // Clear drops stale spans cleanly without leaking frame bounds.
@@ -839,7 +886,7 @@ mod merger_tests {
         assert_eq!(d3, 0);
         assert!(!w3.incomplete);
         assert!((w3.busy_ms.unwrap() - 15.0).abs() < 0.001);
-        assert!(q.recycle.lock().unwrap().capacity() >= 1);
+        assert!(q.recycle.lock().unwrap().0.capacity() >= 1);
     }
 
     #[test]

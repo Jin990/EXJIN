@@ -783,6 +783,9 @@ pub(crate) extern "system" fn wait(
         crate::exjin::adaptive_hold_suppressed(),
         crate::exjin::telemetry_enabled(),
     );
+    if kind == FLIP && !replay {
+        crate::exjin::record_frame_pacing_effective(fp_controls.effective);
+    }
     let pacing = Pacing {
         replay,
         rebase: flip_rebase(),

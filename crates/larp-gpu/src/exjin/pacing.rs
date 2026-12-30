@@ -93,6 +93,40 @@ pub struct PacingControls {
     pub effective: &'static str,
 }
 
+/// Encodes an effective frame-pacing state string into a compact byte for lock-free publication.
+pub fn effective_code(effective: &str) -> u8 {
+    match effective {
+        "baseline" => 1,
+        "flip_pacer" => 2,
+        "low_latency_direct" => 3,
+        "adaptive_balanced" => 4,
+        "adaptive_base_off" => 5,
+        "adaptive_hold_yielded" => 6,
+        "yielded_to_fg" => 7,
+        "yielded_to_reflex_limit" => 8,
+        "fallback_missing_telemetry" => 9,
+        "fallback_stale_telemetry" => 10,
+        _ => 0,
+    }
+}
+
+/// Decodes a compact effective frame-pacing state byte back to its canonical string.
+pub fn effective_from_code(code: u8) -> &'static str {
+    match code {
+        1 => "baseline",
+        2 => "flip_pacer",
+        3 => "low_latency_direct",
+        4 => "adaptive_balanced",
+        5 => "adaptive_base_off",
+        6 => "adaptive_hold_yielded",
+        7 => "yielded_to_fg",
+        8 => "yielded_to_reflex_limit",
+        9 => "fallback_missing_telemetry",
+        10 => "fallback_stale_telemetry",
+        _ => "unobserved",
+    }
+}
+
 /// Resolves active limiter ownership and prevents conflicting dual-limiter stacking
 /// across NVIDIA/AMD/Intel, Frame Generation backends, and `LARP_SL_REFLEX_LIMIT`.
 pub fn resolve_pacing_controls(

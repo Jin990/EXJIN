@@ -112,6 +112,7 @@ pub struct TelemetrySnapshotV1 {
     pub pulse_overhead_us: u64,
     pub applied_actions: Vec<String>,
     // Phase 4 expanded diagnostics (strictly additive; None/"unknown" when unmeasured).
+    pub mean_ms: f64,
     pub low_1pct_fps: Option<f64>,
     pub low_01pct_fps: Option<f64>,
     pub prep_ms: f64,
@@ -197,7 +198,7 @@ impl TelemetrySnapshotV1 {
              gpu_exec_span_count={} gpu_exec_contention_drops={} \
              gpu_exec_min_frame={} gpu_exec_max_frame={} \
              process_working_set_mb={} process_commit_mb={} \
-             low_1pct_fps={} low_01pct_fps={} prep_ms={:.2} pso_wait_ms={:.2} \
+             mean_ms={:.2} low_1pct_fps={} low_01pct_fps={} prep_ms={:.2} pso_wait_ms={:.2} \
              spike_cause={} gpu_exec_coverage_pct={} frame_pacing_mode={} frame_pacing_effective={}",
             self.schema_version,
             self.controller_mode.as_str(),
@@ -252,6 +253,7 @@ impl TelemetrySnapshotV1 {
             fmt_opt_u64(self.gpu_exec_max_frame),
             fmt_opt_u32(self.process_working_set_mb),
             fmt_opt_u32(self.process_commit_mb),
+            self.mean_ms,
             low1,
             low01,
             self.prep_ms,
@@ -281,7 +283,7 @@ impl TelemetrySnapshotV1 {
              \"window_id\":{},\"window_samples\":{},\"window_start_frame\":{},\
              \"window_end_frame\":{},\"window_mode\":\"{}\",\"warmup\":{},\
              \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\
-             \"low_1pct_fps\":{},\"low_01pct_fps\":{},\
+             \"mean_ms\":{:.2},\"low_1pct_fps\":{},\"low_01pct_fps\":{},\
              \"p50_ms\":{:.2},\"p95_ms\":{:.2},\"p99_ms\":{:.2},\"max_ms\":{:.2},\"jitter_ms\":{:.2},\
              \"stalls_50\":{},\"stalls_100\":{},\"stalls_250\":{},\"dominant_spike_cause\":\"{}\",\
              \"thin_inline_ms\":{:.2},\"thin_sleep_ms\":{:.2},\"thin_close_ms\":{:.2},\
@@ -312,6 +314,7 @@ impl TelemetrySnapshotV1 {
             self.native_fps,
             json_opt_f64(self.generated_fps),
             json_opt_f64(self.displayed_fps),
+            self.mean_ms,
             json_opt_f64(self.low_1pct_fps),
             json_opt_f64(self.low_01pct_fps),
             self.p50_ms,
@@ -412,6 +415,7 @@ mod tests {
             process_working_set_mb: Some(0),
             process_commit_mb: None,
             applied_actions: vec!["observe_only".into()],
+            mean_ms: 50.0,
             low_1pct_fps: Some(14.5),
             low_01pct_fps: Some(10.2),
             prep_ms: 3.25,
@@ -451,6 +455,7 @@ mod tests {
             "gpu_exec_max_frame=600",
             "process_working_set_mb=0",
             "process_commit_mb=unknown",
+            "mean_ms=50.00",
             "low_1pct_fps=14.5",
             "low_01pct_fps=10.2",
             "prep_ms=3.25",
@@ -464,6 +469,7 @@ mod tests {
         }
         let json = s.to_json();
         assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"mean_ms\":50.00"));
         assert!(json.contains("\"low_1pct_fps\":14.50"));
         assert!(json.contains("\"low_01pct_fps\":10.20"));
         assert!(json.contains("\"prep_ms\":3.25"));

@@ -40,7 +40,7 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,8 @@ pub use memory_policy::{
 };
 pub use pacing::{
     Bottleneck, CpuTopology, FramePacingMode, PacingControls, PacingController, PolicyMode,
-    ScheduleAdvice, Thresholds, WorkerBudgetPlan, dominant_spike_cause, resolve_pacing_controls,
+    ScheduleAdvice, Thresholds, WorkerBudgetPlan, dominant_spike_cause, effective_code,
+    effective_from_code, resolve_pacing_controls,
 };
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};
@@ -148,36 +149,98 @@ pub fn frame_pacing_mode() -> FramePacingMode {
 }
 
 static ADAPTIVE_HOLD_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+static ADAPTIVE_HOLD_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
+static ADAPTIVE_CALM_STREAK: AtomicU32 = AtomicU32::new(0);
+static FP_EFFECTIVE: AtomicU8 = AtomicU8::new(0);
+const STALE_HOLD_TIMEOUT_MS: u64 = 15_000;
+const ADAPTIVE_RESUME_CONFIRM_WINDOWS: u32 = 2;
+
+fn exjin_now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// Records the actual runtime limiter decision computed on the blocking FLIP path.
+pub fn record_frame_pacing_effective(effective: &str) {
+    FP_EFFECTIVE.store(effective_code(effective), Ordering::Relaxed);
+}
+
+/// Returns the actual effective frame-pacing state last applied on the FLIP path
+/// (`"unobserved"` before the first flip executes).
+pub fn frame_pacing_effective() -> &'static str {
+    effective_from_code(FP_EFFECTIVE.load(Ordering::Relaxed))
+}
+
+fn adaptive_hold_suppressed_at(now_ms: u64) -> bool {
+    if !ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let updated = ADAPTIVE_HOLD_UPDATED_MS.load(Ordering::Relaxed);
+    if updated == 0 || now_ms.saturating_sub(updated) > STALE_HOLD_TIMEOUT_MS {
+        // Stale sample fallback: do not stay stuck suppressing flip hold indefinitely.
+        ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        return false;
+    }
+    true
+}
 
 /// Lock-free flag written by `exjin-pulse` in `EXJIN_FRAME_PACING_MODE=adaptive`
 /// when `PresentBound` or `GpuBound` is confirmed, read on the blocking flip path.
+/// Automatically falls back to `false` if telemetry stops refreshing for >15 s.
 pub fn adaptive_hold_suppressed() -> bool {
-    ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed)
+    adaptive_hold_suppressed_at(exjin_now_ms())
 }
 
-fn update_adaptive_hold(mode: FramePacingMode, telemetry_on: bool, advice: ScheduleAdvice) -> &'static str {
+fn update_adaptive_hold_at(
+    mode: FramePacingMode,
+    telemetry_on: bool,
+    advice: ScheduleAdvice,
+    now_ms: u64,
+) -> &'static str {
     if mode != FramePacingMode::Adaptive {
         ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
         return resolve_pacing_controls(mode, true, true, false, false, false, telemetry_on).effective;
     }
     if !telemetry_on {
         ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
         return "fallback_missing_telemetry";
     }
+    ADAPTIVE_HOLD_UPDATED_MS.store(now_ms, Ordering::Relaxed);
     match advice {
         ScheduleAdvice::InspectGpuOrPresent { .. } => {
+            ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
             ADAPTIVE_HOLD_SUPPRESSED.store(true, Ordering::Relaxed);
             "adaptive_hold_yielded"
         }
         ScheduleAdvice::KeepDefault => {
-            ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
-            "adaptive_balanced"
+            if ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed) {
+                let streak = ADAPTIVE_CALM_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
+                if streak >= ADAPTIVE_RESUME_CONFIRM_WINDOWS {
+                    ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
+                    ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+                    "adaptive_balanced"
+                } else {
+                    "adaptive_hold_yielded"
+                }
+            } else {
+                ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
+                "adaptive_balanced"
+            }
         }
         _ => {
-            let sup = ADAPTIVE_HOLD_SUPPRESSED.load(Ordering::Relaxed);
-            if sup { "adaptive_hold_yielded" } else { "adaptive_balanced" }
+            if adaptive_hold_suppressed_at(now_ms) {
+                "adaptive_hold_yielded"
+            } else {
+                "adaptive_balanced"
+            }
         }
     }
+}
+
+fn update_adaptive_hold(mode: FramePacingMode, telemetry_on: bool, advice: ScheduleAdvice) -> &'static str {
+    update_adaptive_hold_at(mode, telemetry_on, advice, exjin_now_ms())
 }
 
 fn report_every_frames() -> u64 {
@@ -738,22 +801,18 @@ fn pulse_producer() -> &'static PulseProducer {
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
                         let fp_mode = frame_pacing_mode();
-                        let fp_effective = update_adaptive_hold(fp_mode, telemetry_enabled(), report.advice);
-                        let low_1pct_fps = (window_frames > 0 && report.summary.p99_us > 0)
-                            .then(|| 1_000_000.0 / f64::from(report.summary.p99_us));
-                        let low_01pct_fps = (window_frames > 0 && report.summary.p999_us > 0)
-                            .then(|| 1_000_000.0 / f64::from(report.summary.p999_us));
-                        let gpu_exec_coverage_pct = match (gpu_on, window_frames, gpu_exec_min_frame, gpu_exec_max_frame) {
-                            (true, frames, Some(lo), Some(hi)) if frames > 0 && hi >= lo => {
-                                let covered = (hi - lo).saturating_add(1).min(frames);
-                                Some((covered as f64 * 100.0) / frames as f64)
-                            }
-                            _ => None,
+                        let fp_policy_state = update_adaptive_hold(fp_mode, telemetry_enabled(), report.advice);
+                        let observed_eff = frame_pacing_effective();
+                        let fp_effective = if observed_eff != "unobserved" {
+                            observed_eff
+                        } else {
+                            fp_policy_state
                         };
-                        let spike_cause = dominant_spike_cause(&report.summary);
+                        let gpu_exec_coverage_pct = (gpu_on && window_frames > 0 && gfx_win.measured_frames > 0)
+                            .then(|| ((gfx_win.measured_frames.min(window_frames) as f64) * 100.0) / window_frames as f64);
 
                         let mut actions = Vec::new();
-                        if fp_mode == FramePacingMode::Adaptive && fp_effective == "adaptive_hold_yielded" {
+                        if fp_mode == FramePacingMode::Adaptive && fp_policy_state == "adaptive_hold_yielded" {
                             actions.push("adaptive_hold_yielded".to_owned());
                         }
                         if ctrl_mode == ControllerMode::Observe {
@@ -833,11 +892,12 @@ fn pulse_producer() -> &'static PulseProducer {
                             dropped_samples: PULSE_DROPPED.load(Ordering::Relaxed),
                             pulse_overhead_us: LAST_PULSE_OVERHEAD_US.load(Ordering::Relaxed),
                             applied_actions: actions,
-                            low_1pct_fps,
-                            low_01pct_fps,
+                            mean_ms: report.summary.mean_us / 1e3,
+                            low_1pct_fps: report.summary.low_1pct_fps,
+                            low_01pct_fps: report.summary.low_01pct_fps,
                             prep_ms: report.summary.avg_prep_us / 1e3,
                             pso_wait_ms: report.summary.avg_pso_wait_us / 1e3,
-                            dominant_spike_cause: spike_cause,
+                            dominant_spike_cause: report.summary.hitch_spike_cause,
                             gpu_exec_coverage_pct,
                             frame_pacing_mode: fp_mode.as_str(),
                             frame_pacing_effective: fp_effective,
@@ -1072,24 +1132,50 @@ mod tests {
             bottleneck: Bottleneck::PresentBound,
             reason: "test",
         };
-        assert_eq!(update_adaptive_hold(FramePacingMode::Default, true, gpu_advice), "baseline");
-        assert!(!adaptive_hold_suppressed());
-        assert_eq!(update_adaptive_hold(FramePacingMode::Balanced, true, gpu_advice), "flip_pacer");
-        assert!(!adaptive_hold_suppressed());
+        assert_eq!(update_adaptive_hold_at(FramePacingMode::Default, true, gpu_advice, 1_000), "baseline");
+        assert!(!adaptive_hold_suppressed_at(1_000));
+        assert_eq!(update_adaptive_hold_at(FramePacingMode::Balanced, true, gpu_advice, 1_000), "flip_pacer");
+        assert!(!adaptive_hold_suppressed_at(1_000));
         assert_eq!(
-            update_adaptive_hold(FramePacingMode::Adaptive, false, gpu_advice),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, false, gpu_advice, 1_000),
             "fallback_missing_telemetry"
         );
-        assert!(!adaptive_hold_suppressed());
+        assert!(!adaptive_hold_suppressed_at(1_000));
+
+        // Confirmed GPU/Present bottleneck suppresses immediately.
         assert_eq!(
-            update_adaptive_hold(FramePacingMode::Adaptive, true, gpu_advice),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 2_000),
             "adaptive_hold_yielded"
         );
-        assert!(adaptive_hold_suppressed());
+        assert!(adaptive_hold_suppressed_at(2_000));
+        // Hysteresis: first calm window holds suppression; second restores balanced.
         assert_eq!(
-            update_adaptive_hold(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 3_000),
+            "adaptive_hold_yielded"
+        );
+        assert!(adaptive_hold_suppressed_at(3_000));
+        assert_eq!(
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 4_000),
             "adaptive_balanced"
         );
-        assert!(!adaptive_hold_suppressed());
+        assert!(!adaptive_hold_suppressed_at(4_000));
+
+        // Stale sample fallback: if pulse stops refreshing for >15 s, stop suppressing hold.
+        assert_eq!(
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 5_000),
+            "adaptive_hold_yielded"
+        );
+        assert!(adaptive_hold_suppressed_at(5_000 + STALE_HOLD_TIMEOUT_MS));
+        assert!(!adaptive_hold_suppressed_at(5_000 + STALE_HOLD_TIMEOUT_MS + 1));
+
+        // Effective state lock-free publication round-trips cleanly.
+        record_frame_pacing_effective("yielded_to_fg");
+        assert_eq!(frame_pacing_effective(), "yielded_to_fg");
+        record_frame_pacing_effective("yielded_to_reflex_limit");
+        assert_eq!(frame_pacing_effective(), "yielded_to_reflex_limit");
+        record_frame_pacing_effective("fallback_stale_telemetry");
+        assert_eq!(frame_pacing_effective(), "fallback_stale_telemetry");
+        record_frame_pacing_effective("unknown");
+        assert_eq!(frame_pacing_effective(), "unobserved");
     }
 }
