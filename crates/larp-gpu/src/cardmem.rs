@@ -965,15 +965,17 @@ impl Look {
                 };
                 let tracked_mb = (crate::hostmem::now().total(crate::hostmem::Place::Card) >> 20)
                     .min(u64::from(u32::MAX)) as u32;
-                let shared_used_mb = (crate::host::card_memory_shared_seen() >> 20)
-                    .min(u64::from(u32::MAX)) as u32;
-                let dedicated_bytes = crate::host::host()
-                    .map_or(0, |h| h.adapter_memory())
-                    .max(f.budget);
-                let (out_w, out_h) = crate::host::swapchain_extent_seen().unwrap_or((1920, 1080));
+                let shared_used_mb = crate::host::card_memory_shared_seen()
+                    .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32);
+                let dedicated_mb = crate::host::adapter_memory_seen()
+                    .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32);
+                let output = match crate::host::swapchain_extent_seen() {
+                    Some((width, height)) => crate::exjin::OutputExtent { width, height },
+                    None => crate::exjin::OutputExtent { width: 0, height: 0 },
+                };
                 let decision = crate::exjin::evaluate_adaptive_reserve(
                     crate::exjin::VramSnapshot {
-                        dedicated_mb: (dedicated_bytes >> 20).min(u64::from(u32::MAX)) as u32,
+                        dedicated_mb,
                         driver_budget_mb: (f.budget >> 20).min(u64::from(u32::MAX)) as u32,
                         local_used_mb: (f.used >> 20).min(u64::from(u32::MAX)) as u32,
                         committed_tracked_mb: tracked_mb,
@@ -983,7 +985,7 @@ impl Look {
                         backend,
                         requested_multiplier: fg.saturating_add(1),
                         max_supported_multiplier: max_mult,
-                        output: crate::exjin::OutputExtent { width: out_w, height: out_h },
+                        output,
                         initialized: fg > 0,
                         ray_reconstruction: rr,
                     },

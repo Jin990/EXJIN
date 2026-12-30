@@ -26,6 +26,11 @@ pub struct OutputExtent {
 }
 
 impl OutputExtent {
+    /// Whether both dimensions are known (non-zero).
+    pub fn is_known(self) -> bool {
+        self.width > 0 && self.height > 0
+    }
+
     /// Pixel count in megapixels (clamped to sane bounds for arithmetic safety).
     pub fn pixels(self) -> u64 {
         u64::from(self.width.max(1)).saturating_mul(u64::from(self.height.max(1)))
@@ -68,16 +73,16 @@ impl FgState {
 /// shared GPU memory are never conflated or double-counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VramSnapshot {
-    /// Adapter dedicated physical VRAM (MiB).
-    pub dedicated_mb: u32,
+    /// Adapter dedicated physical VRAM (MiB), `None` when not yet published.
+    pub dedicated_mb: Option<u32>,
     /// Driver-reported process VRAM budget (MiB).
     pub driver_budget_mb: u32,
     /// DXGI-reported current local VRAM usage (MiB).
     pub local_used_mb: u32,
     /// Runtime-tracked committed/placed allocations inside pools (MiB).
     pub committed_tracked_mb: u32,
-    /// Shared system-memory GPU usage (MiB).
-    pub shared_used_mb: u32,
+    /// Shared system-memory GPU usage (MiB), `None` before the first DXGI query.
+    pub shared_used_mb: Option<u32>,
 }
 
 impl VramSnapshot {
@@ -117,6 +122,8 @@ pub struct ReserveDecision {
 ///
 /// Scales with output resolution relative to 1080p (`1920x1080`) and the
 /// effective generated-frame count, without imposing a fixed cap across GPUs.
+/// Unknown (`0x0`) output extent conservatively uses `1.0x` (1080p baseline),
+/// never shrinking to `0.5x`.
 pub fn estimate_fg_demand_mb(fg: FgState) -> u32 {
     let generated = fg.generated_frames_per_render();
     let rr_mb = if fg.ray_reconstruction { 256u32 } else { 0u32 };
@@ -125,7 +132,11 @@ pub fn estimate_fg_demand_mb(fg: FgState) -> u32 {
     }
 
     // 1080p = ~2.07M pixels; scale linearly within sane [0.5x, 4.0x] bounds.
-    let res_scale_milli = ((fg.output.pixels().saturating_mul(1000)) / 2_073_600).clamp(500, 4_000);
+    let res_scale_milli = if fg.output.is_known() {
+        ((fg.output.pixels().saturating_mul(1000)) / 2_073_600).clamp(500, 4_000)
+    } else {
+        1_000
+    };
     let (base_mb, extra_per_frame_mb) = match fg.backend {
         FgBackend::None => (0u64, 0u64),
         FgBackend::Dlss => (240u64, 72u64),
@@ -261,11 +272,11 @@ mod tests {
     fn clamps_unsupported_multiplier_and_releases_when_disabled() {
         let mut r = AdaptiveReserve::new(2, 128, 16);
         let snap = VramSnapshot {
-            dedicated_mb: 6_001,
+            dedicated_mb: Some(6_001),
             driver_budget_mb: 5_233,
             local_used_mb: 3_600,
             committed_tracked_mb: 3_400,
-            shared_used_mb: 200,
+            shared_used_mb: Some(200),
         };
         let req_4x_on_2x = FgState {
             backend: FgBackend::XeSs,
@@ -294,11 +305,11 @@ mod tests {
         let fg_uninit = fg_2x(FgBackend::Dlss, 1680, 1050, false);
         let fg_init = fg_2x(FgBackend::Dlss, 1680, 1050, true);
         let snap = VramSnapshot {
-            dedicated_mb: 6_001,
+            dedicated_mb: Some(6_001),
             driver_budget_mb: 5_233,
             local_used_mb: 4_800,
             committed_tracked_mb: 4_600, // 200 MiB already live outside tracked pools
-            shared_used_mb: 500,
+            shared_used_mb: Some(500),
         };
         let before = r.evaluate(snap, fg_uninit);
         assert_eq!(before.already_measured_mb, 0);
@@ -317,11 +328,11 @@ mod tests {
 
         let mut r = AdaptiveReserve::default();
         let rtx_4090 = VramSnapshot {
-            dedicated_mb: 24_564,
+            dedicated_mb: Some(24_564),
             driver_budget_mb: 23_800,
             local_used_mb: 9_000,
             committed_tracked_mb: 8_500,
-            shared_used_mb: 0,
+            shared_used_mb: Some(0),
         };
         let d = r.evaluate(rtx_4090, fg_2x(FgBackend::Dlss, 3840, 2160, true));
         assert!(d.safe_to_activate);
@@ -332,11 +343,11 @@ mod tests {
     fn hysteresis_and_deadband_prevent_reserve_flapping() {
         let mut r = AdaptiveReserve::new(3, 128, 32);
         let snap = VramSnapshot {
-            dedicated_mb: 6_001,
+            dedicated_mb: Some(6_001),
             driver_budget_mb: 5_233,
             local_used_mb: 3_000,
             committed_tracked_mb: 3_000,
-            shared_used_mb: 0,
+            shared_used_mb: Some(0),
         };
         let fg = fg_2x(FgBackend::Fsr, 1920, 1080, false);
         assert_eq!(r.evaluate(snap, fg).net_reserve_mb, 0);
@@ -358,11 +369,11 @@ mod tests {
         for (dedicated, budget, used, committed, w, h, want_safe) in cases {
             let mut r = AdaptiveReserve::new(1, 128, 0);
             let snap = VramSnapshot {
-                dedicated_mb: dedicated,
+                dedicated_mb: Some(dedicated),
                 driver_budget_mb: budget,
                 local_used_mb: used,
                 committed_tracked_mb: committed,
-                shared_used_mb: 0,
+                shared_used_mb: Some(0),
             };
             let d = r.evaluate(snap, fg_2x(FgBackend::Dlss, w, h, true));
             assert_eq!(
@@ -375,5 +386,26 @@ mod tests {
             let off = r.evaluate(snap, FgState::default());
             assert_eq!(off.net_reserve_mb, 0);
         }
+    }
+
+    #[test]
+    fn unknown_extent_uses_conservative_1080p_scale_and_preserves_option_semantics() {
+        let fhd = estimate_fg_demand_mb(fg_2x(FgBackend::Dlss, 1920, 1080, false));
+        let unknown = estimate_fg_demand_mb(fg_2x(FgBackend::Dlss, 0, 0, false));
+        assert!(!OutputExtent { width: 0, height: 0 }.is_known());
+        assert!(OutputExtent { width: 2560, height: 1440 }.is_known());
+        assert_eq!(unknown, fhd);
+
+        let snap_unknown = VramSnapshot {
+            dedicated_mb: None,
+            driver_budget_mb: 5_233,
+            local_used_mb: 3_000,
+            committed_tracked_mb: 3_000,
+            shared_used_mb: None,
+        };
+        let snap_zero = VramSnapshot { shared_used_mb: Some(0), ..snap_unknown };
+        assert_eq!(snap_unknown.shared_used_mb, None);
+        assert_eq!(snap_zero.shared_used_mb, Some(0));
+        assert_eq!(snap_unknown.dedicated_mb, None);
     }
 }

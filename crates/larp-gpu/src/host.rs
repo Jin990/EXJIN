@@ -3373,6 +3373,11 @@ pub(crate) fn private_resident() -> u64 {
 /// What [`Host::video_memory`] last had: the budget and the use of the card's
 /// own memory, and the use of the PC's shared with it (0: not looked yet).
 static CARD_MEMORY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Set with Release after `CARD_MEMORY` is populated so `Some(0)` means
+/// measured zero rather than "not queried yet".
+static CARD_MEMORY_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Published adapter dedicated physical VRAM (bytes) for lock-free readers.
+static ADAPTER_MEMORY: AtomicU64 = AtomicU64::new(0);
 
 /// The first two of [`CARD_MEMORY`], with nothing asked of the driver.
 pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
@@ -3381,9 +3386,19 @@ pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
 }
 
 /// Last observed DXGI `NON_LOCAL` (shared system-memory GPU) usage in bytes,
-/// with zero driver calls or locks.
-pub(crate) fn card_memory_shared_seen() -> u64 {
-    CARD_MEMORY[2].load(Ordering::Relaxed)
+/// with zero driver calls or locks. Returns `None` before the first DXGI query
+/// and `Some(0)` when measured usage is genuinely zero.
+pub(crate) fn card_memory_shared_seen() -> Option<u64> {
+    CARD_MEMORY_SEEN
+        .load(Ordering::Acquire)
+        .then(|| CARD_MEMORY[2].load(Ordering::Relaxed))
+}
+
+/// Last published adapter dedicated physical VRAM in bytes, with zero driver
+/// calls, locks, or lazy `host()` initialization.
+pub(crate) fn adapter_memory_seen() -> Option<u64> {
+    let bytes = ADAPTER_MEMORY.load(Ordering::Acquire);
+    (bytes != 0).then_some(bytes)
 }
 
 /// Last known swap-chain output extent `(width, height)`, with zero locks.
@@ -23936,7 +23951,8 @@ impl Host {
         // seconds later, was the first to show it. We reserve nothing
         // and make the swap chain once, at the start.)
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
-        let last = [0, 1, 2].map(|i| CARD_MEMORY[i].swap(now[i], Ordering::Relaxed));
+        let last = [0, 1, 2].map(|i| CARD_MEMORY[i].swap(now[i], Ordering::Release));
+        CARD_MEMORY_SEEN.store(true, Ordering::Release);
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(
                 "card memory: the system changed its budget from {} MB to {} MB (frame {}); at the last look {} MB of \
@@ -23957,10 +23973,15 @@ impl Host {
     /// budget this does not move with other processes or `--card-budget`.
     pub(crate) fn adapter_memory(&self) -> u64 {
         *self.adapter_memory.get_or_init(|| {
-            self.adapter
+            let bytes = self
+                .adapter
                 .as_ref()
                 .and_then(|a| unsafe { a.GetDesc1() }.ok())
-                .map_or(0, |d| d.DedicatedVideoMemory as u64)
+                .map_or(0, |d| d.DedicatedVideoMemory as u64);
+            if bytes != 0 {
+                ADAPTER_MEMORY.store(bytes, Ordering::Release);
+            }
+            bytes
         })
     }
 

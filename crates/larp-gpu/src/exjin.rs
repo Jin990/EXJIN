@@ -243,7 +243,7 @@ pub fn cached_host_memory_mb(query: impl FnOnce() -> Option<(u64, u64)>) -> Host
 struct PublishedReserve {
     decision: ReserveDecision,
     backend: &'static str,
-    shared_used_mb: u32,
+    shared_used_mb: Option<u32>,
 }
 
 static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = OnceLock::new();
@@ -335,26 +335,38 @@ pub fn note_residency_churn() {
 
 static PRELOAD_RAM_SKIPPED_EXJIN: AtomicU64 = AtomicU64::new(0);
 static PRELOAD_RAM_RECOVERIES: AtomicU64 = AtomicU64::new(0);
-static PRELOAD_RAM_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Per-tier paused bitmask (tiers `0..32`) so one tier resuming never clears
+/// another tier's paused state or inflates recovery counts.
+static PRELOAD_RAM_PAUSED_MASK: AtomicU32 = AtomicU32::new(0);
 
-/// Records a RAM-floor preload admission outcome without relaxing the safety floor.
-pub fn note_preload_ram_decision(allowed: bool) {
+fn record_preload_ram_decision(tier: u8, allowed: bool) {
+    let bit = 1u32 << (u32::from(tier) & 31);
     if allowed {
-        if PRELOAD_RAM_PAUSED.swap(false, Ordering::Relaxed) {
+        let prev = PRELOAD_RAM_PAUSED_MASK.fetch_and(!bit, Ordering::Relaxed);
+        if prev & bit != 0 {
             PRELOAD_RAM_RECOVERIES.fetch_add(1, Ordering::Relaxed);
         }
     } else {
         PRELOAD_RAM_SKIPPED_EXJIN.fetch_add(1, Ordering::Relaxed);
-        PRELOAD_RAM_PAUSED.store(true, Ordering::Relaxed);
+        PRELOAD_RAM_PAUSED_MASK.fetch_or(bit, Ordering::Relaxed);
     }
 }
 
-/// Returns `(skipped_count, recovery_transitions, currently_paused)`.
+/// Records a RAM-floor preload admission outcome without relaxing the safety floor.
+/// Performs only a single relaxed load when telemetry is disabled.
+pub fn note_preload_ram_decision(tier: u8, allowed: bool) {
+    if !telemetry_enabled() {
+        return;
+    }
+    record_preload_ram_decision(tier, allowed);
+}
+
+/// Returns `(skipped_count, recovery_transitions, any_tier_paused)`.
 pub fn preload_ram_stats() -> (u64, u64, bool) {
     (
         PRELOAD_RAM_SKIPPED_EXJIN.load(Ordering::Relaxed),
         PRELOAD_RAM_RECOVERIES.load(Ordering::Relaxed),
-        PRELOAD_RAM_PAUSED.load(Ordering::Relaxed),
+        PRELOAD_RAM_PAUSED_MASK.load(Ordering::Relaxed) != 0,
     )
 }
 
@@ -499,7 +511,7 @@ fn pulse_producer() -> &'static PulseProducer {
                         let _mem_action = mem_ctrl.step(MemorySample {
                             vram_used_mb: report.summary.vram_used_mb_peak.unwrap_or(0),
                             vram_effective_budget_mb: report.summary.vram_budget_mb_min.unwrap_or(0),
-                            vram_shared_spill_mb: res.shared_used_mb,
+                            vram_shared_spill_mb: res.shared_used_mb.unwrap_or(0),
                             fg_reserve_mb: res.decision.net_reserve_mb,
                             ram_free_mb: report.summary.ram_free_mb_min,
                             commit_free_mb: report.summary.commit_free_mb_min,
@@ -540,7 +552,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             residency_ms: report.summary.avg_residency_us / 1e3,
                             vram_peak_mb: report.summary.vram_used_mb_peak,
                             vram_budget_min_mb: report.summary.vram_budget_mb_min,
-                            shared_gpu_mem_mb: (res.shared_used_mb > 0).then_some(res.shared_used_mb),
+                            shared_gpu_mem_mb: res.shared_used_mb,
                             fg_backend: res.backend,
                             fg_effective_multiplier: mult,
                             fg_reserve_mb: (res.decision.net_reserve_mb > 0 || res.backend != "none")
@@ -654,17 +666,25 @@ mod tests {
     }
 
     #[test]
-    fn preload_ram_decision_tracks_skips_and_recoveries() {
-        let (skip0, rec0, _) = preload_ram_stats();
-        note_preload_ram_decision(false);
-        note_preload_ram_decision(false);
+    fn preload_ram_decision_tracks_skips_and_recoveries_per_tier() {
+        let (skip0, rec0, paused0) = preload_ram_stats();
+        if !telemetry_enabled() {
+            note_preload_ram_decision(1, false);
+            assert_eq!(preload_ram_stats(), (skip0, rec0, paused0));
+        }
+
+        // Pause tier 1 twice, allow tier 2 -> must NOT clear tier 1 or count recovery.
+        record_preload_ram_decision(1, false);
+        record_preload_ram_decision(1, false);
+        record_preload_ram_decision(2, true);
         let (skip1, rec1, paused1) = preload_ram_stats();
         assert_eq!(skip1, skip0 + 2);
         assert_eq!(rec1, rec0);
         assert!(paused1);
 
-        note_preload_ram_decision(true);
-        note_preload_ram_decision(true);
+        // Resuming tier 1 emits exactly one recovery transition and clears pause.
+        record_preload_ram_decision(1, true);
+        record_preload_ram_decision(1, true);
         let (skip2, rec2, paused2) = preload_ram_stats();
         assert_eq!(skip2, skip0 + 2);
         assert_eq!(rec2, rec0 + 1);
