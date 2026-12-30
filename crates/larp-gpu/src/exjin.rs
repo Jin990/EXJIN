@@ -150,10 +150,28 @@ pub fn frame_pacing_mode() -> FramePacingMode {
 
 static ADAPTIVE_HOLD_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 static ADAPTIVE_HOLD_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
+static ADAPTIVE_HOLD_TIMEOUT_MS: AtomicU64 = AtomicU64::new(MIN_STALE_HOLD_TIMEOUT_MS);
 static ADAPTIVE_CALM_STREAK: AtomicU32 = AtomicU32::new(0);
 static FP_EFFECTIVE: AtomicU8 = AtomicU8::new(0);
-const STALE_HOLD_TIMEOUT_MS: u64 = 15_000;
+const MIN_STALE_HOLD_TIMEOUT_MS: u64 = 15_000;
+const MAX_STALE_HOLD_TIMEOUT_MS: u64 = 600_000;
 const ADAPTIVE_RESUME_CONFIRM_WINDOWS: u32 = 2;
+
+/// Computes the adaptive hold stale timeout (ms) from the configured telemetry
+/// window and observed native FPS: `2x` expected window duration, clamped to
+/// `[15 s, 600 s]`. Invalid/non-positive/NaN FPS falls back to `15 s`.
+fn stale_hold_timeout_ms(window_frames: u64, native_fps: f64) -> u64 {
+    if window_frames == 0 || !native_fps.is_finite() || native_fps <= 0.0 {
+        return MIN_STALE_HOLD_TIMEOUT_MS;
+    }
+    let expected_ms = (window_frames as f64 * 1_000.0) / native_fps;
+    let scaled_ms = expected_ms * 2.0;
+    if !scaled_ms.is_finite() || scaled_ms >= MAX_STALE_HOLD_TIMEOUT_MS as f64 {
+        MAX_STALE_HOLD_TIMEOUT_MS
+    } else {
+        (scaled_ms.ceil() as u64).max(MIN_STALE_HOLD_TIMEOUT_MS)
+    }
+}
 
 fn exjin_now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -176,9 +194,11 @@ fn adaptive_hold_suppressed_at(now_ms: u64) -> bool {
         return false;
     }
     let updated = ADAPTIVE_HOLD_UPDATED_MS.load(Ordering::Relaxed);
-    if updated == 0 || now_ms.saturating_sub(updated) > STALE_HOLD_TIMEOUT_MS {
-        // Stale sample fallback: do not stay stuck suppressing flip hold indefinitely.
+    let timeout_ms = ADAPTIVE_HOLD_TIMEOUT_MS.load(Ordering::Relaxed).max(MIN_STALE_HOLD_TIMEOUT_MS);
+    if updated == 0 || now_ms.saturating_sub(updated) > timeout_ms {
+        // Stale sample fallback: do not stay stuck suppressing flip hold after telemetry loss.
         ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
+        ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
         return false;
     }
     true
@@ -186,7 +206,8 @@ fn adaptive_hold_suppressed_at(now_ms: u64) -> bool {
 
 /// Lock-free flag written by `exjin-pulse` in `EXJIN_FRAME_PACING_MODE=adaptive`
 /// when `PresentBound` or `GpuBound` is confirmed, read on the blocking flip path.
-/// Automatically falls back to `false` if telemetry stops refreshing for >15 s.
+/// Automatically falls back to `false` when telemetry exceeds the dynamic
+/// window/FPS-scaled stale timeout (`2x` expected window, clamped `[15 s, 600 s]`).
 pub fn adaptive_hold_suppressed() -> bool {
     adaptive_hold_suppressed_at(exjin_now_ms())
 }
@@ -196,6 +217,8 @@ fn update_adaptive_hold_at(
     telemetry_on: bool,
     advice: ScheduleAdvice,
     now_ms: u64,
+    window_frames: u64,
+    native_fps: f64,
 ) -> &'static str {
     if mode != FramePacingMode::Adaptive {
         ADAPTIVE_HOLD_SUPPRESSED.store(false, Ordering::Relaxed);
@@ -207,6 +230,8 @@ fn update_adaptive_hold_at(
         ADAPTIVE_CALM_STREAK.store(0, Ordering::Relaxed);
         return "fallback_missing_telemetry";
     }
+    let timeout_ms = stale_hold_timeout_ms(window_frames, native_fps);
+    ADAPTIVE_HOLD_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
     ADAPTIVE_HOLD_UPDATED_MS.store(now_ms, Ordering::Relaxed);
     match advice {
         ScheduleAdvice::InspectGpuOrPresent { .. } => {
@@ -239,8 +264,14 @@ fn update_adaptive_hold_at(
     }
 }
 
-fn update_adaptive_hold(mode: FramePacingMode, telemetry_on: bool, advice: ScheduleAdvice) -> &'static str {
-    update_adaptive_hold_at(mode, telemetry_on, advice, exjin_now_ms())
+fn update_adaptive_hold(
+    mode: FramePacingMode,
+    telemetry_on: bool,
+    advice: ScheduleAdvice,
+    window_frames: u64,
+    native_fps: f64,
+) -> &'static str {
+    update_adaptive_hold_at(mode, telemetry_on, advice, exjin_now_ms(), window_frames, native_fps)
 }
 
 fn report_every_frames() -> u64 {
@@ -801,13 +832,15 @@ fn pulse_producer() -> &'static PulseProducer {
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
                         let fp_mode = frame_pacing_mode();
-                        let fp_policy_state = update_adaptive_hold(fp_mode, telemetry_enabled(), report.advice);
-                        let observed_eff = frame_pacing_effective();
-                        let fp_effective = if observed_eff != "unobserved" {
-                            observed_eff
-                        } else {
-                            fp_policy_state
-                        };
+                        let fp_policy_state = update_adaptive_hold(
+                            fp_mode,
+                            telemetry_enabled(),
+                            report.advice,
+                            report_every,
+                            report.summary.real_fps,
+                        );
+                        // Preserve "unobserved" until the blocking FLIP path actually executes.
+                        let fp_effective = frame_pacing_effective();
                         let gpu_exec_coverage_pct = (gpu_on && window_frames > 0 && gfx_win.measured_frames > 0)
                             .then(|| ((gfx_win.measured_frames.min(window_frames) as f64) * 100.0) / window_frames as f64);
 
@@ -1132,50 +1165,68 @@ mod tests {
             bottleneck: Bottleneck::PresentBound,
             reason: "test",
         };
-        assert_eq!(update_adaptive_hold_at(FramePacingMode::Default, true, gpu_advice, 1_000), "baseline");
+        assert_eq!(update_adaptive_hold_at(FramePacingMode::Default, true, gpu_advice, 1_000, 300, 20.0), "baseline");
         assert!(!adaptive_hold_suppressed_at(1_000));
-        assert_eq!(update_adaptive_hold_at(FramePacingMode::Balanced, true, gpu_advice, 1_000), "flip_pacer");
+        assert_eq!(update_adaptive_hold_at(FramePacingMode::Balanced, true, gpu_advice, 1_000, 300, 20.0), "flip_pacer");
         assert!(!adaptive_hold_suppressed_at(1_000));
         assert_eq!(
-            update_adaptive_hold_at(FramePacingMode::Adaptive, false, gpu_advice, 1_000),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, false, gpu_advice, 1_000, 300, 20.0),
             "fallback_missing_telemetry"
         );
         assert!(!adaptive_hold_suppressed_at(1_000));
 
         // Confirmed GPU/Present bottleneck suppresses immediately.
         assert_eq!(
-            update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 2_000),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 2_000, 300, 60.0),
             "adaptive_hold_yielded"
         );
         assert!(adaptive_hold_suppressed_at(2_000));
         // Hysteresis: first calm window holds suppression; second restores balanced.
         assert_eq!(
-            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 3_000),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 3_000, 300, 60.0),
             "adaptive_hold_yielded"
         );
         assert!(adaptive_hold_suppressed_at(3_000));
         assert_eq!(
-            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 4_000),
+            update_adaptive_hold_at(FramePacingMode::Adaptive, true, ScheduleAdvice::KeepDefault, 4_000, 300, 60.0),
             "adaptive_balanced"
         );
         assert!(!adaptive_hold_suppressed_at(4_000));
 
-        // Stale sample fallback: if pulse stops refreshing for >15 s, stop suppressing hold.
-        assert_eq!(
-            update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 5_000),
-            "adaptive_hold_yielded"
-        );
-        assert!(adaptive_hold_suppressed_at(5_000 + STALE_HOLD_TIMEOUT_MS));
-        assert!(!adaptive_hold_suppressed_at(5_000 + STALE_HOLD_TIMEOUT_MS + 1));
-
-        // Effective state lock-free publication round-trips cleanly.
+        // Effective state preserves "unobserved" before any runtime FLIP decision executes.
+        record_frame_pacing_effective("unknown");
+        assert_eq!(frame_pacing_effective(), "unobserved");
         record_frame_pacing_effective("yielded_to_fg");
         assert_eq!(frame_pacing_effective(), "yielded_to_fg");
         record_frame_pacing_effective("yielded_to_reflex_limit");
         assert_eq!(frame_pacing_effective(), "yielded_to_reflex_limit");
         record_frame_pacing_effective("fallback_stale_telemetry");
         assert_eq!(frame_pacing_effective(), "fallback_stale_telemetry");
-        record_frame_pacing_effective("unknown");
-        assert_eq!(frame_pacing_effective(), "unobserved");
+        // Exact timeout scaling for a 300-frame window across 10, 15, 20, and 30 FPS.
+        for (fps, expected_timeout_ms) in [
+            (10.0, 60_000u64),
+            (15.0, 40_000u64),
+            (20.0, 30_000u64),
+            (30.0, 20_000u64),
+        ] {
+            assert_eq!(stale_hold_timeout_ms(300, fps), expected_timeout_ms);
+            assert_eq!(
+                update_adaptive_hold_at(FramePacingMode::Adaptive, true, gpu_advice, 1_000, 300, fps),
+                "adaptive_hold_yielded"
+            );
+            // Must remain active throughout the expected window and up to timeout boundary.
+            let one_window_ms = ((300.0 * 1_000.0) / fps) as u64;
+            assert!(adaptive_hold_suppressed_at(1_000 + one_window_ms));
+            assert!(adaptive_hold_suppressed_at(1_000 + expected_timeout_ms));
+            // Telemetry loss past the dynamic timeout clears hold suppression.
+            assert!(!adaptive_hold_suppressed_at(1_000 + expected_timeout_ms + 1));
+        }
+
+        // Floor, ceiling, and invalid/zero/NaN FPS fallbacks.
+        assert_eq!(stale_hold_timeout_ms(300, 120.0), MIN_STALE_HOLD_TIMEOUT_MS);
+        assert_eq!(stale_hold_timeout_ms(300, 0.0), MIN_STALE_HOLD_TIMEOUT_MS);
+        assert_eq!(stale_hold_timeout_ms(300, f64::NAN), MIN_STALE_HOLD_TIMEOUT_MS);
+        assert_eq!(stale_hold_timeout_ms(0, 15.0), MIN_STALE_HOLD_TIMEOUT_MS);
+        assert_eq!(stale_hold_timeout_ms(3_600, 10.0), MAX_STALE_HOLD_TIMEOUT_MS);
     }
 }
