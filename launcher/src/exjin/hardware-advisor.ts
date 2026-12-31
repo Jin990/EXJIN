@@ -16,6 +16,9 @@ export interface TelemetryAdvisorEvidence {
   isStale?: boolean
   windowKind?: string
   timingIncomplete?: boolean
+  gpuExecOverflowDrops?: number | null
+  gpuExecOutOfWindowSpans?: number | null
+  gpuExecMode?: string | null
   startupLikely?: boolean
   lowSampleCount?: boolean
   duplicateWindow?: boolean
@@ -554,6 +557,12 @@ export function buildAdvisorRecommendation(
     }
 
     if (canTrustCurrentMemory && tel.timingIncomplete) {
+      const overflow = cleanFinite(tel.gpuExecOverflowDrops, 0)
+      const unaligned = cleanFinite(tel.gpuExecOutOfWindowSpans, 0)
+      if (tel.gpuExecMode !== 'disabled' && ((overflow ?? 0) > 0 || (unaligned ?? 0) > 0)) {
+        measuredFindings.push(`GPU timestamp capture incomplete: ${overflow ?? 'unknown'} overflow drops, ${unaligned ?? 'unknown'} out-of-window spans. Execution timing is not a reliable bottleneck measurement.`)
+        pacingRecommendations.push('For a controlled low-overhead benchmark, keep Pulse telemetry On but turn GPU execution timestamps Off, restart, and repeat the same route. This isolates query overhead without changing graphics.')
+      }
       if (dxgiUsedMb != null && telBudgetMb != null && telBudgetMb > 0 && dxgiUsedMb >= telBudgetMb * 0.96) {
         measuredFindings.push(`Current DXGI sample: ${dxgiUsedMb} MiB used / ${telBudgetMb} MiB budget. GPU timing is incomplete, but local memory pressure is independently measured.`)
         pacingRecommendations.push('Local VRAM is near or over budget: compare identical scenes with FG Off before changing texture or draw-distance quality.')
