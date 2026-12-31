@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+registerHooks({ resolve(specifier, context, next) {
+  return next(specifier.startsWith('.') && !specifier.endsWith('.ts') ? specifier + '.ts' : specifier, context)
+}})
+const { validateConfiguration } = await import('../src/exjin/settings-validator.ts')
+const { getAdvancedSetting, resolveEffectiveValue } = await import('../src/exjin/advanced-settings-schema.ts')
+const { buildAdvisorRecommendation } = await import('../src/exjin/hardware-advisor.ts')
+const prefs = { telemetryEnabled: true, adaptivePolicy: 'off', telemetryWindow: 300, weatherMode: 'dynamic', timeHour: 12 }
+const ack = {
+  controller_mode: { value: 'off', state: 'applied' },
+  telemetry_active: { value: 'true', state: 'applied' },
+  env_time_hour: { value: '12.00', state: 'applied' },
+  env_weather: { value: 'clear', state: 'written' },
+}
+test('runtime aliases, numeric time and weather conflict are reported without inventing application', () => {
+  const report = validateConfiguration({ values: { env_weather: 'clear' }, launch: {}, runtimePrefs: prefs, runtimeAck: ack })
+  const rows = Object.fromEntries(report.readback.map(row => [row.key, row]))
+  assert.equal(rows.adaptive_policy.matches, true)
+  assert.equal(rows.telemetry_enabled.matches, true)
+  assert.equal(rows.env_time_hour.matches, true)
+  assert.equal(rows.env_weather.matches, false)
+  assert.ok(report.findings.some(f => f.id === 'weather-request-mismatch'))
+  const hint = { hasSession: true, telemetryActive: true, settingsAck: ack }
+  assert.equal(resolveEffectiveValue(getAdvancedSetting('adaptive_policy'), 'off', hint).provenance, 'measured')
+  assert.equal(resolveEffectiveValue(getAdvancedSetting('telemetry_enabled'), 'on', hint).provenance, 'measured')
+  assert.equal(resolveEffectiveValue(getAdvancedSetting('adaptive_policy'), 'observe', hint).provenance, 'pending')
+})
+test('stale or disabled acknowledgment never becomes applied via an alias', () => {
+  for (const extra of [{ telemetryActive: false }, { runtimeAckSessionId: 'old', activeSessionId: 'new' }]) {
+    const report = validateConfiguration({ values: {}, launch: {}, runtimePrefs: prefs, runtimeAck: ack, ...extra })
+    assert.equal(report.readback.find(r => r.key === 'adaptive_policy').matches, false)
+  }
+})
+test('incomplete timing still exposes independent current memory pressure, never stale samples', () => {
+  const hardware = { gpu: 'NVIDIA GeForce RTX 3050 6GB Laptop GPU', arch: 'ampere', vramBytes: 6 * 2 ** 30, logicalCores: 12 }
+  const evidence = { windowKind: 'disjoint', timingIncomplete: true, adapterVramUsedMb: 5269, adapterVramBudgetMb: 5233, ramFreeMinMb: 573 }
+  const run = telemetry => buildAdvisorRecommendation(hardware, {}, { console: 'series-s', resolution: '1920x1080' }, null, { telemetry })
+  const current = run(evidence)
+  assert.ok(current.measuredFindings.some(s => s.includes('5269 MiB')))
+  assert.ok(current.measuredFindings.some(s => s.includes('573 MiB')))
+  for (const extra of [{ isStale: true }, { sameSession: false }, { duplicateWindow: true }]) {
+    assert.ok(!run({ ...evidence, ...extra }).measuredFindings.some(s => s.includes('5269 MiB') || s.includes('573 MiB')))
+  }
+})
+
+test('unknown streaming counters and active XeSS are never misrepresented', async () => {
+  const { streamingStatus, frameGenerationStatus } = await import('../src/exjin/telemetry-evidence.ts')
+  assert.match(streamingStatus(null, null, 0), /unverified/)
+  assert.match(streamingStatus(0, 0, 0), /No reported/)
+  assert.match(streamingStatus(1, null, null), /Active pressure/)
+  assert.match(frameGenerationStatus('', 1, true), /XeSS active/)
+  assert.match(frameGenerationStatus('unknown', 1, true), /multiplier unverified/)
+  assert.equal(frameGenerationStatus('xess', 2, true), 'xess 2×')
+  assert.equal(frameGenerationStatus('none', 1, false), 'Off')
+})
