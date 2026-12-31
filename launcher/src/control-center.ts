@@ -29,7 +29,7 @@ import { frameGenerationStatus, streamingStatus } from './exjin/telemetry-eviden
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import type { ModList } from './mods'
-import { saveConfig } from './persistence'
+import { saveConfig, saveTitleSettingsBatch } from './persistence'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
@@ -1113,15 +1113,17 @@ async function refreshActive(): Promise<void> {
   paintControlCenter()
   try {
     if (activeTab === 'advisor') {
-      const [snap, tel] = await Promise.all([
+      const [snap, tel, prefs] = await Promise.all([
         invoke<SystemAdvisorSnapshot>('exjin_system_snapshot'),
         invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry').catch(() => null),
+        invoke<ExjinRuntimePrefs>('exjin_get_runtime_prefs'),
       ])
       snapshot = snap
-      if (tel) telemetrySnap = tel
-    } else if (activeTab === 'telemetry') {
+      runtimePrefs = prefs
+      telemetrySnap = tel
+    } else if (activeTab === 'telemetry' || activeTab === 'validator') {
       const [tel, prefs] = await Promise.all([
-        invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry'),
+        invoke<SessionTelemetrySnapshot>('exjin_read_session_telemetry').catch(() => null),
         invoke<ExjinRuntimePrefs>('exjin_get_runtime_prefs'),
       ])
       telemetrySnap = tel
@@ -1184,8 +1186,7 @@ async function runControlCenterAction(action: string): Promise<void> {
     )
     if (!rec) return
     const ok = await applyConfirmedRecommendation(rec, true, async proposed => {
-      await invoke('save_settings', { config: state.config, changes: proposed })
-      Object.assign(state.values, proposed)
+      await saveTitleSettingsBatch(proposed)
       return true
     }).catch(err => {
       lastError = String(err)
