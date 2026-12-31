@@ -430,6 +430,17 @@ export function validateConfiguration(input: {
         suggestedFix: 'Enable Weather fix on Advanced Test Settings → Weather and time (or Game settings) before launching.',
       })
     }
+    if (envActive) {
+      findings.push({
+        id: 'environment-visual-unverified',
+        severity: 'warning',
+        category: 'visual',
+        keys: ['env_weather', 'env_time_mode', 'env_time_freeze'],
+        summary: 'Environment requests do not establish visual effects',
+        explanation: 'Acknowledgments can confirm a requested parameter but not visible rainfall, clouds, fog, sky lighting or a stationary world.',
+        suggestedFix: 'Use Dynamic weather and Automatic time for a controlled performance baseline.',
+      })
+    }
     const savedWeather = values.env_weather
     if (isActive(savedWeather) && rp.weatherMode && savedWeather !== rp.weatherMode) {
       findings.push({
@@ -449,7 +460,7 @@ export function validateConfiguration(input: {
       { key: 'pc_heap_mb', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.pcHeapMb || 'auto' },
       { key: 'adaptive_policy', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.adaptivePolicy || 'off' },
       { key: 'telemetry_enabled', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.telemetryEnabled ? 'on' : 'off' },
-      { key: 'gpu_timestamps', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.gpuTimestamps === false ? 'off' : 'on' },
+      { key: 'gpu_timestamps', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.gpuTimestamps === true ? 'on' : 'off' },
       { key: 'telemetry_window', source: 'exjin-prefs.json', timing: 'next-launch', saved: String(rp.telemetryWindow ?? 300) },
       { key: 'env_weather', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.weatherMode || 'dynamic' },
       { key: 'env_time_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.timeMode || 'auto' },
