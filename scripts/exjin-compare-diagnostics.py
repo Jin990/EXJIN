@@ -60,6 +60,31 @@ def comparable_context(export):
     }
 
 
+def observed_fg_mode(export, windows):
+    """Only qualify recorded backend state, not a requested launcher toggle."""
+    requested = export.get("settings", {}).get("frame_generation")
+    generator = export.get("settings", {}).get("frame_generator")
+    if requested == "off" and windows:
+        # A known inactive backend is sufficient, or explicit inactive XeSS
+        # status when XeSS is the configured backend and no other one is known.
+        if all(
+            (w.get("xefgLastEnabled") is not True and w.get("fgBackend") in ("none", "off") and w.get("fgMult") == 1)
+            or (generator == "xess" and w.get("xefgLastEnabled") is False
+                and w.get("fgBackend") in (None, "", "unknown", "none", "off", "xess")
+                and w.get("fgMult") in (None, 1))
+            for w in windows
+        ):
+            return "off"
+    if isinstance(requested, str) and requested in ("2x", "3x", "4x", "5x", "6x") and generator == "xess" and windows:
+        expected = int(requested[0])
+        if all(w.get("xefgLastEnabled") is True and w.get("fgMult") == expected
+               and finite(w.get("displayedFps")) and w["displayedFps"] > w["nativeFps"]
+               and (w.get("xefgShownValidPresents") or 0) > 0
+               for w in windows):
+            return "xess-" + requested
+    return None
+
+
 def report(export, windows):
     def aggregate(key, func):
         numbers = [w[key] for w in windows if finite(w.get(key))]
@@ -67,6 +92,8 @@ def report(export, windows):
     return {
         "version": export.get("appVersion"),
         "windows": len(windows),
+        "observed_fg_mode": observed_fg_mode(export, windows),
+        "displayed_fps_lowest_window": aggregate("displayedFps", min),
         "native_fps_median": aggregate("nativeFps", statistics.median),
         "native_fps_lowest_window": aggregate("nativeFps", min),
         "mean_frame_ms_median": aggregate("avgMs", statistics.median),
@@ -87,6 +114,12 @@ def compare(before, after, same_route, min_fps=20, max_frame_ms=60, max_vram_mib
     reasons = []
     if not same_route:
         reasons.append("Same route, scene and test conditions have not been confirmed.")
+    if before.get("telemetry", {}).get("activeSessionId") == after.get("telemetry", {}).get("activeSessionId"):
+        reasons.append("Baseline and candidate must be separate recorded sessions.")
+    if a["observed_fg_mode"] is None or b["observed_fg_mode"] is None or a["observed_fg_mode"] != b["observed_fg_mode"]:
+        reasons.append("Effective frame-generation mode is missing, inconsistent or unverified.")
+    if not all(finite(x) and x > 0 for x in (min_fps, max_frame_ms, max_vram_mib)):
+        reasons.append("Thresholds must be finite positive numbers.")
     incomplete_context = any(value is None for value in context_a.values()) or any(value is None for value in context_b.values())
     if incomplete_context:
         reasons.append("Missing hardware or settings context.")
@@ -107,6 +140,8 @@ def compare(before, after, same_route, min_fps=20, max_frame_ms=60, max_vram_mib
         failures.append("Median native FPS regressed.")
     if b["worst_frame_ms"] > max_frame_ms:
         failures.append("Recorded maximum frame time exceeds target.")
+    if b["observed_fg_mode"] != "off" and (b["displayed_fps_lowest_window"] is None or b["displayed_fps_lowest_window"] < 40):
+        failures.append("Frame generation did not deliver 40 displayed FPS in every accepted window.")
     if b["highest_sampled_local_mib"] > min(max_vram_mib, b["lowest_local_budget_mib"]):
         failures.append("Sampled local VRAM exceeds the requested ceiling or minimum observed budget.")
     if b["lowest_available_ram_mib"] < 2048:
