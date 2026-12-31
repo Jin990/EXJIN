@@ -6,6 +6,7 @@
 
 import type { Definition, Hardware, LaunchOptions, Values } from '../types'
 import { analyzeHardwareCapabilities } from './hardware-advisor'
+import { runtimeAckFor, runtimeValuesMatch } from './settings-readback'
 
 export type ValidationSeverity = 'error' | 'warning' | 'info'
 export type ValidationCategory = 'conflict' | 'unsupported' | 'experimental' | 'no-reader' | 'performance' | 'visual'
@@ -429,6 +430,18 @@ export function validateConfiguration(input: {
         suggestedFix: 'Enable Weather fix on Advanced Test Settings → Weather and time (or Game settings) before launching.',
       })
     }
+    const savedWeather = values.env_weather
+    if (isActive(savedWeather) && rp.weatherMode && savedWeather !== rp.weatherMode) {
+      findings.push({
+        id: 'weather-request-mismatch',
+        severity: 'warning',
+        category: 'conflict',
+        keys: ['env_weather'],
+        summary: 'Saved weather and launcher weather preference disagree',
+        explanation: 'The settings file and launcher preference request different weather values. Only runtime acknowledgment can establish which request was accepted.',
+        suggestedFix: 'Select the intended weather in the launcher and verify the runtime readback after restarting.',
+      })
+    }
     readbackKeys.push(
       { key: 'frame_pacing_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.framePacingMode || 'default' },
       { key: 'stream_policy', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.streamPolicy || 'baseline' },
@@ -460,12 +473,6 @@ export function validateConfiguration(input: {
     'pending_restart',
     'unsupported',
   ])
-  const valuesMatch = (ackVal: string, saved: string) => {
-    if (ackVal === saved) return true
-    if (saved === 'on' && (ackVal === '1' || ackVal === 'true')) return true
-    if (saved === 'off' && (ackVal === '0' || ackVal === 'false')) return true
-    return false
-  }
 
   const readback: ConfigReadbackEntry[] = readbackKeys.map(item => {
     if (telemetryDisabled) {
@@ -490,12 +497,12 @@ export function validateConfiguration(input: {
         note: `Ignored ack from session ${input.runtimeAckSessionId} (active: ${input.activeSessionId}).`,
       }
     }
-    const ack = input.runtimeAck?.[item.key]
+    const ack = runtimeAckFor(input.runtimeAck, item.key)
     if (ack && ack.value) {
       const stateRaw = ack.state.toLowerCase()
       const ackState = (validStates.has(stateRaw) ? stateRaw : 'unknown') as NonNullable<ConfigReadbackEntry['ackState']>
       const isConfirmed = ackState === 'effective' || ackState === 'applied'
-      const matched = isConfirmed && valuesMatch(ack.value, item.saved)
+      const matched = isConfirmed && runtimeValuesMatch(item.key, ack.value, item.saved)
       const note = ackState === 'written'
         ? 'Written to target; not yet proven visually effective.'
         : ackState === 'received'
@@ -527,7 +534,7 @@ export function validateConfiguration(input: {
       : activeRun
         ? 'unknown (live run)'
         : 'unverified (awaiting runtime)'
-    const matches = hasAck ? valuesMatch(eff!, item.saved) : false
+    const matches = hasAck ? runtimeValuesMatch(item.key, eff!, item.saved) : false
     return {
       key: item.key,
       source: item.source,
