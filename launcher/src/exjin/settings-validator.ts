@@ -7,6 +7,7 @@
 import type { Definition, Hardware, LaunchOptions, Values } from '../types'
 import { analyzeHardwareCapabilities } from './hardware-advisor'
 import { runtimeAckFor, runtimeValuesMatch } from './settings-readback'
+import { formatCustomHour } from './advanced-settings-schema'
 
 export type ValidationSeverity = 'error' | 'warning' | 'info'
 export type ValidationCategory = 'conflict' | 'unsupported' | 'experimental' | 'no-reader' | 'performance' | 'visual'
@@ -464,7 +465,7 @@ export function validateConfiguration(input: {
       { key: 'telemetry_window', source: 'exjin-prefs.json', timing: 'next-launch', saved: String(rp.telemetryWindow ?? 300) },
       { key: 'env_weather', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.weatherMode || 'dynamic' },
       { key: 'env_time_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.timeMode || 'auto' },
-      { key: 'env_time_hour', source: 'exjin-prefs.json', timing: 'next-launch', saved: String(Math.round(rp.timeHour ?? 12)) },
+      { key: 'env_time_hour', source: 'exjin-prefs.json', timing: 'next-launch', saved: formatCustomHour(rp.timeHour) },
       { key: 'env_time_freeze', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.timeFreeze ? 'on' : 'off' },
     )
   }
