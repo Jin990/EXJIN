@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      preflight_only:
+        description: 'Run inexpensive source and launcher checks only (no runtime packaging or release)'
+        type: boolean
+        default: false
       draft_release:
         description: 'Create a draft GitHub release after successful packaging'
         type: boolean
@@ -35,6 +39,8 @@ jobs:
         run: bash linux/check-clean-checkout.sh
       - name: Verify candidate version and application identity before expensive jobs
         run: python3 scripts/check-candidate-version.py
+      - name: Test diagnostic comparison gate
+        run: python3 -B -m unittest discover -v -s scripts/tests -p test_exjin_compare_diagnostics.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
@@ -57,6 +63,7 @@ jobs:
           pnpm --dir launcher build
 
   windows-exjin:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preflight_only }}
     needs: [policy, native-launcher, linux-portable]
     runs-on: windows-2025
     timeout-minutes: 180
@@ -323,6 +330,7 @@ jobs:
           compression-level: 0
 
   linux-portable:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preflight_only }}
     needs: policy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -342,6 +350,7 @@ jobs:
         run: cargo test --locked --lib -p larp-core -p larp-formats -p larp-pipeline -p larp-deflate -p larp-opus
 
   native-launcher:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preflight_only }}
     needs: policy
     runs-on: ubuntu-22.04
     timeout-minutes: 50
@@ -380,7 +389,7 @@ jobs:
             "$native" "$GITHUB_SHA" "$VODKA_BUILD_ID" "${hash%% *}"
 
   draft-release:
-    if: ${{ github.repository == 'Jin990/EXJIN' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.draft_release || inputs.publish_latest) }}
+    if: ${{ github.repository == 'Jin990/EXJIN' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.preflight_only && (inputs.draft_release || inputs.publish_latest) }}
     needs: [windows-exjin, linux-portable, native-launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 10
