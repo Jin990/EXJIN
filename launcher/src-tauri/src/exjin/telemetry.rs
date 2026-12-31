@@ -879,7 +879,10 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         windows
             .iter()
             .filter(|w| !w.ack_out_of_order && w.telemetry_active != Some(false))
-            .max_by_key(|w| w.settings_ack_seq.unwrap_or(0))
+            // At the same sequence, an empty snapshot may be a legacy runtime
+            // try-lock miss. Prefer a nonempty coherent snapshot, but never
+            // fall back to an older sequence when a newer one exists.
+            .max_by_key(|w| (w.settings_ack_seq.unwrap_or(0), !w.settings_ack.is_empty()))
     };
     let latest_settings_ack = latest_ack_win
         .map(|w| w.settings_ack.clone())
@@ -1507,6 +1510,26 @@ weird_key:x@bogus_state,malformed_no_colon,:empty_key@effective,empty_val:@writt
         assert_eq!(disabled.policy_mode.as_deref(), Some("advisory"));
         assert!(disabled.settings_ack.is_empty());
         assert_eq!(disabled.settings_ack_seq, Some(0));
+    }
+
+    #[test]
+    fn equal_ack_sequence_prefers_nonempty_snapshot_and_newer_empty_remains_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("exjin-test.log");
+        let first = "INFO exjin-pulse: frames=300 real_fps=20 session_id=sess-a window_id=1 window_start_frame=1 window_end_frame=300 window_mode=disjoint telemetry_active=true settings_ack_seq=5 settings_ack=stream_policy:baseline@applied";
+        let second = "INFO exjin-pulse: frames=300 real_fps=20 session_id=sess-a window_id=2 window_start_frame=301 window_end_frame=600 window_mode=disjoint telemetry_active=true settings_ack_seq=5 settings_ack=none";
+        std::fs::write(&log_path, format!("{first}\n{second}\n")).unwrap();
+        let snap = read_latest_from_dir(dir.path());
+        assert_eq!(snap.latest_settings_ack_seq, Some(5));
+        assert!(snap.latest_settings_ack.contains_key("stream_policy"));
+        let newer = second.replace("window_id=2", "window_id=3")
+            .replace("window_start_frame=301", "window_start_frame=601")
+            .replace("window_end_frame=600", "window_end_frame=900")
+            .replace("settings_ack_seq=5", "settings_ack_seq=6");
+        std::fs::write(&log_path, format!("{first}\n{second}\n{newer}\n")).unwrap();
+        let snap = read_latest_from_dir(dir.path());
+        assert_eq!(snap.latest_settings_ack_seq, Some(6));
+        assert!(snap.latest_settings_ack.is_empty());
     }
 
     #[test]
