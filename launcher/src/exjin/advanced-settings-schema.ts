@@ -9,6 +9,8 @@
 // - Never substitutes gamma, HDR brightness, or lens-flare resolution for intensity controls.
 // - Preserves saved values across upgrades; defaults stay Safe / Off / Default / Auto / Baseline / Dynamic.
 
+import { runtimeAckFor, runtimeValuesMatch } from './settings-readback'
+
 export type AdvancedCategoryId =
   | 'frame_pacing'
   | 'rendering_streaming'
@@ -800,13 +802,10 @@ export function resolveEffectiveValue(
     }
   }
   const hist = !!telemetry.isStale
-  const ack = !hist && !telemetry.ackOutOfOrder ? telemetry.settingsAck?.[setting.id] : undefined
+  const ack = !hist && !telemetry.ackOutOfOrder ? runtimeAckFor(telemetry.settingsAck, setting.id) : undefined
   if (ack && ack.value) {
     const state = ack.state.toLowerCase()
-    const mismatch = setting.id !== 'telemetry_enabled' && ack.value !== requested && !(
-      (requested === 'on' && (ack.value === '1' || ack.value === 'true'))
-      || (requested === 'off' && (ack.value === '0' || ack.value === 'false'))
-    )
+    const mismatch = !runtimeValuesMatch(setting.id, ack.value, requested)
     switch (state) {
       case 'effective':
         return {
