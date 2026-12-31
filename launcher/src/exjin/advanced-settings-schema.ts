@@ -22,7 +22,7 @@ export type AdvancedCategoryId =
 
 export type AdvancedLifecycle = 'live' | 'restart' | 'pending' | 'unsupported'
 export type AdvancedStorageKind = 'prefs' | 'ini' | 'unsupported'
-export type AdvancedControlKind = 'segmented' | 'switch' | 'select' | 'window-frames' | 'status-only'
+export type AdvancedControlKind = 'segmented' | 'switch' | 'select' | 'window-frames' | 'decimal-hour' | 'status-only'
 
 export type SettingAckState =
   | 'received'
@@ -631,12 +631,12 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     id: 'env_time_hour',
     category: 'weather_time',
     heading: 'Custom time hour',
-    purpose: 'Target 24-hour clock value (0–23) used when Time of day is Custom (live edits via F10).',
+    purpose: 'Requested 24-hour lighting clock value (decimal hours, e.g. 18.5 = 18:30), used when Time of day is Custom.',
     storage: 'prefs',
     storageKey: 'timeHour',
     runtimeKey: 'EXJIN_TIME_HOUR',
     lifecycle: 'restart',
-    controlKind: 'select',
+    controlKind: 'decimal-hour',
     defaultValue: '12',
     visualImpact: 'Sets target sun angle when Time of day is Custom.',
     perfImpact: 'None direct.',
@@ -764,7 +764,7 @@ export function resolveRequestedValue(
     case 'stream_policy': return prefs.streamPolicy || 'baseline'
     case 'env_weather': return prefs.weatherMode || 'dynamic'
     case 'env_time_mode': return prefs.timeMode || 'auto'
-    case 'env_time_hour': return String(Math.round(Number.isFinite(prefs.timeHour) ? Number(prefs.timeHour) : 12))
+    case 'env_time_hour': return formatCustomHour(prefs.timeHour)
     case 'env_time_freeze': return prefs.timeFreeze ? 'on' : 'off'
     default: return setting.defaultValue
   }
@@ -925,6 +925,11 @@ export function clampTelemetryWindow(raw: unknown): number {
   return Math.max(30, Math.min(3600, n))
 }
 
+export function formatCustomHour(value: number | undefined): string {
+  const hour = Number.isFinite(value) ? Math.max(0, Math.min(23.999, Number(value))) : 12
+  return String(Math.round(hour * 1000) / 1000)
+}
+
 export function validateAdvancedSettingValue(id: string, raw: string): { ok: true; value: string } | { ok: false; error: string } {
   const def = getAdvancedSetting(id)
   if (!def) return { ok: false, error: `Unknown advanced setting: ${id}` }
@@ -935,6 +940,13 @@ export function validateAdvancedSettingValue(id: string, raw: string): { ok: tru
       return { ok: false, error: 'Report interval must be between 30 and 3600 frames.' }
     }
     return { ok: true, value: String(Math.round(n)) }
+  }
+  if (def.id === 'env_time_hour') {
+    const hour = Number(raw)
+    if (!raw.trim() || !Number.isFinite(hour) || hour < 0 || hour > 23.999) {
+      return { ok: false, error: 'Enter a decimal hour between 0 and 23.999 (18.5 = 18:30).' }
+    }
+    return { ok: true, value: formatCustomHour(hour) }
   }
   const match = def.options.find(o => o.value === raw)
   if (!match) return { ok: false, error: `Invalid option "${raw}" for ${def.heading}.` }
