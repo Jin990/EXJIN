@@ -20,13 +20,13 @@ Version markers intentionally remain 0.1.15 until release qualification.
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
 - v0.1.16 readback regression suite: 6 passed.
-- Diagnostic comparison tool: 5 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
+- Diagnostic comparison tool: 8 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
 - Full Rust compile, TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
 - The current reports have different settings/runtime preferences and no controlled matched route; they cannot qualify a performance improvement.
 
 `scripts/exjin-compare-diagnostics.py BASELINE.json CANDIDATE.json --same-route`
-compares matched capture windows and returns 0 for captured targets met, 1 for targets missed, 2 for insufficient/incomparable evidence. Only use --same-route if actual conditions are matched. It reports window averages, not an instantaneous FPS floor. This is not a substitute for a hardware test or release certification.
+compares matched capture windows and returns 0 for captured targets met, 1 for targets missed, 2 for insufficient/incomparable evidence. Only use --same-route if actual conditions are matched. It reports window averages, not an instantaneous FPS floor. Required p99 and 1% low measurements must be present; invalid physical values fail closed. Secondary comparison tolerances are 5% (at least 1 ms) for median mean and worst-window p99 frame time, 5% (at least 0.5 FPS) for lowest-window 1% low, 128 MiB for sampled peak VRAM, and 256 MiB for minimum available RAM. Absolute thresholds remain strict and are evaluated without rounding. This is not a substitute for a hardware test or release certification.
 
 ## Preflight preparation
 Manual dispatch has a new optional `preflight_only=true` input. It runs the inexpensive offline and launcher policy job, including the comparison-tool tests; runtime packaging, native build, portable build and draft release jobs are skipped. This mode does not certify the runtime. Keep release flags false.
