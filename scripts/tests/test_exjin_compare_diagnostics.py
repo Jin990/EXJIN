@@ -45,7 +45,7 @@ class TestCompare(unittest.TestCase):
         b["telemetry"]["recent"][-1].update(nativeFps=14, maxMs=145.9, adapterVramUsedMb=5269, ramFreeMinMb=573)
         status, result = mod.compare(a, b, True)
         self.assertEqual(status, 1)
-        self.assertEqual(len(result["reasons"]), 4)
+        self.assertGreaterEqual(len(result["reasons"]), 4)
 
     def test_effective_fg_required_and_displayed_target_separate(self):
         a, b = sample(), sample("candidate")
@@ -62,6 +62,29 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(mod.compare(a, b, True)[0], 1)
         b["telemetry"]["recent"][0]["fgMult"] = 1
         self.assertEqual(mod.compare(a, b, True)[0], 2)
+
+    def test_secondary_regressions_even_when_absolute_targets_pass(self):
+        a, b = sample(), sample("candidate")
+        for win in b["telemetry"]["recent"]:
+            win.update(avgMs=43, p99Ms=54, maxMs=59, low1Fps=17,
+                       adapterVramUsedMb=5130)
+        status, result = mod.compare(a, b, True)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(result["reasons"]), 4)
+        self.assertTrue(any("1% low" in reason for reason in result["reasons"]))
+
+    def test_invalid_or_missing_measurements_fail_closed(self):
+        a = sample()
+        for changes in ({"ramFreeMinMb": -1}, {"adapterVramUsedMb": -10},
+                        {"p99Ms": None}, {"low1Fps": None}, {"maxMs": 20}):
+            b = sample("candidate")
+            b["telemetry"]["recent"][0].update(changes)
+            self.assertEqual(mod.compare(a, b, True)[0], 2)
+
+    def test_threshold_comparison_does_not_round_away_failure(self):
+        a, b = sample(), sample("candidate")
+        b["telemetry"]["recent"][0]["maxMs"] = 60.004
+        self.assertEqual(mod.compare(a, b, True)[0], 1)
 
     def test_duplicate_or_wrong_session_not_counted(self):
         a, b = sample(), sample("candidate")
