@@ -60,6 +60,7 @@ import { changePath, pickPath, refreshReady, resolveCoreMismatch } from './paths
 import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphics-presets'
 import { clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
+import { createForegroundRefresh, shouldPollSettings } from './exjin/foreground-refresh'
 import { el, formatTimestamp, shaderFolderIssue } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
@@ -516,22 +517,35 @@ function wireEvents(): void {
     { capture: true, passive: false },
   )
 
+  const launcherVisibility = () => ({ hidden: document.hidden, focused: document.hasFocus() })
+  const refreshForegroundSettings = createForegroundRefresh(() => refreshSettings())
+  const refreshForeground = createForegroundRefresh(async () => {
+    const tasks = [refreshForegroundSettings(launcherVisibility()), refreshDisplays()]
+    if (state.tab === 'Mods') tasks.push(refreshMods())
+    await Promise.allSettled(tasks)
+    // A visibility/focus change during I/O must not trigger hidden-window paint.
+    if (!document.hidden && document.hasFocus()) {
+      updateTopbarLiveChip()
+      updateShaderDrawer()
+    }
+  })
+
   window.addEventListener('focus', () => {
-    if (state.tab === 'Mods') void refreshMods()
-    void refreshSettings()
-    void refreshDisplays()
+    void refreshForeground(launcherVisibility())
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshForeground(launcherVisibility())
   })
 
   window.setInterval(() => {
-    if (!document.hidden && (state.tab === 'Settings' || state.tab === 'Play')) {
-      void refreshSettings()
-    }
+    const view = launcherVisibility()
+    if (shouldPollSettings(view, state.tab)) void refreshForegroundSettings(view)
   }, 2500)
 
   window.setInterval(() => {
-    if (!state.process?.active || !state.telemetry.startedAt) return
+    if (document.hidden || !document.hasFocus() || !state.process?.active || !state.telemetry.startedAt) return
     updateTopbarLiveChip()
-    updateShaderDrawer()
+    if (state.process.kind === 'shaders') updateShaderDrawer()
   }, 1000)
 }
 
