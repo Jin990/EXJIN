@@ -16,5 +16,17 @@ export function runtimeValuesMatch(key: string, observed: string, requested: str
       && number.test(observed) && number.test(requested)) {
     return Number(observed) === Number(requested)
   }
+  // The existing scale/density runtime contract uses fractions while the
+  // launcher may persist percentages. Never apply this conversion to enums.
+  if (['draw_scale', 'crowd_density', 'traffic_density'].includes(key)) {
+    const fraction = (value: string): number | null => {
+      if (number.test(value)) return Number(value)
+      if (value.endsWith('%') && number.test(value.slice(0, -1))) return Number(value.slice(0, -1)) / 100
+      return null
+    }
+    const a = fraction(observed)
+    const b = fraction(requested)
+    if (a != null && b != null && a >= 0 && b >= 0 && Math.abs(a - b) < 1e-9) return true
+  }
   return false
 }
