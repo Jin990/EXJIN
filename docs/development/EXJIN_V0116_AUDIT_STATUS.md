@@ -1,0 +1,31 @@
+# EXJIN v0.1.16 development audit — not a release
+
+Baseline: v0.1.15 candidate `5691d4ab9523407fd2187bd16a86e66b74af6109`.
+First integrated audit: `ed09b80f47eb72408fab0fe2dd622d793cf0a006`.
+Version markers intentionally remain 0.1.15 until release qualification.
+
+## Runtime scope
+- Coherent setting acknowledgment map and sequence; retain the last coherent snapshot on try-lock contention.
+- Reject overflowed, out-of-window or untagged aligned GPU timing windows without sorting their raw intervals; keep diagnostic counters.
+- The first audit gated purely predicted pipeline retention only under experimental policy, preserving required pipeline paths.
+- No source code was imported from other ports. No shader or cache identities changed.
+
+## Launcher scope
+- Consistent acknowledgment aliases and verified numeric scale/density conversion.
+- Same-sequence acknowledgment selection prefers a populated snapshot; a newer empty snapshot remains unknown.
+- Suppress invalid GPU execution timing; report independent memory pressure and recommend a matched run with timestamps off where capture overflow is present.
+- Do not promote unverified settings to applied/effective. Weather, time and lighting visual behavior remains unqualified.
+
+## Local evidence
+- Existing v0.1.15 regression suite: 6 passed.
+- v0.1.16 readback regression suite: 6 passed.
+- Diagnostic comparison tool: 4 Python unit tests passed.
+- Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
+- Full Rust compile, TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
+- The current reports have different settings/runtime preferences and no controlled matched route; they cannot qualify a performance improvement.
+
+`scripts/exjin-compare-diagnostics.py BASELINE.json CANDIDATE.json --same-route`
+compares matched capture windows and returns 0 for captured targets met, 1 for targets missed, 2 for insufficient/incomparable evidence. Only use --same-route if actual conditions are matched. It reports window averages, not an instantaneous FPS floor. This is not a substitute for a hardware test or release certification.
+
+## Before release
+Run full pinned dependency builds and unit tests, then one consolidated validation workflow, then test hardware at matched settings including FG off and separately on. Verify storage/streaming, visual settings, weather and lighting on authorized runtime interfaces. Do not claim improvement, visual controls, separate Native backend support or stability without measured proof.
