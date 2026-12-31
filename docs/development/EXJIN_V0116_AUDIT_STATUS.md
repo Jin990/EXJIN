@@ -9,20 +9,22 @@ Version markers intentionally remain 0.1.15 until release qualification.
 - Reject overflowed, out-of-window or untagged aligned GPU timing windows without sorting their raw intervals; keep diagnostic counters.
 - The first audit gated purely predicted pipeline retention only under experimental policy, preserving required pipeline paths.
 - Ordinary telemetry captures now rate-limit repetitive moderate hitch warning lines (one per second), retaining aggregate count/max on the next warning; severe hitches and explicit detail captures remain verbose. Pulse frame collection is unchanged.
+- Optional predicted resource retention now pauses at 94% of effective local budget or below 256 MiB headroom, resuming only after two consecutive observed calm windows (at most 88% usage and at least 512 MiB headroom). Missing readings cannot resume a previously paused policy. Actual application remains restricted to Experimental mode; Off/Observe authority is unchanged. Tighter idle upload spare guidance below the RAM/commit floors applies only through existing experimental consumers.
+- Detailed GPU execution timestamp instrumentation is now explicit opt-in, with runtime, Rust launcher persistence, and TypeScript defaults aligned. Existing explicitly saved On remains On; ordinary FPS/frame time/memory telemetry does not require GPU timestamps. The v0.1.15 export reported peak 23,552 dropped timestamp spans, 5,269 MiB local usage vs 5,233 MiB budget and 573 MiB minimum available RAM. The new settings reduce instrumentation work, not proven gameplay frame times.
 - No source code was imported from other ports. No shader or cache identities changed.
 
 ## Launcher scope
 - Consistent acknowledgment aliases and verified numeric scale/density conversion.
 - Same-sequence acknowledgment selection prefers a populated snapshot; a newer empty snapshot remains unknown.
 - Suppress invalid GPU execution timing; report independent memory pressure and recommend a matched run with timestamps off where capture overflow is present.
-- Do not promote unverified settings to applied/effective. Weather, time and lighting visual behavior remains unqualified.
+- Do not promote unverified settings to applied/effective. Weather, time and lighting visual behavior remains unqualified; clarify the lighting-clock hold is not a world pause, and warn that environment acknowledgments alone do not prove visual effects.
 
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
-- v0.1.16 readback regression suite: 6 passed.
+- v0.1.16 readback regression suite: 8 passed.
 - Diagnostic comparison tool: 8 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
-- Full Rust compile, TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
+- Full Rust compile (including added hysteresis and preference tests), TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
 - The current reports have different settings/runtime preferences and no controlled matched route; they cannot qualify a performance improvement.
 
 `scripts/exjin-compare-diagnostics.py BASELINE.json CANDIDATE.json --same-route`
