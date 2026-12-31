@@ -8,6 +8,7 @@ Version markers intentionally remain 0.1.15 until release qualification.
 - Coherent setting acknowledgment map and sequence; retain the last coherent snapshot on try-lock contention.
 - Reject overflowed, out-of-window or untagged aligned GPU timing windows without sorting their raw intervals; keep diagnostic counters.
 - The first audit gated purely predicted pipeline retention only under experimental policy, preserving required pipeline paths.
+- Ordinary telemetry captures now rate-limit repetitive moderate hitch warning lines (one per second), retaining aggregate count/max on the next warning; severe hitches and explicit detail captures remain verbose. Pulse frame collection is unchanged.
 - No source code was imported from other ports. No shader or cache identities changed.
 
 ## Launcher scope
@@ -19,13 +20,16 @@ Version markers intentionally remain 0.1.15 until release qualification.
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
 - v0.1.16 readback regression suite: 6 passed.
-- Diagnostic comparison tool: 4 Python unit tests passed.
+- Diagnostic comparison tool: 5 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
 - Full Rust compile, TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
 - The current reports have different settings/runtime preferences and no controlled matched route; they cannot qualify a performance improvement.
 
 `scripts/exjin-compare-diagnostics.py BASELINE.json CANDIDATE.json --same-route`
 compares matched capture windows and returns 0 for captured targets met, 1 for targets missed, 2 for insufficient/incomparable evidence. Only use --same-route if actual conditions are matched. It reports window averages, not an instantaneous FPS floor. This is not a substitute for a hardware test or release certification.
+
+## Preflight preparation
+Manual dispatch has a new optional `preflight_only=true` input. It runs the inexpensive offline and launcher policy job, including the comparison-tool tests; runtime packaging, native build, portable build and draft release jobs are skipped. This mode does not certify the runtime. Keep release flags false.
 
 ## Before release
 Run full pinned dependency builds and unit tests, then one consolidated validation workflow, then test hardware at matched settings including FG off and separately on. Verify storage/streaming, visual settings, weather and lighting on authorized runtime interfaces. Do not claim improvement, visual controls, separate Native backend support or stability without measured proof.
