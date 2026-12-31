@@ -6,6 +6,7 @@ import { settingCopy } from './pages/settings/copy'
 import { el, formatChoiceLabel, frameGenerationOptions, isLaunchModified, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
+import { settingsReadStillCurrent } from './exjin/foreground-refresh'
 import type { LaunchOptions, LinuxOptions, Values } from './types'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
@@ -220,7 +221,8 @@ async function refreshSettings(report = false): Promise<void> {
       state.process?.active && state.process.kind === 'play' ? state.vramObserved
         : invoke<import('./budget').VramObserved | null>('load_vram_observed', args).catch(() => null),
     ])
-    if (request !== state.settingsRequest) return
+    if (!settingsReadStillCurrent(args.dataDir, state.config.paths.dataDir, request, state.settingsRequest,
+      state.savingCount, Object.keys(state.pendingSettingWrites).length)) return
     const changed = !state.settingsLoaded || JSON.stringify(snapshot) !== JSON.stringify(state.values)
       || JSON.stringify(observed ?? undefined) !== JSON.stringify(state.vramObserved)
     state.vramObserved = observed ?? undefined
