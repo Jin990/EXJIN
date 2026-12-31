@@ -908,6 +908,8 @@ pub struct ResourceBudgetCoordinator {
     last_state: Option<PressureState>,
     last_spares: Option<usize>,
     calm_ticks: u32,
+    local_preload_paused: bool,
+    local_preload_calm_ticks: u8,
 }
 
 impl ResourceBudgetCoordinator {
@@ -958,7 +960,7 @@ impl ResourceBudgetCoordinator {
             None
         } else if shared_short || host_headroom_mb.is_some_and(|h| h < 1_024) {
             Some(0)
-        } else if host_headroom_mb.is_some_and(|h| h < 2_048) {
+        } else if ram_below_floor || host_low || host_headroom_mb.is_some_and(|h| h < 2_048) {
             Some(1)
         } else if host_headroom_mb.is_some_and(|h| h >= 12_288) && shared_calm {
             Some(8)
@@ -1002,13 +1004,32 @@ impl ResourceBudgetCoordinator {
         };
 
         let recommended_pc_heap_mb = host_headroom_mb.map(|h| if h < 8_192 { 32 } else { 64 });
-        // Speculative work must not compete with demand resources when a measured
-        // local budget is already critical, even if system RAM is plentiful.
-        // Missing/zero local-budget telemetry is not evidence of pressure.
+        // Optional predictions compete with foreground resources. Pause before
+        // the local budget is exhausted, then require two consecutive measured
+        // calm windows before admitting new predictions. A missing reading is
+        // not proof of recovery; initial unknown telemetry remains unrestricted.
+        let local_pressure = vram_pct.is_some_and(|p| p >= 94)
+            || vram_headroom_mb.is_some_and(|mb| mb < 256);
+        let local_calm = vram_pct.is_some_and(|p| p <= 88)
+            && vram_headroom_mb.is_some_and(|mb| mb >= 512);
+        if local_pressure {
+            self.local_preload_paused = true;
+            self.local_preload_calm_ticks = 0;
+        } else if self.local_preload_paused {
+            if local_calm && !ram_below_floor && !host_low && !shared_short {
+                self.local_preload_calm_ticks = self.local_preload_calm_ticks.saturating_add(1);
+                if self.local_preload_calm_ticks >= 2 {
+                    self.local_preload_paused = false;
+                    self.local_preload_calm_ticks = 0;
+                }
+            } else {
+                self.local_preload_calm_ticks = 0;
+            }
+        }
         let allow_speculative_preload = !ram_below_floor
             && !host_low
             && !shared_short
-            && !vram_pct.is_some_and(|p| p >= 96);
+            && !self.local_preload_paused;
 
         // Unknown/unusable telemetry stays `None` (never falsely `Clear` or `Emergency`).
         let any_known = vram_pct.is_some() || host_headroom_mb.is_some() || shared_usable;
@@ -1061,8 +1082,34 @@ mod coordinator_tests {
             ..BudgetInput::default()
         };
         assert!(!c.plan(sample).allow_speculative_preload);
-        assert!(c.plan(BudgetInput { vram_used_mb: Some(4_000), ..sample }).allow_speculative_preload);
+        let calm = BudgetInput { vram_used_mb: Some(4_000), ..sample };
+        assert!(!c.plan(calm).allow_speculative_preload);
+        assert!(!c.plan(BudgetInput { vram_budget_mb: None, ..sample }).allow_speculative_preload);
+        assert!(!c.plan(calm).allow_speculative_preload);
+        assert!(c.plan(calm).allow_speculative_preload);
         assert!(c.plan(BudgetInput { vram_budget_mb: None, ..sample }).allow_speculative_preload);
+    }
+
+    #[test]
+    fn prediction_hysteresis_and_host_floor_preserve_foreground_headroom() {
+        let mut c = ResourceBudgetCoordinator::new();
+        let pressure = BudgetInput {
+            vram_budget_mb: Some(5_233),
+            vram_used_mb: Some(4_950),
+            ram_free_mb: Some(8_000),
+            commit_free_mb: Some(12_000),
+            ..BudgetInput::default()
+        };
+        assert!(!c.plan(pressure).allow_speculative_preload);
+        let calm = BudgetInput { vram_used_mb: Some(4_500), ..pressure };
+        assert!(!c.plan(calm).allow_speculative_preload);
+        assert!(!c.plan(pressure).allow_speculative_preload);
+        assert!(!c.plan(calm).allow_speculative_preload);
+        assert!(c.plan(calm).allow_speculative_preload);
+        let host_pressure = BudgetInput { ram_free_mb: Some(3_500), ..calm };
+        let plan = c.plan(host_pressure);
+        assert_eq!(plan.recommended_upload_spares, Some(1));
+        assert!(!plan.allow_speculative_preload);
     }
 
     #[test]
