@@ -4,8 +4,8 @@ Windows-first; Linux is a secondary experimental target. This roadmap separates 
 
 ## Current release and development priorities
 
-- v0.1.13: published performance and memory beta; exact source tag reconciliation remains pending.
-- v0.1.14: [recovery candidate and owner results](README.md#v0114-beta--frame-pacing-streaming--advanced-settings). All four validation jobs passed; advanced test settings and opt-in pacing/streaming/memory controls are implemented, with remaining hardware issues.
+- v0.1.14: [current published Windows beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.14); matching source tag and all three asset digests verified. See [build and owner results](README.md#v0114-beta--frame-pacing-streaming--advanced-settings). All four validation jobs passed; advanced test settings and opt-in pacing/streaming/memory controls are implemented, with remaining hardware issues.
+- v0.1.13: previous performance and memory beta; exact source tag reconciliation remains pending.
 - Next two to three updates: prioritize higher native FPS, lower real frame-time tails, reduced VRAM/RAM pressure, streaming and cache lifetime, and stable visual quality. Investigate present/FG inputs, dropped GPU timing spans, distant vegetation, glare and texture quality with controlled tests.
 - Expand hardware-aware optimization to 4, 6, 8 GB and higher VRAM only with evidence. Windows first; Linux secondary.
 - Gameplay mod management, weather/time features and multiplayer are deferred until core stability improves. Do not promise unsupported controls or fixed performance gains.

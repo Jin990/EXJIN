@@ -2,7 +2,7 @@
 
 [![Latest public release](https://img.shields.io/github/v/release/Jin990/EXJIN?label=public%20release)](https://github.com/Jin990/EXJIN/releases/latest) [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](https://github.com/Jin990/EXJIN/releases) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-[Download latest EXJIN](https://github.com/Jin990/EXJIN/releases) · [v0.1.14 source](https://github.com/Jin990/EXJIN/tree/7052b8ec69e39a4015767db6c055eb5438fb3f6b) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
+[Download EXJIN v0.1.14 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.14) · [v0.1.14 source](https://github.com/Jin990/EXJIN/tree/7052b8ec69e39a4015767db6c055eb5438fb3f6b) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report an issue](https://github.com/Jin990/EXJIN/issues/new/choose)
 
 EXJIN is an experimental open-source PC compatibility layer and launcher that began with VODKA v0.9.2 by **skuza and the original contributors**. Since then, EXJIN has gradually evolved through its own launcher interface, graphics controls, streaming and rendering improvements, FPS and frame-pacing investigations, memory management and VRAM optimization. The goal is consistent visual quality and playable performance across budget and high-end hardware, including 6 GB VRAM GPUs. EXJIN is maintained as a separate installation and release channel. No game files are included; this project is not affiliated with the title's publisher.
 
@@ -10,7 +10,7 @@ EXJIN is an experimental open-source PC compatibility layer and launcher that be
 
 ## v0.1.14 Beta — Frame Pacing, Streaming & Advanced Settings
 
-**Build validated and owner-playtested on 31 December 2026; public release not yet published at this documentation revision.** The current public download is v0.1.13. The v0.1.14 recovery build `7052b8ec69e3-20261231071826` was produced from [the exact public source revision](https://github.com/Jin990/EXJIN/tree/7052b8ec69e39a4015767db6c055eb5438fb3f6b) on branch `exjin-v0.1.14-recovery`. [Successful consolidated validation](https://github.com/Jin990/EXJIN/actions/runs/52921233210); the earlier cancelled integration run is not this build.
+**Published 31 December 2026 · Latest public Windows release · experimental Beta.** Build validated and owner-playtested on 31 December 2026. [Download EXJIN v0.1.14 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.14). GitHub marks this as a regular Latest release, so the existing updater can offer it; stable hardware qualification and end-to-end update/restart verification remain pending. The v0.1.14 recovery build `7052b8ec69e3-20261231071826` was produced from [the exact public source revision](https://github.com/Jin990/EXJIN/tree/7052b8ec69e39a4015767db6c055eb5438fb3f6b) on branch `exjin-v0.1.14-recovery`. [Successful consolidated validation](https://github.com/Jin990/EXJIN/actions/runs/52921233210); the earlier cancelled integration run is not this build.
 
 ### Changes in v0.1.14
 
@@ -32,7 +32,7 @@ EXJIN is an experimental open-source PC compatibility layer and launcher that be
 | Windows native launcher suite | 683 passed, 0 failed, 11 ignored |
 | Overlay tests | 53 passed, 0 failed |
 | Original shader package and isolated NSIS install | All 184 replacement shaders verified in both |
-| Draft release | Skipped (manual publication) |
+| Release publication | CI draft job skipped; owner published manually on 31 December 2026 |
 
 The diagnostic-only WARP test again reproduced access violation `c0000005`; a successful hosted job does not establish physical GPU qualification.
 
@@ -54,19 +54,19 @@ Saved preferences show adaptive policy Off, baseline streaming, default pacing a
 
 ### Release checksums and source
 
-Use only the three files inside the `exjin-release-candidate` artifact from [run 52921233210](https://github.com/Jin990/EXJIN/actions/runs/52921233210):
+The three published assets' GitHub-reported SHA-256 digests match the successful `exjin-release-candidate` build output from [run 52921233210](https://github.com/Jin990/EXJIN/actions/runs/52921233210). Download from the official release:
 
 | File | SHA-256 from successful Windows build |
 | --- | --- |
-| `EXJIN-Setup.exe` | `6771430e749f40300087e9dedc0f3732c6035d822978b392c5ef2da60b8af7c2` |
-| `exjin-win64.zip` | `173341db50578f1a127e51e1780cb1c64138ab5fc1bb380727a224202bf71852` |
-| `SHA256SUMS.txt` | `02aee7857fdd7e7bc82e07be05e286d6b5a91728a1f3029909e3dcbb1692790c` |
+| [EXJIN-Setup.exe](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/EXJIN-Setup.exe) | `6771430e749f40300087e9dedc0f3732c6035d822978b392c5ef2da60b8af7c2` |
+| [exjin-win64.zip](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/exjin-win64.zip) | `173341db50578f1a127e51e1780cb1c64138ab5fc1bb380727a224202bf71852` |
+| [SHA256SUMS.txt](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/SHA256SUMS.txt) | `02aee7857fdd7e7bc82e07be05e286d6b5a91728a1f3029909e3dcbb1692790c` |
 
-Verify the downloaded bytes before publishing. Tag `v0.1.14` at `7052b8ec69e39a4015767db6c055eb5438fb3f6b` (not the older default branch). Keep corresponding GPL source, build scripts, necessary redistributable build inputs and third-party notices available. The exact source revision is public; third-party redistribution and complete build-input availability still require maintainer review. Hashes are not signatures or a malware scan.
+Verify downloaded bytes before installing. The public tag [`v0.1.14`](https://github.com/Jin990/EXJIN/tree/v0.1.14) resolves to the exact tested commit `7052b8ec69e39a4015767db6c055eb5438fb3f6b`, not the older default branch. GitHub's generated source archives therefore identify the correct revision. Keep corresponding GPL source, build scripts, necessary redistributable build inputs and third-party notices available. The exact source revision is public; third-party redistribution and complete build-input availability still require maintainer review. Hashes are not signatures or a malware scan.
 
 ## v0.1.13 Beta — Performance & Memory Update
 
-**Published Windows beta · physical GPU qualification pending.** [v0.1.13 release](https://github.com/Jin990/EXJIN/releases/tag/v0.1.13). The public tag points to the older documentation commit `5c5141f2519592bad20b33fa28d073a7533c7dc0`, not the tested candidate. Exact corresponding source and asset correspondence remain to be reconciled.
+**Historical Windows beta · superseded by v0.1.14 · physical GPU qualification pending.** [v0.1.13 release](https://github.com/Jin990/EXJIN/releases/tag/v0.1.13). The public tag points to the older documentation commit `5c5141f2519592bad20b33fa28d073a7533c7dc0`, not the tested candidate. Exact corresponding source and asset correspondence remain to be reconciled.
 
 The integration revision `a7d65c217ed160aeb4b1eebd44da515a46cb2a9f` passed [consolidated validation](https://github.com/ss-kit/EXJIN-Test/actions/runs/52768266887) in the private development repository.
 
@@ -83,7 +83,7 @@ The integration revision `a7d65c217ed160aeb4b1eebd44da515a46cb2a9f` passed [cons
 | Native launcher | Passed |
 | Draft release | Skipped |
 
-Hosted validation is not physical GPU qualification. No v0.1.13 matched gameplay results have been verified for this documentation update; earlier owner results below remain version-specific. No guaranteed FPS or VRAM improvement is claimed. Publish only after matching the release assets and checksums to the tested revision and making corresponding source and build inputs publicly available.
+Hosted validation is not physical GPU qualification. No v0.1.13 matched gameplay results have been verified for this documentation update; earlier owner results below remain version-specific. No guaranteed FPS or VRAM improvement is claimed. The already published v0.1.13 assets still require matching-source and checksum verification.
 
 ## v0.1.12 — Runtime & Reliability Update
 
@@ -162,7 +162,7 @@ Download from [v0.1.11 Beta](https://github.com/Jin990/EXJIN/releases/tag/v0.1.1
 
 ## v0.1.10 Beta — Runtime & Launcher Reliability
 
-**Published Windows beta · experimental, not stable.** GitHub marks v0.1.10 as a regular release; v0.1.13 is a newer public release.
+**Published Windows beta · experimental, not stable.** GitHub marks v0.1.10 as a regular release; v0.1.14 is the latest public release.
 
 The v0.1.10 installer, ZIP and checksum file match the SHA-256 values printed by the successful candidate workflow for build `90ac5e8cf0ab-20261229171925`. The candidate passed offline policy/launcher preflight, native launcher, Linux portable and Windows validation jobs, including the original 184 packaged replacement shader checks. This is automated validation, not a physical GPU benchmark.
 
@@ -361,8 +361,8 @@ The 8 GB and high-end columns are untested suggestions, not guaranteed performan
 
 ## Download and installation
 
-1. Open [Latest public release](https://github.com/Jin990/EXJIN/releases/latest) or [all releases](https://github.com/Jin990/EXJIN/releases). At this documentation revision v0.1.13 is Latest and v0.1.14 is a validated candidate. If v0.1.14 is published as a pre-release, select it manually from all releases. Check the release title, asset list and qualification notes before installing. No release has full stable gameplay qualification.
-2. On the chosen release page, download `EXJIN-Setup.exe` (Windows installer) or `exjin-win64.zip` (portable ZIP), plus `SHA256SUMS.txt`. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>` and compare the result with the same release's checksum. Older releases use their own asset names and checksums.
+1. Open [Latest public release](https://github.com/Jin990/EXJIN/releases/latest) or [all releases](https://github.com/Jin990/EXJIN/releases). v0.1.14 Beta is the latest public release (GitHub regular Latest, not a GitHub pre-release). Check the release title, asset list and qualification notes before installing. No release has full stable gameplay qualification.
+2. For v0.1.14, download the [Windows installer](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/EXJIN-Setup.exe) or [portable ZIP](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/exjin-win64.zip), plus [SHA256SUMS.txt](https://github.com/Jin990/EXJIN/releases/download/v0.1.14/SHA256SUMS.txt). For other versions use that version's assets. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -Path <downloaded-file>` and compare the result with the same release's checksum. Older releases use their own asset names and checksums.
 3. Install into the dedicated EXJIN application directory (default `%LOCALAPPDATA%\\EXJIN`), not the original VODKA installation or title directory. Select your own legally obtained compatible files.
 4. Keep EXJIN data, settings, saves, bindings and caches separate from other launchers. Preserve compatible EXJIN shaders and pipelines when updating; do not delete them unnecessarily. Do not replace a running installation.
 
@@ -389,6 +389,8 @@ Optional contributions help support development, hardware testing and performanc
 Please report reproducible issues through [GitHub Issues](https://github.com/Jin990/EXJIN/issues), including the EXJIN version, GPU, driver, RAM, graphics settings and sanitized diagnostics. Do not upload title files, personal information, caches or saves. Use the [issue forms](https://github.com/Jin990/EXJIN/issues/new/choose), [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md). The [v0.1.8 notes](docs/releases/v0.1.8-beta.md) are historical.
 
 ## Credits and disclaimer
+
+The historical ExVodka v0.1.3 and v0.1.4 binary releases were withdrawn from the public release list and retained as archived drafts. This does not change their original attribution, source history or licensing obligations.
 
 EXJIN is an independent community fork. Full credit goes to skuza and the original VODKA contributors for the upstream engine and launcher. Existing copyright, attribution and third-party license notices remain applicable. Third-party components are subject to their respective licenses. The [original upstream README and full credits](https://github.com/Jin990/EXJIN/blob/vodka-v0.9.2-original/README.md) identify VIctory, XCL, Darner, larp (CNF build), and numerous other community contributors. EXJIN integration contributions include FK and MK; the upstream historical changelog and original funding link are retained.
 
