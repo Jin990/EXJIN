@@ -27,6 +27,7 @@ import {
   wireSegmentedKeyboard,
 } from '../exjin/control-renderer'
 import { setNotice } from '../feedback'
+import { saveConfig, saveTitleSettingsBatch } from '../persistence'
 import { el, isBusyProcess } from '../render'
 import { state } from '../state'
 import { esc } from '../ui'
@@ -76,6 +77,8 @@ let activeCategory: AdvancedCategoryId | 'all' = 'all'
 let searchQuery = ''
 let runtimePrefs: ExjinRuntimePrefsShape = defaultAdvancedPrefs()
 let prefsLoaded = false
+let prefsLoading = false
+let savingAdvanced = false
 let telemetryHint: TelemetryMemSnippet | null = null
 let inspectedSettingId: string | null = 'frame_pacing_mode'
 let inspectedOptionValue: string | null = null
@@ -183,7 +186,7 @@ function updateInspectorOnly(): void {
 }
 
 function renderPageHtml(): string {
-  const busy = isBusyProcess()
+  const busy = isBusyProcess() || !prefsLoaded || prefsLoading || savingAdvanced || state.savingCount > 0
   const modifiedCount = countModifiedAdvancedSettings(runtimePrefs, state.values)
   const items = filteredSettings()
   const groups = ADVANCED_CATEGORIES
@@ -222,8 +225,9 @@ function renderPageHtml(): string {
 
         ${errorMessage ? `<div class="cc-banner error" role="alert">${esc(errorMessage)}</div>` : ''}
         ${statusMessage ? `<div class="cc-banner ok" role="status">${esc(statusMessage)}</div>` : ''}
-        ${busy ? `<div class="cc-banner warn" role="status">Game or preparation is running — changes are temporarily paused.</div>` : ''}
+        ${busy ? `<div class="cc-banner warn" role="status">${isBusyProcess() ? 'Game or preparation is running — changes are temporarily paused.' : prefsLoading ? 'Loading saved preferences — changes are temporarily paused.' : !prefsLoaded ? 'Saved preferences unavailable. Reload before editing.' : 'Saving settings…'}</div>` : ''}
 
+        ${!prefsLoaded && !prefsLoading ? '<button type="button" class="btn sm" id="adv-retry-prefs">Reload saved preferences</button>' : ''}
         <div class="adv-groups" id="adv-groups-host">
           ${groups.length ? groups.map(({ cat, settings }) => `
             <section class="adv-group" aria-labelledby="adv-cat-${cat.id}">
@@ -267,7 +271,12 @@ function renderPageHtml(): string {
     </div>`
 }
 
+function canEditAdvanced(): boolean {
+  return prefsLoaded && !prefsLoading && !savingAdvanced && state.savingCount === 0 && !isBusyProcess()
+}
+
 async function applySettingChange(settingId: string, rawValue: string): Promise<void> {
+  if (!canEditAdvanced()) return
   errorMessage = ''
   statusMessage = ''
   const def = getAdvancedSetting(settingId)
@@ -279,6 +288,8 @@ async function applySettingChange(settingId: string, rawValue: string): Promise<
     return
   }
   const value = check.value
+  savingAdvanced = true
+  paintAdvancedPage()
   try {
     if (def.storage === 'prefs') {
       const next = buildNextPrefs(runtimePrefs, settingId, value)
@@ -290,24 +301,18 @@ async function applySettingChange(settingId: string, rawValue: string): Promise<
         statusMessage = `Saved ${def.heading}: ${value}. Applies on next game launch.`
       }
     } else if (def.storage === 'ini' && def.storageKey) {
-      const prev = state.values[def.storageKey]
-      try {
-        await invoke('save_settings', { config: state.config, changes: { [def.storageKey]: value } })
-        state.values[def.storageKey] = value
-        statusMessage = `Saved ${def.heading}: ${value} (live — awaiting runtime ack).`
-      } catch (err) {
-        if (prev === undefined) delete state.values[def.storageKey]
-        else state.values[def.storageKey] = prev
-        throw err
-      }
+      await saveTitleSettingsBatch({ [def.storageKey]: value })
+      statusMessage = `Saved ${def.heading}: ${value} (awaiting runtime ack).`
     }
     inspectedSettingId = settingId
     inspectedOptionValue = value
   } catch (err) {
     errorMessage = String(err)
     setNotice(`Could not save ${def.heading}: ${errorMessage}`, true)
+  } finally {
+    savingAdvanced = false
+    paintAdvancedPage()
   }
-  paintAdvancedPage()
 }
 
 async function handleRestoreDefaults(): Promise<void> {
@@ -316,28 +321,27 @@ async function handleRestoreDefaults(): Promise<void> {
     '<p>This resets experimental runtime preferences (Pulse telemetry, GPU timestamps, adaptive policy, PC buffer heap, command-list translation, streaming queue policy, frame pacing mode, report interval, weather mode, time mode/hour/freeze) plus live <code>frame_pacing</code> and <code>lens_flares_screen_res_div_exponent</code> back to their safe defaults.</p><p>Your graphics presets, profiles, saves, game paths, and shader caches are not affected.</p>',
     'Restore Defaults',
   )
-  if (!confirmed) return
+  if (!confirmed || !canEditAdvanced()) return
+  savingAdvanced = true
+  paintAdvancedPage()
   errorMessage = ''
   statusMessage = ''
   try {
     const saved = await invoke<ExjinRuntimePrefsShape>('exjin_set_runtime_prefs', { prefs: defaultAdvancedPrefs() })
     runtimePrefs = saved
-    await invoke('save_settings', {
-      config: state.config,
-      changes: {
-        frame_pacing: 'default',
-        lens_flares_screen_res_div_exponent: 'default',
-      },
+    await saveTitleSettingsBatch({
+      frame_pacing: 'default',
+      lens_flares_screen_res_div_exponent: 'default',
     })
-    state.values.frame_pacing = 'default'
-    state.values.lens_flares_screen_res_div_exponent = 'default'
     statusMessage = 'Restored all Advanced Test Settings to safe defaults.'
     setNotice(statusMessage)
   } catch (err) {
     errorMessage = String(err)
     setNotice(`Restore failed: ${errorMessage}`, true)
+  } finally {
+    savingAdvanced = false
+    paintAdvancedPage()
   }
-  paintAdvancedPage()
 }
 
 function wireAdvancedPage(): void {
@@ -347,6 +351,7 @@ function wireAdvancedPage(): void {
   if (!root) return
 
   wireSegmentedKeyboard(root)
+  root.querySelector('#adv-retry-prefs')?.addEventListener('click', () => { void refreshAdvancedTestState() })
 
   // Category filter pills
   root.querySelectorAll<HTMLButtonElement>('[data-adv-cat]').forEach(btn => {
@@ -419,22 +424,30 @@ function wireAdvancedPage(): void {
   })
   root.querySelector('#adv-enable-weather-fix-btn')?.addEventListener('click', () => {
     void (async () => {
+      if (!canEditAdvanced()) return
+      savingAdvanced = true
+      paintAdvancedPage()
       const prev = state.config.launch.weatherFix
       state.config.launch.weatherFix = true
       try {
-        await invoke('save_config', { config: state.config })
+        await saveConfig('Weather fix')
         statusMessage = 'Enabled Weather fix (LARP_WEATHER_FIX=1) for save/load isolation. Takes effect on next launch.'
         setNotice(statusMessage)
       } catch (err) {
         state.config.launch.weatherFix = prev
         errorMessage = String(err)
         setNotice(`Could not enable Weather fix: ${errorMessage}`, true)
+      } finally {
+        savingAdvanced = false
+        paintAdvancedPage()
       }
-      paintAdvancedPage()
     })()
   })
   root.querySelector('#adv-reset-env-btn')?.addEventListener('click', () => {
     void (async () => {
+      if (!canEditAdvanced()) return
+      savingAdvanced = true
+      paintAdvancedPage()
       try {
         const next: ExjinRuntimePrefsShape = {
           ...runtimePrefs,
@@ -450,8 +463,10 @@ function wireAdvancedPage(): void {
       } catch (err) {
         errorMessage = String(err)
         setNotice(`Could not reset weather & time: ${errorMessage}`, true)
+      } finally {
+        savingAdvanced = false
+        paintAdvancedPage()
       }
-      paintAdvancedPage()
     })()
   })
   root.querySelector('#adv-restore-defaults-btn')?.addEventListener('click', () => {
@@ -467,6 +482,10 @@ function paintAdvancedPage(): void {
 }
 
 export async function refreshAdvancedTestState(): Promise<void> {
+  if (prefsLoading || savingAdvanced) return
+  prefsLoading = true
+  errorMessage = ''
+  paintAdvancedPage()
   try {
     const [prefs, tel] = await Promise.all([
       invoke<ExjinRuntimePrefsShape>('exjin_get_runtime_prefs'),
@@ -476,9 +495,12 @@ export async function refreshAdvancedTestState(): Promise<void> {
     prefsLoaded = true
     if (tel) telemetryHint = tel
   } catch (err) {
+    prefsLoaded = false
     errorMessage = String(err)
+  } finally {
+    prefsLoading = false
+    paintAdvancedPage()
   }
-  paintAdvancedPage()
 }
 
 export const advancedTestPage: Page = {
@@ -500,6 +522,8 @@ export function __resetAdvancedTestForTests(): void {
   searchQuery = ''
   runtimePrefs = defaultAdvancedPrefs()
   prefsLoaded = false
+  prefsLoading = false
+  savingAdvanced = false
   telemetryHint = null
   inspectedSettingId = 'frame_pacing_mode'
   inspectedOptionValue = null
