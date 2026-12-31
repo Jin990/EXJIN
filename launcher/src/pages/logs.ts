@@ -285,19 +285,15 @@ function createLogRowElement(line: StoredLogLine, highlights?: RegExp): HTMLDivE
 }
 
 function appendLogs(batch: DiagnosticLogLine[], timestamp: string): void {
-  logBuffer.append(batch, timestamp)
   // Adapted from https://git.gtahub.st/joshdude/PengVIn (GPL-3.0-or-later),
-  // 988fe7da and 92932246. Normalize complete CSI controls once on ingestion
-  // so search, highlighting and copy share identical text even for older hosts.
-  const lines = logBuffer.lines
-  for (let i = Math.max(0, lines.length - batch.length); i < lines.length; i++) {
-    const line = lines[i]
-    if (/[\x1b\x9b]/.test(line.text)) {
-      const suffix = line.text.endsWith(' [truncated]') ? ' [truncated]' : ''
-      const body = line.text.slice(0, line.text.length - suffix.length)
-      line.text = body.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '') + suffix
-    }
-  }
+  // 988fe7da and 92932246. Normalize only the incoming retained lines;
+  // never copy or shift the entire history for each process-log event.
+  logBuffer.append(batch, timestamp, text => {
+    if (!/[\x1b\x9b]/.test(text)) return text
+    const suffix = text.endsWith(' [truncated]') ? ' [truncated]' : ''
+    const body = text.slice(0, text.length - suffix.length)
+    return body.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '') + suffix
+  })
   if (state.tab !== 'Logs' || pendingFrame !== undefined) return
   pendingFrame = requestAnimationFrame(() => {
     pendingFrame = undefined
@@ -314,8 +310,8 @@ function paintLogs(reset: boolean): void {
   const rows = el('log-rows')
   const placeholder = el('log-empty')
   if (!output || !rows || !placeholder) return
-  const { lines, counts, nextIndex } = logBuffer
-  const firstIndex = nextIndex - lines.length
+  const { length, counts, nextIndex } = logBuffer
+  const firstIndex = nextIndex - length
   if (reset) {
     rows.replaceChildren()
     nextToRender = firstIndex
@@ -332,8 +328,8 @@ function paintLogs(reset: boolean): void {
   const search = logSearch(state.logSearch)
   const highlights = search && new RegExp(search, 'giu')
   const fragment = document.createDocumentFragment()
-  for (let i = Math.max(0, nextToRender - firstIndex); i < lines.length; i++) {
-    const line = lines[i]
+  for (let i = Math.max(0, nextToRender - firstIndex); i < length; i++) {
+    const line = logBuffer.at(i)!
     if (matchesLog(line, state.logFilter, search)) fragment.append(createLogRowElement(line, highlights))
   }
   nextToRender = nextIndex
@@ -341,13 +337,13 @@ function paintLogs(reset: boolean): void {
   const empty = !rows.childElementCount
   placeholder.hidden = !empty
   if (empty) {
-    const message = lines.length ? t('No lines match.') : t('No logs yet. Start the game or prepare shaders.')
+    const message = length ? t('No lines match.') : t('No logs yet. Start the game or prepare shaders.')
     if (placeholder.textContent !== message) placeholder.textContent = message
   }
   const copy = el<HTMLButtonElement>('copy-logs-btn')
   if (copy) copy.disabled = empty
   const clear = el<HTMLButtonElement>('clear-logs-btn')
-  if (clear) clear.disabled = !lines.length
+  if (clear) clear.disabled = !length
   if (state.autoScroll) output.scrollTop = output.scrollHeight
   updateJumpButton(output)
 }
