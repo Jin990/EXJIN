@@ -75,7 +75,8 @@ export function renderAdvancedSettingRow(
           `<option value="${escHtml(opt.value)}"${opt.value === requested ? ' selected' : ''}>${escHtml(opt.optionName)}</option>`,
         ).join('')}
       </select>`
-  } else if (setting.controlKind === 'window-frames') {
+  } else if (setting.controlKind === 'window-frames' || setting.controlKind === 'decimal-hour') {
+    const hour = setting.controlKind === 'decimal-hour'
     const hasPreset = setting.options.some(o => o.value === requested)
     controlHtml = `
       <div class="adv-window-wrap">
@@ -83,7 +84,7 @@ export function renderAdvancedSettingRow(
           ${setting.options.map(opt => {
             const active = opt.value === requested
             return `<button type="button" role="radio" class="adv-seg-btn${active ? ' is-selected' : ''}"
-              aria-checked="${active}" tabindex="${active || (!hasPreset && opt.value === '300') ? '0' : '-1'}"
+              aria-checked="${active}" tabindex="${active || (!hasPreset && opt.value === (hour ? '12' : '300')) ? '0' : '-1'}"
               data-adv-setting="${escHtml(setting.id)}" data-adv-value="${escHtml(opt.value)}"
               data-adv-inspect-setting="${escHtml(setting.id)}" data-adv-inspect-option="${escHtml(opt.value)}"
               ${disabled ? 'disabled' : ''}>${escHtml(opt.optionName)}</button>`
@@ -91,12 +92,12 @@ export function renderAdvancedSettingRow(
         </div>
         <div class="adv-custom-num">
           <input type="number" class="input adv-num-input" id="adv-input-${escHtml(setting.id)}"
-            min="30" max="3600" step="10" value="${escHtml(requested)}"
-            aria-label="${escHtml(setting.heading)} custom frames"
+            min="${hour ? 0 : 30}" max="${hour ? 23.999 : 3600}" step="${hour ? 0.001 : 10}" value="${escHtml(requested)}"
+            aria-label="${escHtml(setting.heading)} ${hour ? 'decimal hours' : 'custom frames'}"
             data-adv-number="${escHtml(setting.id)}"
             data-adv-inspect-setting="${escHtml(setting.id)}"
             ${disabled ? 'disabled' : ''}>
-          <span class="adv-unit">frames</span>
+          <span class="adv-unit">${hour ? 'hours' : 'frames'}</span>
         </div>
       </div>`
   }
