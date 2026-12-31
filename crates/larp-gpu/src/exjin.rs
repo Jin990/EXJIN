@@ -30,6 +30,7 @@
 //! original shaders completely unchanged.
 
 pub mod cadence;
+pub mod lighting_variant;
 pub mod memory_policy;
 pub mod pacing;
 pub mod pulse;
@@ -40,9 +41,10 @@ pub mod stream;
 pub mod stream_diag;
 pub mod telemetry;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use cadence::{
     CadenceReport, CadenceSample, CadenceTracker, DEFAULT_SPAN_CAP, DoubleBufferedSpanQueue,
@@ -60,7 +62,7 @@ pub use pacing::{
 };
 pub use pulse::{PulseMsg, PulseProcessor, PulseProducer, PulseReport, pulse_channel};
 pub use reserve::{AdaptiveReserve, FgBackend, FgState, OutputExtent, ReserveDecision, VramSnapshot};
-pub use schema::{ControllerMode, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
+pub use schema::{ControllerMode, SettingAckState, TELEMETRY_SCHEMA_VERSION, TelemetrySnapshotV1};
 pub use shader_mgr::{CacheHealthTracker, CacheIdentity, CompatVerdict, CompilePriority, CompileScheduler, EntryHealth};
 pub use stream::{
     DeadlineBatch, DeadlineClass, DeadlineRequest, FrameBudget, MAX_RT_BEFORE_AGED,
@@ -82,6 +84,31 @@ fn parse_bool_opt_in(raw: Option<&str>) -> bool {
 
 fn parse_bool_default_on(raw: Option<&str>) -> bool {
     !raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn parse_bool_explicit(raw: Option<&str>) -> Option<bool> {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes" | "observe") => Some(true),
+        Some("0" | "off" | "false" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+/// Resolves telemetry emission independently from `EXJIN_MODE` policy authority:
+/// - Explicit `EXJIN_TELEMETRY=0|off|false|no` disables log emission even when
+///   `EXJIN_MODE=observe|experimental` runs background controllers.
+/// - Explicit `EXJIN_TELEMETRY=1|on|true|yes` enables telemetry even when
+///   `EXJIN_MODE=off` (policy stays strictly `Off`).
+/// - Unset/unrecognized `EXJIN_TELEMETRY` preserves legacy coupling to `controller_mode()`.
+fn resolve_telemetry_enabled(
+    explicit_telemetry: Option<&str>,
+    explicit_mode: Option<&str>,
+    legacy_policy: Option<&str>,
+) -> bool {
+    if let Some(flag) = parse_bool_explicit(explicit_telemetry) {
+        return flag;
+    }
+    resolve_controller_mode(explicit_mode, explicit_telemetry, legacy_policy) != ControllerMode::Off
 }
 
 fn parse_report_frames(raw: Option<&str>) -> u64 {
@@ -130,9 +157,37 @@ pub fn controller_mode() -> ControllerMode {
     ))
 }
 
-/// Whether opt-in per-session telemetry collection is active.
+/// Whether opt-in per-session telemetry emission is active (independent of policy authority).
 pub fn telemetry_enabled() -> bool {
-    controller_mode() != ControllerMode::Off
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| resolve_telemetry_enabled(
+        std::env::var("EXJIN_TELEMETRY").ok().as_deref(),
+        std::env::var("EXJIN_MODE").ok().as_deref(),
+        std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref(),
+    ))
+}
+
+/// Whether the async `exjin-pulse` loop should accept frames and run registered providers.
+/// True when either telemetry emission **or** a non-`Off` `EXJIN_MODE` controller is active.
+pub fn pulse_active() -> bool {
+    telemetry_enabled() || controller_mode() != ControllerMode::Off
+}
+
+/// Build fingerprint embedded at compile time via `VODKA_BUILD_ID` (`"unknown"` when unset).
+pub fn build_fingerprint() -> &'static str {
+    option_env!("VODKA_BUILD_ID").filter(|s| !s.is_empty()).unwrap_or("unknown")
+}
+
+/// Unique per-process session identifier (`sess-<pid>-<unix_ms>`).
+pub fn session_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        format!("sess-{}-{ms}", std::process::id())
+    }).as_str()
 }
 
 /// Whether zero-wait list-level GPU execution timestamps are active
@@ -458,8 +513,47 @@ pub fn register_process_memory_provider(provider: HostMemoryFn) {
 /// Registers a bounded, lock-safe read-pool trim callback returning the number
 /// of idle blocks actually released (`0` on contention or no work). Invoked only
 /// in `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals pressure.
+/// Distinguishes asynchronously queued heap offers from synchronously completed releases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReclaimCounts {
+    /// Idle card/PC heaps offered to the async release queue (not yet freed).
+    pub queued: usize,
+    /// Scratch arenas/buffers actually dropped immediately on the Pulse thread.
+    pub released: usize,
+}
+
+static RELEASE_EMPTY_HEAPS_FN: OnceLock<fn()> = OnceLock::new();
+static RELEASE_EMPTY_HEAPS_COUNTED_FN: OnceLock<fn() -> usize> = OnceLock::new();
+static RELEASE_EMPTY_HEAPS_SPLIT_FN: OnceLock<fn() -> ReclaimCounts> = OnceLock::new();
+static SHARED_VRAM_FN: OnceLock<fn() -> Option<u32>> = OnceLock::new();
+
 pub fn register_trim_read_pool(trim_fn: fn() -> usize) {
     let _ = TRIM_READ_POOL_FN.set(trim_fn);
+}
+
+/// Registers the idle/empty-heap and scratch reclamation hook
+/// (`heaps::try_trim_idle_card_spare` + `heaps::offer_idle_pc_spares` + `detile_gpu::try_trim_idle`),
+/// invoked only in `EXJIN_MODE=experimental` when [`MemoryPolicyController`] signals pressure.
+pub fn register_release_empty_heaps(release_fn: fn()) {
+    let _ = RELEASE_EMPTY_HEAPS_FN.set(release_fn);
+}
+
+/// Counted variant of [`register_release_empty_heaps`]: returns the number of
+/// idle heaps/arenas actually offered or released (`0` on contention or no work)
+/// so telemetry never reports `"empty_heaps_released"` when nothing was freed.
+pub fn register_release_empty_heaps_counted(release_fn: fn() -> usize) {
+    let _ = RELEASE_EMPTY_HEAPS_COUNTED_FN.set(release_fn);
+}
+
+/// Split variant distinguishing async queued heap releases (`empty_heaps_queued`)
+/// from completed immediate buffer drops (`scratch_arenas_released`).
+pub fn register_release_empty_heaps_split(release_fn: fn() -> ReclaimCounts) {
+    let _ = RELEASE_EMPTY_HEAPS_SPLIT_FN.set(release_fn);
+}
+
+/// Registers the lock-free DXGI `NON_LOCAL` (shared GPU memory) usage provider (MiB).
+pub fn register_shared_vram_provider(provider: fn() -> Option<u32>) {
+    let _ = SHARED_VRAM_FN.set(provider);
 }
 
 /// Optional queue timestamp frequency lookup (`queue: 0 = graphics, 1 = compute`).
@@ -656,6 +750,68 @@ static RESERVE_CTRL: OnceLock<Mutex<(AdaptiveReserve, PublishedReserve)>> = Once
 static STREAM_CAP: AtomicU32 = AtomicU32::new(0);
 static COORD_UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COORD_PC_HEAP_MB: AtomicU32 = AtomicU32::new(u32::MAX);
+static COORD_ALLOW_PRELOAD: AtomicBool = AtomicBool::new(true);
+
+const MAX_SETTINGS_ACKS: usize = 64;
+static SETTINGS_ACKS: OnceLock<Mutex<BTreeMap<&'static str, String>>> = OnceLock::new();
+static SETTINGS_ACK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn sanitize_ack_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take(32)
+        .collect()
+}
+
+/// Records an actual runtime-applied setting value with an explicit [`SettingAckState`].
+/// Wire format is `"<value>@<state>"` (`received|applied|pending_reset|pending_restart|unsupported`).
+/// Bounded to `MAX_SETTINGS_ACKS` keys; never called on hot rendering paths.
+pub fn record_setting_ack_state(key: &'static str, value: impl AsRef<str>, state: SettingAckState) {
+    let clean = sanitize_ack_value(value.as_ref());
+    if clean.is_empty() {
+        return;
+    }
+    let tagged = format!("{clean}@{}", state.as_str());
+    let map = SETTINGS_ACKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if guard.contains_key(key) || guard.len() < MAX_SETTINGS_ACKS {
+            if guard.get(key).map(String::as_str) != Some(tagged.as_str()) {
+                guard.insert(key, tagged);
+                SETTINGS_ACK_SEQ.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Monotonic sequence counter bumped on every distinct `settings_ack` change.
+pub fn settings_ack_seq() -> u64 {
+    SETTINGS_ACK_SEQ.load(Ordering::Relaxed)
+}
+
+/// Records a runtime setting acknowledgment as [`SettingAckState::Applied`].
+pub fn record_setting_ack(key: &'static str, value: impl AsRef<str>) {
+    record_setting_ack_state(key, value, SettingAckState::Applied);
+}
+
+/// Returns deterministic sorted `(key, value)` pairs of runtime-acknowledged settings.
+pub fn settings_acks_snapshot() -> Vec<(String, String)> {
+    let Some(map) = SETTINGS_ACKS.get() else {
+        return Vec::new();
+    };
+    map.try_lock()
+        .map(|g| g.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
+fn record_runtime_env_acks(ctrl_mode: ControllerMode, mode: PolicyMode, emit_telemetry: bool, report_every: u64) {
+    record_setting_ack("controller_mode", ctrl_mode.as_str());
+    record_setting_ack("policy_mode", match mode { PolicyMode::Off => "off", PolicyMode::Observe => "observe", PolicyMode::Advisory => "advisory" });
+    record_setting_ack("telemetry_active", if emit_telemetry { "true" } else { "false" });
+    record_setting_ack("frame_pacing_mode", frame_pacing_mode().as_str());
+    record_setting_ack("stream_policy", stream_policy_mode().as_str());
+    record_setting_ack("telemetry_window", report_every.to_string());
+    record_setting_ack("gpu_timestamps", if gpu_exec_enabled() { "on" } else { "off" });
+}
 static LAST_PULSE_OVERHEAD_US: AtomicU64 = AtomicU64::new(0);
 static PULSE_DROPPED: AtomicU64 = AtomicU64::new(0);
 static DEMAND_PSO_STALLS: AtomicU64 = AtomicU64::new(0);
@@ -827,14 +983,26 @@ fn publish_budget_overrides(
     mode: ControllerMode,
     spares: Option<usize>,
     pc_heap_mb: Option<u32>,
+    allow_preload: bool,
 ) {
     if mode == ControllerMode::Experimental {
         COORD_UPLOAD_SPARES.store(spares.unwrap_or(usize::MAX), Ordering::Relaxed);
         COORD_PC_HEAP_MB.store(pc_heap_mb.unwrap_or(u32::MAX), Ordering::Relaxed);
+        COORD_ALLOW_PRELOAD.store(allow_preload, Ordering::Relaxed);
     } else {
         COORD_UPLOAD_SPARES.store(usize::MAX, Ordering::Relaxed);
         COORD_PC_HEAP_MB.store(u32::MAX, Ordering::Relaxed);
+        COORD_ALLOW_PRELOAD.store(true, Ordering::Relaxed);
     }
+}
+
+/// Returns whether speculative background preloads are allowed under the active
+/// `ResourceBudgetCoordinator` plan (`true` in `Off`/`Observe` or when RAM telemetry is healthy/unknown).
+pub fn experimental_preload_allowed() -> bool {
+    if controller_mode() != ControllerMode::Experimental {
+        return true;
+    }
+    COORD_ALLOW_PRELOAD.load(Ordering::Relaxed)
 }
 
 /// Returns active experimental `(upload_spares_cap, pc_heap_mb_cap)` from
@@ -877,6 +1045,47 @@ pub fn shader_preload_allowed(ram_free_mb: Option<u32>, presentation_busy: bool)
     sched.next_job(ram_free_mb, presentation_busy).is_some()
 }
 
+const RECLAIM_COOLDOWN: Duration = Duration::from_secs(2);
+
+fn reclaim_cooldown_ready(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|prev| now.saturating_duration_since(prev) >= RECLAIM_COOLDOWN)
+}
+
+fn smooth_frame_p50_us(prev: Option<f64>, sample_us: u32) -> f64 {
+    let x = f64::from(sample_us);
+    match prev {
+        None => x,
+        Some(p) => {
+            // Brake quickly on slowdown, recover gradually when frames speed up.
+            let alpha = if x > p { 0.5 } else { 0.25 };
+            p + alpha * (x - p)
+        }
+    }
+}
+
+fn should_release_empty_heaps(
+    mode: ControllerMode,
+    action: MemoryAction,
+    ram_free_mb: Option<u32>,
+    commit_free_mb: Option<u32>,
+) -> bool {
+    if mode != ControllerMode::Experimental {
+        return false;
+    }
+    if matches!(
+        action,
+        MemoryAction::ReleaseEmptyHeaps
+            | MemoryAction::ReclaimCompletedUploads
+            | MemoryAction::TrimTempUploads
+            | MemoryAction::PausePreloads
+    ) {
+        return true;
+    }
+    let ram_low = ram_free_mb.is_some_and(|free| free < memory_policy::DEFAULT_RAM_FLOOR_MB);
+    let commit_low = commit_free_mb.is_some_and(|free| free < memory_policy::DEFAULT_COMMIT_FLOOR_MB);
+    ram_low || commit_low
+}
+
 fn should_trim_read_pool(
     mode: ControllerMode,
     action: MemoryAction,
@@ -889,6 +1098,7 @@ fn should_trim_read_pool(
     if matches!(
         action,
         MemoryAction::ReclaimCompletedUploads
+            | MemoryAction::ReleaseEmptyHeaps
             | MemoryAction::TrimTempUploads
             | MemoryAction::PausePreloads
     ) {
@@ -906,7 +1116,9 @@ fn pulse_producer() -> &'static PulseProducer {
         let topo = detect_cpu_topology();
         let mode = policy_mode();
         let ctrl_mode = controller_mode();
+        let emit_telemetry = telemetry_enabled();
         let report_every = report_every_frames();
+        record_runtime_env_acks(ctrl_mode, mode, emit_telemetry, report_every);
         let _ = std::thread::Builder::new()
             .name("exjin-pulse".into())
             .spawn(move || {
@@ -919,6 +1131,8 @@ fn pulse_producer() -> &'static PulseProducer {
                 let mut last_proc: (Option<u32>, Option<u32>) = (None, None);
                 let mut queue_hz: [u64; 2] = [0; 2];
                 let mut last_mem_at: Option<Instant> = None;
+                let mut last_reclaim_at: Option<Instant> = None;
+                let mut smoothed_p50_us: Option<f64> = None;
                 let mut last_warmup = false;
                 let mem_interval = ram_sample_interval();
 
@@ -1057,10 +1271,13 @@ fn pulse_producer() -> &'static PulseProducer {
                         let window_elapsed_ms = ((report.summary.mean_us * window_frames as f64) / 1_000.0)
                             .max(0.0)
                             .min(u64::MAX as f64) as u64;
+                        let shared_used_mb = res
+                            .shared_used_mb
+                            .or_else(|| SHARED_VRAM_FN.get().and_then(|f| f()));
                         let mem_action = mem_ctrl.step_with_optional_vram(
                             adapter_vram.used_mb,
                             adapter_vram.budget_mb,
-                            res.shared_used_mb,
+                            shared_used_mb,
                             MemorySample {
                                 fg_reserve_mb: res.decision.net_reserve_mb,
                                 ram_free_mb: report.summary.ram_free_mb_min,
@@ -1074,7 +1291,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             vram_budget_mb: adapter_vram.budget_mb,
                             vram_used_mb: adapter_vram.used_mb,
                             shared_budget_mb: None,
-                            shared_used_mb: res.shared_used_mb,
+                            shared_used_mb,
                             fg_net_reserve_mb: res.decision.net_reserve_mb,
                             ram_free_mb: report.summary.ram_free_mb_min,
                             commit_free_mb: report.summary.commit_free_mb_min,
@@ -1084,8 +1301,11 @@ fn pulse_producer() -> &'static PulseProducer {
                             ctrl_mode,
                             budget_plan.recommended_upload_spares,
                             budget_plan.recommended_pc_heap_mb,
+                            budget_plan.allow_speculative_preload,
                         );
-                        let stream_budget = stream_ctrl.adapt_budget(report.summary.p50_us, false);
+                        let sm = smooth_frame_p50_us(smoothed_p50_us, report.summary.p50_us);
+                        smoothed_p50_us = Some(sm);
+                        let stream_budget = stream_ctrl.adapt_budget(sm.round().max(0.0) as u32, false);
                         STREAM_CAP.store(stream_budget.max_uploads as u32, Ordering::Relaxed);
 
                         let fp_mode = frame_pacing_mode();
@@ -1139,15 +1359,43 @@ fn pulse_producer() -> &'static PulseProducer {
                             if budget_plan.pressure.is_some() {
                                 actions.push("budget_coordinator_active".to_owned());
                             }
-                            if should_trim_read_pool(
+                            let want_trim = should_trim_read_pool(
                                 ctrl_mode,
                                 mem_action,
                                 report.summary.ram_free_mb_min,
                                 report.summary.commit_free_mb_min,
-                            ) && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
-                            {
-                                if trim_fn() > 0 {
+                            );
+                            let want_release = should_release_empty_heaps(
+                                ctrl_mode,
+                                mem_action,
+                                report.summary.ram_free_mb_min,
+                                report.summary.commit_free_mb_min,
+                            );
+                            if (want_trim || want_release) && reclaim_cooldown_ready(last_reclaim_at, t0) {
+                                last_reclaim_at = Some(t0);
+                                if want_trim
+                                    && let Some(trim_fn) = TRIM_READ_POOL_FN.get()
+                                    && trim_fn() > 0
+                                {
                                     actions.push("read_pool_trimmed".to_owned());
+                                }
+                                if want_release {
+                                    if let Some(release_split) = RELEASE_EMPTY_HEAPS_SPLIT_FN.get() {
+                                        let counts = release_split();
+                                        if counts.queued > 0 {
+                                            actions.push("empty_heaps_queued".to_owned());
+                                        }
+                                        if counts.released > 0 {
+                                            actions.push("scratch_arenas_released".to_owned());
+                                        }
+                                    } else if let Some(release_counted) = RELEASE_EMPTY_HEAPS_COUNTED_FN.get() {
+                                        if release_counted() > 0 {
+                                            actions.push("empty_heaps_released".to_owned());
+                                        }
+                                    } else if let Some(release_fn) = RELEASE_EMPTY_HEAPS_FN.get() {
+                                        release_fn();
+                                        actions.push("empty_heaps_released".to_owned());
+                                    }
                                 }
                             }
                         }
@@ -1195,7 +1443,7 @@ fn pulse_producer() -> &'static PulseProducer {
                             // Legacy keys retained for FK parser compatibility: reflect title texture pool.
                             vram_peak_mb: report.summary.vram_used_mb_peak,
                             vram_budget_min_mb: report.summary.vram_budget_mb_min,
-                            shared_gpu_mem_mb: res.shared_used_mb,
+                            shared_gpu_mem_mb: shared_used_mb,
                             fg_backend: res.backend,
                             fg_effective_multiplier: mult,
                             fg_reserve_mb: (res.decision.net_reserve_mb > 0 || res.backend != "none")
@@ -1247,7 +1495,16 @@ fn pulse_producer() -> &'static PulseProducer {
                             flow_spike_active,
                             flow_owner,
                             xefg_telemetry_drops: xefg_delta.map(|d| d.contention_drops),
+                            telemetry_active: emit_telemetry,
+                            policy_mode: match mode { PolicyMode::Off => "off", PolicyMode::Observe => "observe", PolicyMode::Advisory => "advisory" },
+                            build_fingerprint: build_fingerprint(),
+                            session_id: session_id(),
+                            settings_ack: settings_acks_snapshot(),
+                            settings_ack_seq: settings_ack_seq(),
                         };
+                        if !emit_telemetry {
+                            continue;
+                        }
                         let (demand_pso_stalls, demand_pso_max_ms) = demand_pso_stall_stats();
                         let (preload_ram_skipped, preload_ram_recoveries, _) = preload_ram_stats();
                         let streaming = stream_snap.to_log_line();
@@ -1277,7 +1534,7 @@ fn pulse_producer() -> &'static PulseProducer {
 /// Sorting, percentile computation, OS RAM/commit polling, bottleneck
 /// classification, and logging all execute off the presentation-critical thread.
 pub fn record_frame(sample: FrameSample) {
-    if !telemetry_enabled() {
+    if !pulse_active() {
         return;
     }
     if !pulse_producer().try_send_frame(sample) {
@@ -1598,5 +1855,74 @@ mod tests {
         assert_eq!(frame_pacing_owner(), "reflex_limit");
         record_frame_pacing_owner(LimiterOwner::EngineFlipPacer);
         assert_eq!(frame_pacing_owner(), "engine_flip_pacer");
+    }
+
+    #[test]
+    fn telemetry_and_policy_authority_are_independent() {
+        // Explicit EXJIN_TELEMETRY=0 turns telemetry off even in experimental/observe modes.
+        assert!(!resolve_telemetry_enabled(Some("0"), Some("experimental"), None));
+        assert!(!resolve_telemetry_enabled(Some("off"), Some("observe"), None));
+        // Explicit EXJIN_TELEMETRY=1 turns telemetry on even when EXJIN_MODE=off.
+        assert!(resolve_telemetry_enabled(Some("1"), Some("off"), None));
+        // Unset EXJIN_TELEMETRY preserves legacy coupling to EXJIN_MODE.
+        assert!(!resolve_telemetry_enabled(None, Some("off"), None));
+        assert!(resolve_telemetry_enabled(None, Some("observe"), None));
+        assert!(resolve_telemetry_enabled(None, Some("experimental"), None));
+        assert!(!resolve_telemetry_enabled(None, None, None));
+        assert!(resolve_telemetry_enabled(None, None, Some("advisory")));
+    }
+
+    #[test]
+    fn settings_acks_session_id_and_release_empty_heaps_trim() {
+        assert!(session_id().starts_with("sess-"));
+        assert!(!build_fingerprint().is_empty());
+        record_setting_ack("frame_pacing", "off;inject=1");
+        record_setting_ack_state("stream_policy", "deadline", SettingAckState::Applied);
+        record_setting_ack_state("upscaler", "1", SettingAckState::PendingReset);
+        record_setting_ack_state("texture_sharpness", "2", SettingAckState::PendingRestart);
+        record_setting_ack_state("rain_fix", "1", SettingAckState::Unsupported);
+        record_setting_ack_state("draw_scale", "0.8", SettingAckState::Received);
+        let acks = settings_acks_snapshot();
+        let find = |key: &str| acks.iter().find(|(k, _)| k == key).unwrap().1.as_str();
+        assert_eq!(find("frame_pacing"), "offinject1@applied");
+        assert_eq!(find("stream_policy"), "deadline@applied");
+        assert_eq!(find("upscaler"), "1@pending_reset");
+        assert_eq!(find("texture_sharpness"), "2@pending_restart");
+        assert_eq!(find("rain_fix"), "1@unsupported");
+        assert_eq!(find("draw_scale"), "0.8@received");
+        // Strict Off / Observe non-mutation proof for every reclamation gate.
+        for non_exp in [ControllerMode::Off, ControllerMode::Observe] {
+            assert!(!should_trim_read_pool(non_exp, MemoryAction::ReleaseEmptyHeaps, Some(256), Some(256)));
+            assert!(!should_release_empty_heaps(non_exp, MemoryAction::ReleaseEmptyHeaps, Some(256), Some(256)));
+            assert_eq!(budget_overrides_for_mode(non_exp, 2, 32), (None, None));
+        }
+        assert!(should_trim_read_pool(ControllerMode::Experimental, MemoryAction::ReleaseEmptyHeaps, None, None));
+        assert!(should_release_empty_heaps(ControllerMode::Experimental, MemoryAction::ReleaseEmptyHeaps, None, None));
+        // Written and Effective states plus monotonic seq on distinct updates.
+        let seq0 = settings_ack_seq();
+        record_setting_ack_state("vsync", "1", SettingAckState::Written);
+        let seq1 = settings_ack_seq();
+        assert!(seq1 > seq0);
+        record_setting_ack_state("vsync", "1", SettingAckState::Written);
+        assert_eq!(settings_ack_seq(), seq1, "unchanged ack must not bump seq");
+        record_setting_ack_state("vsync", "1", SettingAckState::Effective);
+        assert!(settings_ack_seq() > seq1);
+        let acks2 = settings_acks_snapshot();
+        assert!(acks2.iter().any(|(k, v)| k == "vsync" && v == "1@effective"));
+    }
+
+    #[test]
+    fn reclaim_cooldown_and_stream_ewma_prevent_thrashing() {
+        let t0 = Instant::now();
+        assert!(reclaim_cooldown_ready(None, t0));
+        assert!(!reclaim_cooldown_ready(Some(t0), t0 + Duration::from_millis(500)));
+        assert!(reclaim_cooldown_ready(Some(t0), t0 + RECLAIM_COOLDOWN));
+        // Asymmetric EWMA brakes faster on slow frames than it recovers on fast frames.
+        let base = smooth_frame_p50_us(None, 20_000);
+        assert_eq!(base, 20_000.0);
+        let slowed = smooth_frame_p50_us(Some(base), 60_000);
+        assert_eq!(slowed, 40_000.0); // alpha = 0.5
+        let recovered = smooth_frame_p50_us(Some(slowed), 20_000);
+        assert_eq!(recovered, 35_000.0); // alpha = 0.25
     }
 }

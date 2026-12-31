@@ -207,6 +207,66 @@ pub(crate) fn trim_idle() {
     drop(dropped);
 }
 
+const OVER_BUDGET_IDLE_MS: u64 = 1_000;
+
+/// Non-blocking variant for background `exjin-pulse` reclamation: returns
+/// immediately on lock contention and requires at least `OVER_BUDGET_IDLE_MS`
+/// of idleness even when over budget to prevent drop/reallocate thrashing.
+pub(crate) fn try_trim_idle() -> usize {
+    let figures = crate::cardmem::figures();
+    let over_budget = figures.is_some_and(|f| f.over_budget());
+    let limit = current_arena_limit();
+    let (keep, idle_ms) = if over_budget {
+        (0, OVER_BUDGET_IDLE_MS)
+    } else {
+        (1, SCRATCH_IDLE_MS)
+    };
+    let dropped = try_trim_idle_in(&SCRATCH, crate::host::now_ms(), limit, keep, idle_ms);
+    let count = dropped.len();
+    drop(dropped);
+    count
+}
+
+fn try_trim_idle_in<T>(
+    scratch: &Mutex<ScratchPool<T>>,
+    now_ms: u64,
+    limit: usize,
+    keep: usize,
+    idle_ms: u64,
+) -> Vec<Arc<Scratch<T>>> {
+    let mut dropped = Vec::new();
+    let mut pool = match scratch.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return dropped,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+    };
+    let mut kept_idle = 0usize;
+    let mut total_remaining = pool.arenas.len();
+    let stamp = now_ms.max(1);
+    pool.arenas.retain(|arena| {
+        if Arc::strong_count(arena) > 1 {
+            arena.idle_since.store(0, Ordering::Relaxed);
+            return true;
+        }
+        let since = arena.idle_since.load(Ordering::Relaxed);
+        if since == 0 {
+            arena.idle_since.store(stamp, Ordering::Relaxed);
+            kept_idle += 1;
+            return true;
+        }
+        let over_limit = total_remaining > limit;
+        let expired = stamp.saturating_sub(since) >= idle_ms;
+        if expired && (keep == 0 || over_limit || kept_idle >= keep) {
+            total_remaining -= 1;
+            dropped.push(arena.clone());
+            return false;
+        }
+        kept_idle += 1;
+        true
+    });
+    dropped
+}
+
 fn trim_idle_in<T>(
     scratch: &Mutex<ScratchPool<T>>,
     now_ms: u64,
@@ -304,7 +364,11 @@ fn make_scratch(size: u64) -> Option<ID3D12Resource> {
 /// Call after gameplay host initialization. A full-size reservation cannot
 /// consume space in an active arena. Dropping it leaves the whole arena idle.
 pub(crate) fn prewarm() {
-    if !enabled() || crate::cardmem::figures().is_some_and(|f| f.over_budget()) || pass().is_none() {
+    if !enabled()
+        || !crate::exjin::experimental_preload_allowed()
+        || crate::cardmem::figures().is_some_and(|f| f.over_budget())
+        || pass().is_none()
+    {
         return;
     }
     drop(output_buffer_in(&SCRATCH, SCRATCH_BYTES, crate::frame::current(), 1, make_scratch));
@@ -855,6 +919,28 @@ mod tests {
         assert_eq!(pool.lock().unwrap().arenas.len(), 1);
         // Over-budget (keep=0) drops even the warm arena immediately.
         let dropped = trim_idle_in(&pool, 2_000 + SCRATCH_IDLE_MS, 1, 0, SCRATCH_IDLE_MS);
+        assert_eq!(dropped.len(), 1);
+        assert!(pool.lock().unwrap().arenas.is_empty());
+    }
+
+    #[test]
+    fn try_trim_idle_respects_contention_and_idle_floor() {
+        let pool = Mutex::new(ScratchPool::new());
+        let a = output_buffer_in(&pool, SCRATCH_BYTES, 1, 2, Some).unwrap();
+        drop(a);
+        // Contended lock must return immediately without dropping or blocking.
+        {
+            let _held = pool.lock().unwrap();
+            assert!(try_trim_idle_in(&pool, 1_000, 1, 0, OVER_BUDGET_IDLE_MS).is_empty());
+        }
+        // First uncontended tick stamps idle_since without dropping even when keep=0.
+        assert!(try_trim_idle_in(&pool, 1_000, 1, 0, OVER_BUDGET_IDLE_MS).is_empty());
+        assert_eq!(pool.lock().unwrap().arenas.len(), 1);
+        // Before OVER_BUDGET_IDLE_MS elapses, arena stays retained (no thrashing).
+        assert!(try_trim_idle_in(&pool, 1_000 + OVER_BUDGET_IDLE_MS - 1, 1, 0, OVER_BUDGET_IDLE_MS).is_empty());
+        assert_eq!(pool.lock().unwrap().arenas.len(), 1);
+        // Once OVER_BUDGET_IDLE_MS elapses, over-budget arena is safely released.
+        let dropped = try_trim_idle_in(&pool, 1_000 + OVER_BUDGET_IDLE_MS, 1, 0, OVER_BUDGET_IDLE_MS);
         assert_eq!(dropped.len(), 1);
         assert!(pool.lock().unwrap().arenas.is_empty());
     }

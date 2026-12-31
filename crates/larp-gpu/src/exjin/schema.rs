@@ -168,6 +168,54 @@ pub struct TelemetrySnapshotV1 {
     pub flow_owner: &'static str,
     /// XeSS FG telemetry events dropped due to `try_lock()` contention.
     pub xefg_telemetry_drops: Option<u64>,
+    // v0.1.15 independent authority, session identity & runtime setting acks (additive).
+    /// Whether telemetry snapshot emission is explicitly active (independent of `controller_mode`).
+    pub telemetry_active: bool,
+    /// Effective scheduling policy mode (`off|observe|advisory`).
+    pub policy_mode: &'static str,
+    /// Build identifier from `VODKA_BUILD_ID` (`"unknown"` when unset at compile time).
+    pub build_fingerprint: &'static str,
+    /// Unique per-process session identifier (`sess-<pid>-<unix_ms>`).
+    pub session_id: &'static str,
+    /// Actual runtime-acknowledged key/value pairs recorded on startup and live apply.
+    pub settings_ack: Vec<(String, String)>,
+    /// Monotonic sequence counter incremented on every `settings_ack` update so
+    /// stale or unchanged snapshots cannot be mistaken for new confirmations.
+    pub settings_ack_seq: u64,
+}
+
+/// Lifecycle state for per-setting runtime acknowledgments.
+/// Never asserts that a setting is visually effective merely because it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingAckState {
+    /// Parsed/received by the runtime, not yet written to its consumer.
+    Received,
+    /// Written to the live target/config block (not yet proven visually effective).
+    Written,
+    /// Applied to an immutable startup `OnceLock` or verified non-visual runtime flag.
+    Applied,
+    /// Independently verified effective by the active runtime subsystem.
+    Effective,
+    /// Changed live after startup; requires a renderer/frame reset to take effect.
+    PendingReset,
+    /// Changed live after startup; requires restarting the process to take effect.
+    PendingRestart,
+    /// No active/available runtime consumer or required build hook on this binary.
+    Unsupported,
+}
+
+impl SettingAckState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Received => "received",
+            Self::Written => "written",
+            Self::Applied => "applied",
+            Self::Effective => "effective",
+            Self::PendingReset => "pending_reset",
+            Self::PendingRestart => "pending_restart",
+            Self::Unsupported => "unsupported",
+        }
+    }
 }
 
 fn fmt_opt_u32(v: Option<u32>) -> String {
@@ -272,7 +320,8 @@ impl TelemetrySnapshotV1 {
              phase={} title_pool_used_mb={} title_pool_budget_mb={} gpu_exec_out_of_window_spans={} \
              presented_fps={} xefg_invalid_status={} xefg_shown_valid_presents={} \
              stream_read_avg_ms={} stream_q_oldest_ms={} stream_late_resources={} stream_missing_resources={} \
-             flow_deadline_ms={} flow_spike_active={} flow_owner={} xefg_telemetry_drops={}",
+             flow_deadline_ms={} flow_spike_active={} flow_owner={} xefg_telemetry_drops={} \
+             telemetry_active={} policy_mode={} build_fingerprint={} session_id={} settings_ack={} settings_ack_seq={}",
             self.schema_version,
             self.controller_mode.as_str(),
             self.frames,
@@ -363,6 +412,20 @@ impl TelemetrySnapshotV1 {
             fmt_opt_bool(self.flow_spike_active),
             flow_owner,
             fmt_opt_u64(self.xefg_telemetry_drops),
+            self.telemetry_active,
+            if self.policy_mode.is_empty() { "off" } else { self.policy_mode },
+            if self.build_fingerprint.is_empty() { "unknown" } else { self.build_fingerprint },
+            if self.session_id.is_empty() { "unknown" } else { self.session_id },
+            if self.settings_ack.is_empty() {
+                "none".to_owned()
+            } else {
+                self.settings_ack
+                    .iter()
+                    .map(|(k, v)| format!("{k}:{v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            },
+            self.settings_ack_seq,
         )
     }
 
@@ -376,13 +439,22 @@ impl TelemetrySnapshotV1 {
         let spike_cause = if self.dominant_spike_cause.is_empty() { "unknown" } else { self.dominant_spike_cause };
         let fp_mode = if self.frame_pacing_mode.is_empty() { "default" } else { self.frame_pacing_mode };
         let fp_eff = if self.frame_pacing_effective.is_empty() { "baseline" } else { self.frame_pacing_effective };
+        let policy_mode = if self.policy_mode.is_empty() { "off" } else { self.policy_mode };
+        let build_fp = if self.build_fingerprint.is_empty() { "unknown" } else { self.build_fingerprint };
+        let session_id = if self.session_id.is_empty() { "unknown" } else { self.session_id };
+        let ack_json = self
+            .settings_ack
+            .iter()
+            .map(|(k, v)| format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)))
+            .collect::<Vec<_>>()
+            .join(",");
         let actions: Vec<String> = self
             .applied_actions
             .iter()
             .map(|a| format!("\"{}\"", json_escape(a)))
             .collect();
         format!(
-            "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"phase\":\"{}\",\"frames\":{},\
+            "{{\"schema_version\":{},\"controller_mode\":\"{}\",\"policy_mode\":\"{}\",\"telemetry_active\":{},\"build_fingerprint\":\"{}\",\"session_id\":\"{}\",\"phase\":\"{}\",\"frames\":{},\
              \"window_id\":{},\"window_samples\":{},\"window_start_frame\":{},\
              \"window_end_frame\":{},\"window_mode\":\"{}\",\"warmup\":{},\
              \"native_fps\":{:.2},\"generated_fps\":{},\"displayed_fps\":{},\"presented_fps\":{},\
@@ -413,9 +485,13 @@ impl TelemetrySnapshotV1 {
              \"process_working_set_mb\":{},\"process_commit_mb\":{},\
              \"pressure_max\":{},\"raises\":{},\"recoveries\":{},\
              \"frame_pacing_mode\":\"{}\",\"frame_pacing_effective\":\"{}\",\
-             \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}]}}",
+             \"dropped_samples\":{},\"pulse_overhead_us\":{},\"applied_actions\":[{}],\"settings_ack\":{{{}}},\"settings_ack_seq\":{}}}",
             self.schema_version,
             self.controller_mode.as_str(),
+            json_escape(policy_mode),
+            self.telemetry_active,
+            json_escape(build_fp),
+            json_escape(session_id),
             json_escape(phase),
             self.frames,
             self.window_id,
@@ -504,6 +580,8 @@ impl TelemetrySnapshotV1 {
             self.dropped_samples,
             self.pulse_overhead_us,
             actions.join(","),
+            ack_json,
+            self.settings_ack_seq,
         )
     }
 }
@@ -564,12 +642,24 @@ mod tests {
             gpu_exec_coverage_pct: Some(100.0),
             frame_pacing_mode: "adaptive",
             frame_pacing_effective: "adaptive_hold_yielded",
+            telemetry_active: true,
+            policy_mode: "observe",
+            build_fingerprint: "abc1234",
+            session_id: "sess-42-1000",
+            settings_ack: vec![("frame_pacing".into(), "1@written".into()), ("stream_policy".into(), "deadline@applied".into())],
+            settings_ack_seq: 7,
             ..TelemetrySnapshotV1::default()
         };
         let line = s.to_log_line();
         for required in [
             "schema_version=1",
             "controller_mode=observe",
+            "telemetry_active=true",
+            "policy_mode=observe",
+            "build_fingerprint=abc1234",
+            "session_id=sess-42-1000",
+            "settings_ack=frame_pacing:1@written,stream_policy:deadline@applied",
+            "settings_ack_seq=7",
             "real_fps=20.0",
             "generated_fps=20.0",
             "displayed_fps=40.0",
@@ -636,6 +726,8 @@ mod tests {
         assert!(json.contains("\"process_working_set_mb\":0"));
         assert!(json.contains("\"process_commit_mb\":null"));
         assert!(json.contains("\"applied_actions\":[\"observe_only\"]"));
+        assert!(json.contains("\"settings_ack\":{\"frame_pacing\":\"1@written\",\"stream_policy\":\"deadline@applied\"}"));
+        assert!(json.contains("\"settings_ack_seq\":7"));
         assert!(line.contains("gpu_exec_overflow_drops=0"));
         assert!(line.contains("gpu_exec_skipped_lists=0"));
         assert!(line.contains("adapter_vram_used_mb=unknown"));

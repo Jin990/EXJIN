@@ -1098,15 +1098,43 @@ pub(crate) fn trim_idle_card_spare() {
     }
 }
 
+/// Non-blocking variant of [`trim_idle_card_spare`] for background `exjin-pulse`
+/// reclamation: skips any contended card pool mutex rather than waiting.
+/// Returns the number of idle card heaps actually offered to the release queue.
+pub(crate) fn try_trim_idle_card_spare() -> usize {
+    let Some(f) = crate::cardmem::figures() else { return 0 };
+    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return 0 };
+    let now = crate::host::now_ms();
+    let Some(queue) = crate::host::release_queue() else { return 0 };
+    let mut released = 0usize;
+    for kind in CARD_KINDS {
+        let Ok(mut pool) = POOLS[kind as usize].try_lock() else { continue };
+        let growth = pool.growth;
+        if offer_idle_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
+            let bytes = heap.size;
+            let batch = ReleaseBatch { heaps: vec![(kind, heap)], _reservation: None, relief: false };
+            queue.offer(batch, bytes).map(|mut back| back.heaps.pop().unwrap().1)
+        }) {
+            released += 1;
+        }
+    }
+    released
+}
+
 /// Offers one spare of each PC kind nobody used for [`UPLOAD_IDLE_MS`] to the
 /// release thread. A pool in use now is not idle: skipped, not waited for.
-fn offer_idle_pc_spares() {
+/// Returns the number of idle PC heaps actually offered to the release thread.
+pub(crate) fn offer_idle_pc_spares() -> usize {
     let now = crate::host::now_ms();
+    let mut released = 0usize;
     for kind in IDLE_PC_KINDS {
         let Ok(mut pool) = POOLS[kind as usize].try_lock() else { continue };
         let growth = pool.growth;
-        offer_idle_spare(&mut pool.heaps, growth, now, UPLOAD_IDLE_MS, |heap| defer_heap(kind, heap, true));
+        if offer_idle_spare(&mut pool.heaps, growth, now, UPLOAD_IDLE_MS, |heap| defer_heap(kind, heap, true)) {
+            released += 1;
+        }
     }
+    released
 }
 
 fn offer_idle_spare<H>(
@@ -1115,12 +1143,14 @@ fn offer_idle_spare<H>(
     now: u64,
     idle_ms: u64,
     offer: impl FnOnce(Heap<H>) -> Option<Heap<H>>,
-) {
+) -> bool {
     if let Some(slot) = heaps.iter_mut()
         .find(|h| h.as_ref().is_some_and(|h| trim_idle_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
     {
         *slot = slot.take().and_then(offer);
+        return slot.is_none();
     }
+    false
 }
 
 #[cfg(test)]

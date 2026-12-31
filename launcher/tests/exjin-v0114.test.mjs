@@ -226,22 +226,27 @@ test('Advanced Test Settings schema covers all 7 categories, validates inputs, p
     ],
   )
 
-  // Every lighting and weather/time setting remains honestly unsupported until MK provides verified consumers.
+  // Every lighting intensity setting remains honestly unsupported until Windows DXC/dxil validation passes.
   for (const id of [
     'bloom_intensity',
     'glare_intensity',
     'light_scattering_intensity',
     'lens_flare_intensity',
-    'weather_override',
-    'weather_preset',
-    'time_override',
-    'time_preset',
+    'volumetric_fog_intensity',
   ]) {
     const def = getAdvancedSetting(id)
     assert.ok(def, `missing schema entry ${id}`)
     assert.equal(def.lifecycle, 'unsupported')
     assert.equal(def.runtimeKey, null)
     assert.equal(validateAdvancedSettingValue(id, 'low').ok, false)
+  }
+
+  // Weather & time controls now back onto real environment.rs live hooks with startup env defaults.
+  for (const id of ['env_weather', 'env_time_mode', 'env_time_hour', 'env_time_freeze']) {
+    const def = getAdvancedSetting(id)
+    assert.ok(def, `missing schema entry ${id}`)
+    assert.equal(def.storage, 'prefs')
+    assert.equal(def.category, 'weather_time')
   }
 
   // Lens flare resolution shift remains strictly separate from intensity.

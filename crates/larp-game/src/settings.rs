@@ -136,6 +136,14 @@ pub enum Target {
     PanelKey(&'static str),
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
+    /// Live runtime weather override (`apps/larp/src/environment.rs`). Requires `LARP_WEATHER_FIX=1` on build 1.0.2.1.
+    EnvWeather,
+    /// Live runtime time-of-day mode (`apps/larp/src/environment.rs`).
+    EnvTimeMode,
+    /// Live runtime custom hour (`0..=23`) when `EnvTimeMode` is `custom`.
+    EnvTimeHour,
+    /// Live runtime non-pausing time freeze via `time_offset`.
+    EnvTimeFreeze,
     /// When the performance advisor shows alerts or its limiter bar
     /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
@@ -229,6 +237,10 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
+            Target::EnvWeather => Some("dynamic"),
+            Target::EnvTimeMode => Some("auto"),
+            Target::EnvTimeHour => Some("12"),
+            Target::EnvTimeFreeze => Some("off"),
             Target::PanelKey(default) => Some(default),
             Target::PerfAlerts => Some("auto"),
             Target::PerfOverlay => Some("off"),
@@ -284,6 +296,10 @@ impl Target {
             | Target::ColorFilter
             | Target::PanelScale
             | Target::RainFix
+            | Target::EnvWeather
+            | Target::EnvTimeMode
+            | Target::EnvTimeHour
+            | Target::EnvTimeFreeze
             | Target::PanelKey(_)
             | Target::PerfAlerts
             | Target::PerfOverlay
@@ -1547,6 +1563,75 @@ pub const SETTINGS: &[Setting] = &[
         label: "Rain Fix override (F10)",
         about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
         target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "env_weather",
+        page: Page::Picture,
+        label: "Weather override (F10)",
+        about: "Requires build 1.0.2.1 and Weather fix (LARP_WEATHER_FIX=1). Dynamic restores original weather. Yields during missions/cutscenes and before saves.",
+        target: Target::EnvWeather,
+        choices: &[
+            c("dynamic", 0.0),
+            c("clear", 1.0),
+            c("cloudy", 2.0),
+            c("overcast", 3.0),
+            c("rain", 4.0),
+            c("storm", 5.0),
+            c("fog", 6.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "env_time_mode",
+        page: Page::Picture,
+        label: "Time of day (F10)",
+        about: "Requires build 1.0.2.1 and Weather fix (LARP_WEATHER_FIX=1). Auto restores original clock. Uses time_offset without pausing mission timers.",
+        target: Target::EnvTimeMode,
+        choices: &[
+            c("auto", 0.0),
+            c("morning", 1.0),
+            c("afternoon", 2.0),
+            c("sunset", 3.0),
+            c("night", 4.0),
+            c("custom", 5.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "env_time_hour",
+        page: Page::Picture,
+        label: "Custom time hour (F10)",
+        about: "Target 24-hour clock value used when Time of day is Custom. Yields during missions and before saves.",
+        target: Target::EnvTimeHour,
+        choices: &[
+            c("0", 0.0),
+            c("2", 2.0),
+            c("4", 4.0),
+            c("6", 6.0),
+            c("8", 8.0),
+            c("10", 10.0),
+            c("12", 12.0),
+            c("14", 14.0),
+            c("16", 16.0),
+            c("18", 18.0),
+            c("20", 20.0),
+            c("22", 22.0),
+            c("23", 23.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "env_time_freeze",
+        page: Page::Picture,
+        label: "Freeze time (F10)",
+        about: "Holds current or selected time of day continuously via time_offset without pausing the title clock.",
+        target: Target::EnvTimeFreeze,
         choices: SWITCH,
         when: When::Now,
         env: None,

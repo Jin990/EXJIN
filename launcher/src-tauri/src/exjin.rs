@@ -30,7 +30,7 @@ const DEFAULT_TELEMETRY_WINDOW: u64 = 300;
 const MIN_TELEMETRY_WINDOW: u64 = 30;
 const MAX_TELEMETRY_WINDOW: u64 = 3_600;
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExjinRuntimePrefs {
     /// Opt-in `EXJIN_TELEMETRY=1` (strictly `false` by default).
@@ -58,6 +58,27 @@ pub struct ExjinRuntimePrefs {
     /// `"baseline"` leaves the env var unset to preserve exact upstream DirectStorage scheduling.
     #[serde(default = "default_stream_policy")]
     pub stream_policy: String,
+    /// Opt-in/out `EXJIN_GPU_TIMESTAMPS` (`true` by default when telemetry is enabled;
+    /// set `false` to emit `EXJIN_GPU_TIMESTAMPS=0` and disable list-level GPU timestamp queries).
+    #[serde(default = "default_true")]
+    pub gpu_timestamps: bool,
+    /// Startup weather default (`"dynamic" | "clear" | "cloudy" | "overcast" | "rain" | "storm" | "fog"`).
+    /// Requires build 1.0.2.1 + `LARP_WEATHER_FIX=1`. Live in-game changes go through F10 (`environment.rs`).
+    #[serde(default = "default_weather_mode")]
+    pub weather_mode: String,
+    /// Startup time-of-day default (`"auto" | "morning" | "afternoon" | "sunset" | "night" | "custom"`).
+    #[serde(default = "default_time_mode")]
+    pub time_mode: String,
+    /// Startup custom hour (`0.0..=23.999`, default `12.0`) when `time_mode == "custom"`.
+    #[serde(default = "default_time_hour")]
+    pub time_hour: f32,
+    /// Startup non-pausing time freeze (`EXJIN_TIME_FREEZE=1`, default `false`).
+    #[serde(default)]
+    pub time_freeze: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_policy_mode() -> String {
@@ -78,6 +99,18 @@ fn default_frame_pacing_mode() -> String {
 
 fn default_stream_policy() -> String {
     "baseline".to_owned()
+}
+
+fn default_weather_mode() -> String {
+    "dynamic".to_owned()
+}
+
+fn default_time_mode() -> String {
+    "auto".to_owned()
+}
+
+fn default_time_hour() -> f32 {
+    12.0
 }
 
 fn translation_env_value(mode: &str) -> Option<&'static str> {
@@ -128,6 +161,11 @@ impl Default for ExjinRuntimePrefs {
             pc_heap_mb: default_pc_heap_mb(),
             frame_pacing_mode: default_frame_pacing_mode(),
             stream_policy: default_stream_policy(),
+            gpu_timestamps: true,
+            weather_mode: default_weather_mode(),
+            time_mode: default_time_mode(),
+            time_hour: default_time_hour(),
+            time_freeze: false,
         }
     }
 }
@@ -160,6 +198,28 @@ pub fn sanitize_prefs(mut prefs: ExjinRuntimePrefs) -> ExjinRuntimePrefs {
         "deadline" | "exjin" | "1" => "deadline".to_owned(),
         _ => default_stream_policy(),
     };
+    prefs.weather_mode = match prefs.weather_mode.trim().to_ascii_lowercase().as_str() {
+        "clear" | "sunny" | "extrasunny" => "clear".to_owned(),
+        "cloudy" | "clouds" => "cloudy".to_owned(),
+        "overcast" => "overcast".to_owned(),
+        "rain" | "drizzle" | "shower" | "showers" => "rain".to_owned(),
+        "storm" | "thunderstorm" | "thunder" => "storm".to_owned(),
+        "fog" | "foggy" | "mist" | "haze" => "fog".to_owned(),
+        _ => default_weather_mode(),
+    };
+    prefs.time_mode = match prefs.time_mode.trim().to_ascii_lowercase().as_str() {
+        "morning" => "morning".to_owned(),
+        "afternoon" => "afternoon".to_owned(),
+        "sunset" => "sunset".to_owned(),
+        "night" => "night".to_owned(),
+        "custom" => "custom".to_owned(),
+        _ => default_time_mode(),
+    };
+    prefs.time_hour = if prefs.time_hour.is_finite() {
+        prefs.time_hour.clamp(0.0, 23.999)
+    } else {
+        default_time_hour()
+    };
     prefs.telemetry_window = prefs
         .telemetry_window
         .clamp(MIN_TELEMETRY_WINDOW, MAX_TELEMETRY_WINDOW);
@@ -176,8 +236,17 @@ pub fn load_runtime_prefs(base: &Path) -> ExjinRuntimePrefs {
         .unwrap_or_default()
 }
 
-/// Applies validated runtime environment overrides when explicitly enabled by
-/// the user. When preferences remain at defaults, nothing is injected.
+/// Applies validated runtime environment configuration for launcher-managed sessions.
+///
+/// Mirrors MK v0.1.15 (`471c582`..`c7223dd`) independent authority contract:
+/// - Always sets `EXJIN_MODE=off|observe|experimental` explicitly.
+/// - Always sets `EXJIN_TELEMETRY=0|1` explicitly (independent of `EXJIN_MODE`).
+/// - Always removes legacy `EXJIN_ADAPTIVE_POLICY` so stale shell flags cannot conflict.
+/// - Clears inherited `EXJIN_FRAME_PACING_MODE`, `EXJIN_STREAM_POLICY`, `EXJIN_PC_HEAP_MB`,
+///   `EXJIN_TELEMETRY_WINDOW`, and `EXJIN_WEATHER`/`EXJIN_TIME*` when set to their defaults,
+///   while preserving `"inherit"` behavior for `LARP_DEFER_LISTS`.
+/// - Startup environment variables are NEVER treated as live controls; live weather/time edits
+///   go through F10 (`apps/larp/src/environment.rs`).
 #[allow(dead_code)]
 pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     let prefs = load_runtime_prefs(base);
@@ -186,23 +255,71 @@ pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
     }
     if let Some(heap) = pc_heap_env_value(&prefs.pc_heap_mb) {
         cmd.env("EXJIN_PC_HEAP_MB", heap);
+    } else {
+        cmd.env_remove("EXJIN_PC_HEAP_MB");
     }
     if let Some(fp) = frame_pacing_env_value(&prefs.frame_pacing_mode) {
         cmd.env("EXJIN_FRAME_PACING_MODE", fp);
+    } else {
+        cmd.env_remove("EXJIN_FRAME_PACING_MODE");
     }
     if let Some(sp) = stream_policy_env_value(&prefs.stream_policy) {
         cmd.env("EXJIN_STREAM_POLICY", sp);
+    } else {
+        cmd.env_remove("EXJIN_STREAM_POLICY");
     }
-    if prefs.telemetry_enabled {
-        cmd.env("EXJIN_TELEMETRY", "1");
+
+    // Startup environment defaults for build 1.0.2.1 + LARP_WEATHER_FIX=1.
+    if prefs.weather_mode != "dynamic" {
+        cmd.env("EXJIN_WEATHER", &prefs.weather_mode);
+    } else {
+        cmd.env_remove("EXJIN_WEATHER");
     }
+    if prefs.time_mode != "auto" {
+        cmd.env("EXJIN_TIME", &prefs.time_mode);
+    } else {
+        cmd.env_remove("EXJIN_TIME");
+    }
+    if prefs.time_mode == "custom" {
+        cmd.env("EXJIN_TIME_HOUR", format!("{:.2}", prefs.time_hour));
+    } else {
+        cmd.env_remove("EXJIN_TIME_HOUR");
+    }
+    if prefs.time_freeze {
+        cmd.env("EXJIN_TIME_FREEZE", "1");
+    } else {
+        cmd.env_remove("EXJIN_TIME_FREEZE");
+    }
+
+    // Explicit independent authority (MK 471c582 / bb90bb6): never leak stale legacy flags.
+    cmd.env_remove("EXJIN_ADAPTIVE_POLICY");
+    cmd.env("EXJIN_MODE", &prefs.adaptive_policy);
+    cmd.env("EXJIN_TELEMETRY", if prefs.telemetry_enabled { "1" } else { "0" });
+    cmd.env("EXJIN_GPU_TIMESTAMPS", if prefs.telemetry_enabled && prefs.gpu_timestamps { "1" } else { "0" });
     if prefs.telemetry_enabled || prefs.adaptive_policy != "off" {
         cmd.env("EXJIN_TELEMETRY_WINDOW", prefs.telemetry_window.to_string());
+    } else {
+        cmd.env_remove("EXJIN_TELEMETRY_WINDOW");
     }
-    if prefs.adaptive_policy != "off" {
-        cmd.env("EXJIN_MODE", &prefs.adaptive_policy);
-        cmd.env("EXJIN_ADAPTIVE_POLICY", if prefs.adaptive_policy == "experimental" { "advisory" } else { "observe" });
+}
+
+/// Effective runtime `ControllerMode` implied by launcher preferences, mirroring
+/// MK v0.1.15 (`471c582`..`bb90bb6`) independent `EXJIN_MODE` / `EXJIN_TELEMETRY` authority.
+/// `EXJIN_TELEMETRY=1` with `EXJIN_MODE=off` keeps policy authority strictly `"off"`.
+#[allow(dead_code)]
+pub fn effective_controller_authority(prefs: &ExjinRuntimePrefs) -> &'static str {
+    let clean = sanitize_prefs(prefs.clone());
+    match clean.adaptive_policy.as_str() {
+        "experimental" => "experimental",
+        "observe" => "observe",
+        _ => "off",
     }
+}
+
+/// Whether telemetry emission is active independently of `EXJIN_MODE`.
+#[allow(dead_code)]
+pub fn effective_telemetry_active(prefs: &ExjinRuntimePrefs) -> bool {
+    prefs.telemetry_enabled
 }
 
 fn load_trusted_config(base: &Path) -> Reply<config::Config> {
@@ -522,6 +639,11 @@ mod tests {
         assert_eq!(def.pc_heap_mb, "auto");
         assert_eq!(def.frame_pacing_mode, "default");
         assert_eq!(def.stream_policy, "baseline");
+        assert!(def.gpu_timestamps);
+        assert_eq!(def.weather_mode, "dynamic");
+        assert_eq!(def.time_mode, "auto");
+        assert!((def.time_hour - 12.0).abs() < 1e-4);
+        assert!(!def.time_freeze);
 
         let weird = sanitize_prefs(ExjinRuntimePrefs {
             telemetry_enabled: true,
@@ -531,16 +653,62 @@ mod tests {
             pc_heap_mb: "16".into(),
             frame_pacing_mode: "bogus".into(),
             stream_policy: "bogus".into(),
+            gpu_timestamps: false,
+            weather_mode: "sunny".into(),
+            time_mode: "bogus".into(),
+            time_hour: 99.0,
+            time_freeze: true,
         });
         assert_eq!(weird.adaptive_policy, "off");
         assert_eq!(weird.translation_mode, "inherit");
         assert_eq!(weird.pc_heap_mb, "auto");
         assert_eq!(weird.frame_pacing_mode, "default");
         assert_eq!(weird.stream_policy, "baseline");
+        assert!(!weird.gpu_timestamps);
+        assert_eq!(weird.weather_mode, "clear");
+        assert_eq!(weird.time_mode, "auto");
+        assert!((weird.time_hour - 23.999).abs() < 1e-3);
+        assert!(weird.time_freeze);
         assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..def.clone() }).adaptive_policy, "observe");
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "experimental".into(), ..def }).adaptive_policy, "experimental");
     }
+
+    #[test]
+    fn environment_startup_prefs_inject_and_clear_stale_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_val = |cmd: &std::process::Command, key: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == std::ffi::OsStr::new(key))
+                .map(|(_, v)| v.and_then(|s| s.to_str()).map(ToOwned::to_owned))
+        };
+        let active = ExjinRuntimePrefs {
+            weather_mode: "rain".into(),
+            time_mode: "custom".into(),
+            time_hour: 18.5,
+            time_freeze: true,
+            ..ExjinRuntimePrefs::default()
+        };
+        std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&active).unwrap()).unwrap();
+        let mut cmd = std::process::Command::new("unused-test-command");
+        apply_runtime_prefs_env(&mut cmd, dir.path());
+        assert_eq!(env_val(&cmd, "EXJIN_WEATHER"), Some(Some("rain".to_owned())));
+        assert_eq!(env_val(&cmd, "EXJIN_TIME"), Some(Some("custom".to_owned())));
+        assert_eq!(env_val(&cmd, "EXJIN_TIME_HOUR"), Some(Some("18.50".to_owned())));
+        assert_eq!(env_val(&cmd, "EXJIN_TIME_FREEZE"), Some(Some("1".to_owned())));
+
+        // Restoring defaults must remove stale inherited env vars.
+        let def = ExjinRuntimePrefs::default();
+        std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&def).unwrap()).unwrap();
+        let mut cmd2 = std::process::Command::new("unused-test-command");
+        cmd2.env("EXJIN_WEATHER", "storm").env("EXJIN_TIME", "night").env("EXJIN_TIME_HOUR", "22").env("EXJIN_TIME_FREEZE", "1");
+        apply_runtime_prefs_env(&mut cmd2, dir.path());
+        assert_eq!(env_val(&cmd2, "EXJIN_WEATHER"), Some(None));
+        assert_eq!(env_val(&cmd2, "EXJIN_TIME"), Some(None));
+        assert_eq!(env_val(&cmd2, "EXJIN_TIME_HOUR"), Some(None));
+        assert_eq!(env_val(&cmd2, "EXJIN_TIME_FREEZE"), Some(None));
+    }
+
     #[test]
     fn translation_choice_defaults_to_inherit_and_only_sets_known_values() {
         let old: ExjinRuntimePrefs = serde_json::from_str(
@@ -550,6 +718,7 @@ mod tests {
         assert_eq!(old.pc_heap_mb, "auto");
         assert_eq!(old.frame_pacing_mode, "default");
         assert_eq!(old.stream_policy, "baseline");
+        assert!(old.gpu_timestamps);
         let dir = tempfile::tempdir().unwrap();
         for (choice, expected) in [
             ("inherit", None),
@@ -633,5 +802,60 @@ mod tests {
                 .and_then(|value| value.to_str());
             assert_eq!(actual, expected, "stream_policy={sp}");
         }
+    }
+
+    #[test]
+    fn independent_mode_and_telemetry_env_injection_clears_legacy_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_val = |cmd: &std::process::Command, key: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == std::ffi::OsStr::new(key))
+                .map(|(_, v)| v.and_then(|s| s.to_str()).map(ToOwned::to_owned))
+        };
+        for mode in ["off", "observe", "experimental"] {
+            for tel in [false, true] {
+                for ts in [false, true] {
+                    let prefs = ExjinRuntimePrefs {
+                        adaptive_policy: mode.into(),
+                        telemetry_enabled: tel,
+                        gpu_timestamps: ts,
+                        ..ExjinRuntimePrefs::default()
+                    };
+                    std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&prefs).unwrap()).unwrap();
+                    let mut cmd = std::process::Command::new("unused-test-command");
+                    cmd.env("EXJIN_ADAPTIVE_POLICY", "advisory");
+                    apply_runtime_prefs_env(&mut cmd, dir.path());
+                    assert_eq!(env_val(&cmd, "EXJIN_MODE"), Some(Some(mode.to_owned())));
+                    assert_eq!(env_val(&cmd, "EXJIN_TELEMETRY"), Some(Some(if tel { "1" } else { "0" }.to_owned())));
+                    assert_eq!(env_val(&cmd, "EXJIN_GPU_TIMESTAMPS"), Some(Some(if tel && ts { "1" } else { "0" }.to_owned())));
+                    assert_eq!(env_val(&cmd, "EXJIN_ADAPTIVE_POLICY"), Some(None), "legacy flag must be cleared");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn effective_controller_authority_matches_mk_v0115_independent_contract() {
+        let base = ExjinRuntimePrefs::default();
+        assert_eq!(effective_controller_authority(&base), "off");
+        assert!(!effective_telemetry_active(&base));
+        let tel_only = ExjinRuntimePrefs { telemetry_enabled: true, ..base.clone() };
+        assert_eq!(effective_controller_authority(&tel_only), "off");
+        assert!(effective_telemetry_active(&tel_only));
+        assert_eq!(
+            effective_controller_authority(&ExjinRuntimePrefs { adaptive_policy: "observe".into(), ..base.clone() }),
+            "observe"
+        );
+        assert_eq!(
+            effective_controller_authority(&ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..base.clone() }),
+            "observe"
+        );
+        let exp_silent = ExjinRuntimePrefs { adaptive_policy: "experimental".into(), telemetry_enabled: false, ..base.clone() };
+        assert_eq!(effective_controller_authority(&exp_silent), "experimental");
+        assert!(!effective_telemetry_active(&exp_silent));
+        assert_eq!(
+            effective_controller_authority(&ExjinRuntimePrefs { telemetry_enabled: true, adaptive_policy: "experimental".into(), ..base }),
+            "experimental"
+        );
     }
 }

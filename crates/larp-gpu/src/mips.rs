@@ -1635,6 +1635,9 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
     if ops.len() < MIN_BATCH {
         return;
     }
+    if !crate::exjin::experimental_preload_allowed() {
+        return;
+    }
     let mut seen = crate::host::FastSet::default();
     let mut pending = Vec::new();
     let mut note = |h: &Arc<Hosted>| {
@@ -1654,6 +1657,12 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
     }
     if pending.len() < MIN_BATCH {
         return;
+    }
+    if let Some(cap) = crate::exjin::experimental_stream_cap() {
+        // Bound speculative helper fan-out in Experimental mode; the drain
+        // still processes 100% of `ops` in exact command order.
+        let limit = (cap as usize).saturating_mul(4).max(MIN_BATCH / 2);
+        pending.truncate(limit);
     }
 
     // One bounded queue per helper. On a small CPU, a full queue or a

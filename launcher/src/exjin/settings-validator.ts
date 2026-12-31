@@ -24,11 +24,12 @@ export type TimingClass = 'live' | 'frame-reset' | 'next-launch' | 'unknown'
 
 export interface ConfigReadbackEntry {
   key: string
-  source: 'settings.ini' | 'launch.json'
+  source: 'settings.ini' | 'launch.json' | 'exjin-prefs.json'
   saved: string
   effective: string
   timing: TimingClass
   matches: boolean
+  ackState?: 'received' | 'written' | 'applied' | 'effective' | 'pending_reset' | 'pending_restart' | 'unsupported' | 'unknown'
   note?: string
 }
 
@@ -57,6 +58,25 @@ export function validateConfiguration(input: {
   definitions?: Iterable<Definition>
   activeRun?: boolean
   runtimeEffective?: Values
+  runtimeAck?: Record<string, { value: string; state: string; raw?: string }>
+  runtimeAckSessionId?: string | null
+  activeSessionId?: string | null
+  runtimeAckSeq?: number | null
+  telemetryActive?: boolean | null
+  runtimePrefs?: {
+    telemetryEnabled?: boolean
+    adaptivePolicy?: string
+    telemetryWindow?: number
+    translationMode?: string
+    pcHeapMb?: string
+    framePacingMode?: string
+    streamPolicy?: string
+    gpuTimestamps?: boolean
+    weatherMode?: string
+    timeMode?: string
+    timeHour?: number
+    timeFreeze?: boolean
+  }
 }): ValidationReport {
   const { values, launch, hardware, activeRun = false, runtimeEffective } = input
   const caps = analyzeHardwareCapabilities(hardware)
@@ -374,7 +394,7 @@ export function validateConfiguration(input: {
     })
   }
 
-  // 5. Accurate configuration readback
+  // 5. Accurate configuration readback (never claims matches=true without runtime ack)
   const readbackKeys: { key: string; source: ConfigReadbackEntry['source']; timing: TimingClass; saved: string }[] = [
     { key: 'console', source: 'launch.json', timing: 'next-launch', saved: launch.console ?? 'series-s' },
     { key: 'resolution', source: 'launch.json', timing: 'next-launch', saved: launch.resolution ?? 'default' },
@@ -390,12 +410,124 @@ export function validateConfiguration(input: {
     { key: 'frame_generator', source: 'settings.ini', timing: fgGen === 'xess' ? 'next-launch' : 'live', saved: fgGen },
     { key: 'frame_rate', source: 'settings.ini', timing: 'live', saved: get('frame_rate') },
     { key: 'frame_pacing', source: 'settings.ini', timing: 'live', saved: get('frame_pacing') },
+    { key: 'lens_flares_screen_res_div_exponent', source: 'settings.ini', timing: 'live', saved: get('lens_flares_screen_res_div_exponent') },
+    { key: 'rain_fix', source: 'settings.ini', timing: 'live', saved: get('rain_fix') },
   ]
+  if (input.runtimePrefs) {
+    const rp = input.runtimePrefs
+    const envActive = (rp.weatherMode && rp.weatherMode !== 'dynamic')
+      || (rp.timeMode && rp.timeMode !== 'auto')
+      || !!rp.timeFreeze
+    if (envActive && !launch.weatherFix) {
+      findings.push({
+        id: 'env-override-requires-weather-fix',
+        severity: 'warning',
+        category: 'conflict',
+        keys: ['weather_fix', 'env_weather', 'env_time_mode', 'env_time_freeze'],
+        summary: 'Weather/time override requires Weather fix (LARP_WEATHER_FIX=1)',
+        explanation: 'apps/larp/src/environment.rs disables weather and time overrides unless LARP_WEATHER_FIX=1 is enabled so saves stay isolated.',
+        suggestedFix: 'Enable Weather fix on Advanced Test Settings → Weather and time (or Game settings) before launching.',
+      })
+    }
+    readbackKeys.push(
+      { key: 'frame_pacing_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.framePacingMode || 'default' },
+      { key: 'stream_policy', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.streamPolicy || 'baseline' },
+      { key: 'translation_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.translationMode || 'inherit' },
+      { key: 'pc_heap_mb', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.pcHeapMb || 'auto' },
+      { key: 'adaptive_policy', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.adaptivePolicy || 'off' },
+      { key: 'telemetry_enabled', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.telemetryEnabled ? 'on' : 'off' },
+      { key: 'gpu_timestamps', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.gpuTimestamps === false ? 'off' : 'on' },
+      { key: 'telemetry_window', source: 'exjin-prefs.json', timing: 'next-launch', saved: String(rp.telemetryWindow ?? 300) },
+      { key: 'env_weather', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.weatherMode || 'dynamic' },
+      { key: 'env_time_mode', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.timeMode || 'auto' },
+      { key: 'env_time_hour', source: 'exjin-prefs.json', timing: 'next-launch', saved: String(Math.round(rp.timeHour ?? 12)) },
+      { key: 'env_time_freeze', source: 'exjin-prefs.json', timing: 'next-launch', saved: rp.timeFreeze ? 'on' : 'off' },
+    )
+  }
+
+  const staleSession = !!(
+    input.runtimeAckSessionId
+    && input.activeSessionId
+    && input.runtimeAckSessionId !== input.activeSessionId
+  )
+  const telemetryDisabled = input.telemetryActive === false
+  const validStates = new Set([
+    'received',
+    'written',
+    'applied',
+    'effective',
+    'pending_reset',
+    'pending_restart',
+    'unsupported',
+  ])
+  const valuesMatch = (ackVal: string, saved: string) => {
+    if (ackVal === saved) return true
+    if (saved === 'on' && (ackVal === '1' || ackVal === 'true')) return true
+    if (saved === 'off' && (ackVal === '0' || ackVal === 'false')) return true
+    return false
+  }
 
   const readback: ConfigReadbackEntry[] = readbackKeys.map(item => {
+    if (telemetryDisabled) {
+      return {
+        key: item.key,
+        source: item.source,
+        saved: item.saved,
+        effective: 'unverified (telemetry disabled)',
+        timing: item.timing,
+        matches: false,
+        note: 'EXJIN_TELEMETRY=0 suppresses runtime readback acknowledgments.',
+      }
+    }
+    if (staleSession) {
+      return {
+        key: item.key,
+        source: item.source,
+        saved: item.saved,
+        effective: 'unverified (stale session rejected)',
+        timing: item.timing,
+        matches: false,
+        note: `Ignored ack from session ${input.runtimeAckSessionId} (active: ${input.activeSessionId}).`,
+      }
+    }
+    const ack = input.runtimeAck?.[item.key]
+    if (ack && ack.value) {
+      const stateRaw = ack.state.toLowerCase()
+      const ackState = (validStates.has(stateRaw) ? stateRaw : 'unknown') as NonNullable<ConfigReadbackEntry['ackState']>
+      const isConfirmed = ackState === 'effective' || ackState === 'applied'
+      const matched = isConfirmed && valuesMatch(ack.value, item.saved)
+      const note = ackState === 'written'
+        ? 'Written to target; not yet proven visually effective.'
+        : ackState === 'received'
+          ? 'Received by runtime; awaiting write to consumer.'
+          : ackState === 'pending_reset'
+            ? 'Requires a renderer/frame reset to take effect.'
+            : ackState === 'pending_restart'
+              ? 'Requires restarting the game to take effect.'
+              : ackState === 'unsupported'
+                ? 'No active runtime consumer or build hook on this binary.'
+                : ackState === 'unknown'
+                  ? 'Unrecognized runtime acknowledgment state.'
+                  : undefined
+      return {
+        key: item.key,
+        source: item.source,
+        saved: item.saved,
+        effective: `${ack.value} [${ackState}]`,
+        timing: item.timing,
+        matches: matched,
+        ackState,
+        note,
+      }
+    }
     const eff = runtimeEffective?.[item.key]
-    const effective = eff ?? (activeRun ? 'unknown (live run)' : item.saved)
-    const matches = eff !== undefined ? eff === item.saved : !activeRun
+    const hasAck = eff !== undefined && eff !== '' && eff !== 'unobserved' && eff !== 'unknown'
+    const effective = hasAck
+      ? eff!
+      : activeRun
+        ? 'unknown (live run)'
+        : 'unverified (awaiting runtime)'
+    const matches = hasAck ? valuesMatch(eff!, item.saved) : false
     return {
       key: item.key,
       source: item.source,
@@ -403,8 +535,8 @@ export function validateConfiguration(input: {
       effective,
       timing: item.timing,
       matches,
-      note: !eff && activeRun
-        ? 'Live runtime readback is awaiting MK telemetry interface.'
+      note: !hasAck
+        ? 'No runtime acknowledgment recorded for this setting.'
         : undefined,
     }
   })

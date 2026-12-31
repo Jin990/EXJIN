@@ -5,9 +5,9 @@
 //
 // Design principles:
 // - One validation and persistence source of truth per setting (no duplicates).
-// - Strict runtime contract honesty verified against MK commit 890ba024d099f891796ff857c8da8c3c5c2936c9.
+// - Strict runtime contract honesty verified against MK commit c7223dd75917c8eb2145962a3db64c71e4b88dae.
 // - Never substitutes gamma, HDR brightness, or lens-flare resolution for intensity controls.
-// - Preserves saved values across upgrades; defaults stay Safe / Off / Default / Auto / Baseline.
+// - Preserves saved values across upgrades; defaults stay Safe / Off / Default / Auto / Baseline / Dynamic.
 
 export type AdvancedCategoryId =
   | 'frame_pacing'
@@ -21,6 +21,22 @@ export type AdvancedCategoryId =
 export type AdvancedLifecycle = 'live' | 'restart' | 'pending' | 'unsupported'
 export type AdvancedStorageKind = 'prefs' | 'ini' | 'unsupported'
 export type AdvancedControlKind = 'segmented' | 'switch' | 'select' | 'window-frames' | 'status-only'
+
+export type SettingAckState =
+  | 'received'
+  | 'written'
+  | 'applied'
+  | 'effective'
+  | 'pending_reset'
+  | 'pending_restart'
+  | 'unsupported'
+  | 'unknown'
+
+export interface SettingAckEntry {
+  value: string
+  state: SettingAckState | string
+  raw?: string
+}
 
 export interface AdvancedOptionDef {
   value: string
@@ -67,10 +83,22 @@ export interface ExjinRuntimePrefsShape {
   pcHeapMb?: 'auto' | '32' | '64' | '128' | string
   framePacingMode?: 'default' | 'balanced' | 'low_latency' | 'adaptive' | string
   streamPolicy?: 'baseline' | 'deadline' | string
+  gpuTimestamps?: boolean
+  weatherMode?: 'dynamic' | 'clear' | 'cloudy' | 'overcast' | 'rain' | 'storm' | 'fog' | string
+  timeMode?: 'auto' | 'morning' | 'afternoon' | 'sunset' | 'night' | 'custom' | string
+  timeHour?: number
+  timeFreeze?: boolean
 }
 
 export interface TelemetryEffectiveHint {
   advisoryMode?: string | null
+  policyMode?: string | null
+  telemetryActive?: boolean | null
+  buildFingerprint?: string | null
+  sessionId?: string | null
+  settingsAck?: Record<string, SettingAckEntry> | null
+  settingsAckSeq?: number | null
+  ackOutOfOrder?: boolean
   framePacingMode?: string | null
   framePacingEffective?: string | null
   flowOwner?: string | null
@@ -79,6 +107,62 @@ export interface TelemetryEffectiveHint {
   windowKind?: string | null
   phase?: string | null
   isStale?: boolean
+  hasSession?: boolean
+  windowCount?: number
+}
+
+export interface ControllerAuthoritySummary {
+  controllerMode: 'off' | 'observe' | 'experimental'
+  telemetryActive: boolean
+  policyMode: 'off' | 'observe' | 'advisory'
+  /** Kept for backward compatibility; always `false` under MK v0.1.15 independent authority. */
+  coupledByPolicy: boolean
+  explanation: string
+}
+
+/**
+ * Mirrors MK v0.1.15 (`471c582`..`bb90bb6`) independent `EXJIN_MODE` / `EXJIN_TELEMETRY`
+ * authority contract:
+ * - `EXJIN_MODE=off|observe|experimental` controls policy authority directly.
+ * - `EXJIN_TELEMETRY=0|1` controls telemetry & GPU timestamp emission independently.
+ * - Launcher sessions always emit both explicitly and clear legacy `EXJIN_ADAPTIVE_POLICY`.
+ */
+export function resolveEffectiveControllerAuthority(
+  prefs: Pick<ExjinRuntimePrefsShape, 'telemetryEnabled' | 'adaptivePolicy'>,
+): ControllerAuthoritySummary {
+  const ap = (prefs.adaptivePolicy || 'off').trim().toLowerCase()
+  const tel = !!prefs.telemetryEnabled
+  if (ap === 'experimental') {
+    return {
+      controllerMode: 'experimental',
+      telemetryActive: tel,
+      policyMode: 'advisory',
+      coupledByPolicy: false,
+      explanation: tel
+        ? 'EXJIN_MODE=experimental and EXJIN_TELEMETRY=1 run bounded experimental policies with Pulse telemetry enabled.'
+        : 'EXJIN_MODE=experimental runs background controllers while EXJIN_TELEMETRY=0 suppresses telemetry logs and GPU timestamps.',
+    }
+  }
+  if (ap === 'observe' || ap === 'advisory') {
+    return {
+      controllerMode: 'observe',
+      telemetryActive: tel,
+      policyMode: 'observe',
+      coupledByPolicy: false,
+      explanation: tel
+        ? 'EXJIN_MODE=observe and EXJIN_TELEMETRY=1 evaluate Pulse telemetry without mutating allocations.'
+        : 'EXJIN_MODE=observe runs in observation mode while EXJIN_TELEMETRY=0 suppresses telemetry logs and GPU timestamps.',
+    }
+  }
+  return {
+    controllerMode: 'off',
+    telemetryActive: tel,
+    policyMode: 'off',
+    coupledByPolicy: false,
+    explanation: tel
+      ? 'EXJIN_MODE=off keeps policy authority strictly Off while EXJIN_TELEMETRY=1 captures session telemetry independently.'
+      : 'Both EXJIN_MODE=off and EXJIN_TELEMETRY=0 are set explicitly (legacy EXJIN_ADAPTIVE_POLICY cleared).',
+  }
 }
 
 export const ADVANCED_CATEGORIES: readonly AdvancedCategoryDef[] = [
@@ -369,7 +453,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     options: [
       { value: 'off', optionName: 'Off', explanation: 'Safe default. Disables EXJIN adaptive policy adjustments and leaves baseline allocation untouched.', visualImpact: 'None.', perfImpact: 'Zero policy overhead.', recommendedFor: 'Default stable gameplay.' },
       { value: 'observe', optionName: 'Observe', explanation: 'Observation-only diagnostic mode. Evaluates and logs Pulse, reserve, and memory signals without mutating allocations.', visualImpact: 'None.', perfImpact: 'Minimal async logging overhead.', recommendedFor: 'Collecting clean diagnostic baselines.' },
-      { value: 'experimental', optionName: 'Experimental', explanation: 'Enables bounded adaptive FG reserve caps, tighten-only upload spares, and idle read-pool trimming.', visualImpact: 'None.', perfImpact: 'Unknown until measured on matched steady-gameplay sessions.', recommendedFor: 'Opt-in testing on constrained VRAM/RAM hardware.', experimental: true },
+      { value: 'experimental', optionName: 'Experimental', explanation: 'Enables bounded adaptive FG reserve caps, tighten-only upload spares, speculative preload/stream gates, and non-blocking idle read-pool trimming.', visualImpact: 'None.', perfImpact: 'Unknown until measured on matched steady-gameplay sessions.', recommendedFor: 'Opt-in testing on constrained VRAM/RAM hardware.', experimental: true },
     ],
   },
 
@@ -388,13 +472,13 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None.',
     perfImpact: 'Avoids unnecessary cold shader recompilation stalls.',
     recommendedUse: 'Manage selective cleanup strictly from EXJIN Control Center → Caches (never automatic).',
-    compatibilityNote: 'MK 890ba02 leaves all v0.7.2 pinned shader and pipeline cache inputs completely unchanged.',
+    compatibilityNote: 'MK bb90bb6 leaves all v0.7.2 pinned shader and pipeline cache inputs completely unchanged.',
     plannedValues: 'Protected (always on)',
     blockerNote: 'Runtime shader preparation mode and lazy pipeline flags remain in Game / Play settings to avoid duplicate conflicting controls.',
     options: [],
   },
 
-  // 5. Lighting and post-processing (honest status — verified absent in MK 890ba02)
+  // 5. Lighting and post-processing (honest status — verified absent in bb90bb6 / postfx.rs)
   {
     id: 'bloom_intensity',
     category: 'lighting_post',
@@ -408,10 +492,10 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     defaultValue: 'original',
     visualImpact: 'Pending runtime implementation (planned: Low / Medium / Original).',
     perfImpact: 'Unknown — no runtime consumer exists yet.',
-    recommendedUse: 'Original appearance is preserved by default until MK provides a verified intensity consumer.',
+    recommendedUse: 'Original appearance is preserved by default until a verified bloom shader hook exists.',
     compatibilityNote: 'Never substituted with gamma, HDR brightness, or lens-flare resolution shift.',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
+    blockerNote: 'Verified absent in bb90bb6: crates/larp-shader/src/emit/postfx.rs contains only boolean strips for vignette, dark_edges, dof, and heat_haze.',
     options: [],
   },
   {
@@ -430,7 +514,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved until verified runtime support ships.',
     compatibilityNote: 'Never substituted with gamma or HDR brightness.',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
+    blockerNote: 'Verified absent in bb90bb6: no glare constant-buffer offset or GFX10 shader IR hook exists in crates/.',
     options: [],
   },
   {
@@ -447,9 +531,9 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'Pending runtime implementation (planned: Low / Medium / Original).',
     perfImpact: 'Unknown — no runtime consumer exists yet.',
     recommendedUse: 'Original appearance is preserved by default.',
-    compatibilityNote: 'Distinct from subsurface_scatter_quality (skin scattering).',
+    compatibilityNote: 'Distinct from subsurface_scatter_quality (skin scattering) and heat_haze (boolean skip).',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
+    blockerNote: 'Verified absent in bb90bb6: CS_*ApplyDiffusionInScattering_HeatHaze only supports a boolean heat-haze skip keeping atmospheric scattering intact.',
     options: [],
   },
   {
@@ -468,86 +552,124 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     recommendedUse: 'Original appearance is preserved; resolution divisor lives under Rendering and streaming.',
     compatibilityNote: 'Do not confuse with lens_flares_screen_res_div_exponent (buffer resolution shift only).',
     plannedValues: 'Low / Medium / Original',
-    blockerNote: 'Awaiting MK runtime contract (confirmed absent in MK commit 890ba02).',
+    blockerNote: 'Verified absent in c7223dd: only lens_flares_screen_res_div_exponent (0x568, resolution divisor) exists. Optional variant contract ready in lighting_variant.rs.',
+    options: [],
+  },
+  {
+    id: 'volumetric_fog_intensity',
+    category: 'lighting_post',
+    heading: 'Volumetric fog intensity',
+    purpose: 'Controls volumetric fog density/intensity strictly separately from volumetrics_quality tier.',
+    storage: 'unsupported',
+    storageKey: null,
+    runtimeKey: null,
+    lifecycle: 'unsupported',
+    controlKind: 'status-only',
+    defaultValue: 'original',
+    visualImpact: 'Pending Windows DXC/dxil-validated shader variant (planned: Low / Medium / Original).',
+    perfImpact: 'Unknown — no verified shader variant active yet.',
+    recommendedUse: 'Original appearance is preserved by default.',
+    compatibilityNote: 'Distinct from volumetrics_quality (quality tier). Optional variant contract ready in lighting_variant.rs.',
+    plannedValues: 'Low / Medium / Original',
+    blockerNote: 'Awaiting Windows DXC/dxil validation via scripts/validate-exjin-lighting-shaders.ps1.',
     options: [],
   },
 
-  // 6. Weather and time (honest status — verified absent in MK 890ba02; only rain_fix exists)
+  // 6. Weather and time (verified v0.1.15 environment.rs controls — build 1.0.2.1 + LARP_WEATHER_FIX=1)
   {
-    id: 'weather_override',
+    id: 'env_weather',
     category: 'weather_time',
     heading: 'Weather override',
-    purpose: 'Enables/disables overriding the game world weather state.',
-    storage: 'unsupported',
-    storageKey: null,
-    runtimeKey: null,
-    lifecycle: 'unsupported',
-    controlKind: 'status-only',
+    purpose: 'Startup weather default for build 1.0.2.1 (live in-game changes use F10 → Weather override, never env vars).',
+    storage: 'prefs',
+    storageKey: 'weatherMode',
+    runtimeKey: 'EXJIN_WEATHER',
+    lifecycle: 'restart',
+    controlKind: 'segmented',
+    defaultValue: 'dynamic',
+    visualImpact: 'Overrides ambient world weather outside missions and cutscenes; Dynamic restores the original schedule.',
+    perfImpact: 'Unknown exact delta; Rain/Storm/Fog may increase volumetric/particle load depending on scene.',
+    recommendedUse: 'Keep Dynamic for normal play; requires Weather fix (LARP_WEATHER_FIX=1) so saves stay isolated.',
+    compatibilityNote: 'Build 1.0.2.1 only with LARP_WEATHER_FIX=1. Missing weather categories report Unsupported honestly.',
+    options: [
+      { value: 'dynamic', optionName: 'Dynamic', explanation: 'Original dynamic weather schedule (zero memory writes or locks on weather ticks).', visualImpact: 'Original.', perfImpact: 'Baseline.', recommendedFor: 'Normal gameplay and save safety.' },
+      { value: 'clear', optionName: 'Clear', explanation: 'Discovers sunny/extrasunny/clear from the live loaded weather table via joaat hashes.', visualImpact: 'Clear skies.', perfImpact: 'Baseline/low.', recommendedFor: 'Testing sunset/glare and baselines.' },
+      { value: 'cloudy', optionName: 'Cloudy', explanation: 'Discovers cloudy/clouds/partlycloudy from the live loaded weather table.', visualImpact: 'Cloud cover.', perfImpact: 'Unknown.', recommendedFor: 'Visual comparison runs.' },
+      { value: 'overcast', optionName: 'Overcast', explanation: 'Discovers overcast from the live loaded weather table.', visualImpact: 'Diffused sky lighting.', perfImpact: 'Unknown.', recommendedFor: 'Visual comparison runs.' },
+      { value: 'rain', optionName: 'Rain', explanation: 'Discovers rain/shower/drizzle from the live loaded weather table.', visualImpact: 'Rainfall effects.', perfImpact: 'May increase GPU particle/wet-surface cost.', recommendedFor: 'Rain Fix / particle diagnostics.' },
+      { value: 'storm', optionName: 'Storm', explanation: 'Discovers thunderstorm/tropicalstorm/hurricane from the live loaded weather table.', visualImpact: 'Heavy storm weather.', perfImpact: 'Higher particle/lighting cost.', recommendedFor: 'Storm diagnostics.' },
+      { value: 'fog', optionName: 'Fog', explanation: 'Discovers fog/foggy/mist/haze from the live loaded weather table (Unsupported if absent).', visualImpact: 'Dense atmospheric fog.', perfImpact: 'Unknown.', recommendedFor: 'Fog/scattering diagnostics.' },
+    ],
+  },
+  {
+    id: 'env_time_mode',
+    category: 'weather_time',
+    heading: 'Time of day',
+    purpose: 'Startup time-of-day shift via time_offset without pausing mission timers (live changes via F10).',
+    storage: 'prefs',
+    storageKey: 'timeMode',
+    runtimeKey: 'EXJIN_TIME',
+    lifecycle: 'restart',
+    controlKind: 'segmented',
+    defaultValue: 'auto',
+    visualImpact: 'Shifts sun/sky hour outside missions and cutscenes; Auto restores original game clock.',
+    perfImpact: 'None direct (lighting cost varies naturally between day and night scenes).',
+    recommendedUse: 'Requires build 1.0.2.1 + Weather fix (LARP_WEATHER_FIX=1). Written ack requires Windows visual verification.',
+    compatibilityNote: 'Restores original time_offset before saves and yields during story missions/cutscenes.',
+    options: [
+      { value: 'auto', optionName: 'Automatic', explanation: 'Original dynamic time progression (zero writes).', visualImpact: 'Original.', perfImpact: 'Baseline.', recommendedFor: 'Normal gameplay.' },
+      { value: 'morning', optionName: 'Morning', explanation: 'Shifts toward 08:00.', visualImpact: 'Low morning sun.', perfImpact: 'Unknown.', recommendedFor: 'Scattering/shadow diagnostics.' },
+      { value: 'afternoon', optionName: 'Afternoon', explanation: 'Shifts toward 14:00.', visualImpact: 'High daylight.', perfImpact: 'Unknown.', recommendedFor: 'Road/LOD baselines.' },
+      { value: 'sunset', optionName: 'Sunset', explanation: 'Shifts toward 18:30.', visualImpact: 'Golden hour / low sun.', perfImpact: 'Unknown.', recommendedFor: 'Sunset brightness diagnostics.' },
+      { value: 'night', optionName: 'Night', explanation: 'Shifts toward 22:30.', visualImpact: 'Night lighting / headlights.', perfImpact: 'Unknown.', recommendedFor: 'Headlight glare diagnostics.' },
+      { value: 'custom', optionName: 'Custom', explanation: 'Uses the Custom hour setting (0–23.99).', visualImpact: 'Target hour.', perfImpact: 'Unknown.', recommendedFor: 'Exact repeatable captures.' },
+    ],
+  },
+  {
+    id: 'env_time_hour',
+    category: 'weather_time',
+    heading: 'Custom time hour',
+    purpose: 'Target 24-hour clock value (0–23) used when Time of day is Custom (live edits via F10).',
+    storage: 'prefs',
+    storageKey: 'timeHour',
+    runtimeKey: 'EXJIN_TIME_HOUR',
+    lifecycle: 'restart',
+    controlKind: 'select',
+    defaultValue: '12',
+    visualImpact: 'Sets target sun angle when Time of day is Custom.',
+    perfImpact: 'None direct.',
+    recommendedUse: 'Only active when Time of day is set to Custom.',
+    compatibilityNote: 'Clamped to [0.0, 23.999].',
+    options: [
+      { value: '0', optionName: '00:00 (Midnight)', explanation: 'Midnight.', visualImpact: 'Night.', perfImpact: 'Unknown.', recommendedFor: 'Night captures.' },
+      { value: '6', optionName: '06:00 (Dawn)', explanation: 'Dawn.', visualImpact: 'Low sun.', perfImpact: 'Unknown.', recommendedFor: 'Dawn captures.' },
+      { value: '8', optionName: '08:00 (Morning)', explanation: 'Morning.', visualImpact: 'Morning sun.', perfImpact: 'Unknown.', recommendedFor: 'Morning captures.' },
+      { value: '12', optionName: '12:00 (Noon)', explanation: 'Noon (default custom hour).', visualImpact: 'Overhead sun.', perfImpact: 'Unknown.', recommendedFor: 'Daylight baselines.' },
+      { value: '14', optionName: '14:00 (Afternoon)', explanation: 'Afternoon.', visualImpact: 'Bright daylight.', perfImpact: 'Unknown.', recommendedFor: 'Afternoon captures.' },
+      { value: '18', optionName: '18:00 (Sunset)', explanation: 'Early sunset.', visualImpact: 'Golden hour.', perfImpact: 'Unknown.', recommendedFor: 'Glare/sunset checks.' },
+      { value: '20', optionName: '20:00 (Dusk)', explanation: 'Dusk.', visualImpact: 'Twilight.', perfImpact: 'Unknown.', recommendedFor: 'Dusk captures.' },
+      { value: '22', optionName: '22:00 (Night)', explanation: 'Night.', visualImpact: 'Night lighting.', perfImpact: 'Unknown.', recommendedFor: 'Headlight checks.' },
+    ],
+  },
+  {
+    id: 'env_time_freeze',
+    category: 'weather_time',
+    heading: 'Freeze time',
+    purpose: 'Holds current or selected time of day continuously via time_offset without pausing mission timers.',
+    storage: 'prefs',
+    storageKey: 'timeFreeze',
+    runtimeKey: 'EXJIN_TIME_FREEZE',
+    lifecycle: 'restart',
+    controlKind: 'switch',
     defaultValue: 'off',
-    visualImpact: 'Pending runtime implementation (planned: Off / On).',
-    perfImpact: 'Unknown — no runtime weather-override consumer exists yet.',
-    recommendedUse: 'Unavailable until an authorized runtime weather hook is verified.',
-    compatibilityNote: 'Only the build 1.0.2.1 rain_fix compatibility hook exists in crates/larp-hle/src/settings.rs.',
-    plannedValues: 'Off / On',
-    blockerNote: 'Awaiting MK verified runtime weather-override interface (not present in MK 890ba02).',
-    options: [],
-  },
-  {
-    id: 'weather_preset',
-    category: 'weather_time',
-    heading: 'Weather preset',
-    purpose: 'Selects target weather state when Weather override is enabled.',
-    storage: 'unsupported',
-    storageKey: null,
-    runtimeKey: null,
-    lifecycle: 'unsupported',
-    controlKind: 'status-only',
-    defaultValue: 'original',
-    visualImpact: 'Pending runtime implementation (planned: Original / Clear / Sunny / Cloudy / Rain).',
-    perfImpact: 'Unknown.',
-    recommendedUse: 'Unavailable until Weather override runtime support is verified.',
-    compatibilityNote: 'Will require Weather override = On once implemented.',
-    plannedValues: 'Original / Clear / Sunny / Cloudy / Rain',
-    blockerNote: 'Awaiting MK verified runtime weather-override interface.',
-    options: [],
-  },
-  {
-    id: 'time_override',
-    category: 'weather_time',
-    heading: 'Time override',
-    purpose: 'Enables/disables locking or shifting the in-game time of day.',
-    storage: 'unsupported',
-    storageKey: null,
-    runtimeKey: null,
-    lifecycle: 'unsupported',
-    controlKind: 'status-only',
-    defaultValue: 'off',
-    visualImpact: 'Pending runtime implementation (planned: Off / On).',
-    perfImpact: 'Unknown — no runtime time-override consumer exists yet.',
-    recommendedUse: 'Unavailable until an authorized runtime time hook is verified.',
-    compatibilityNote: 'No time-of-day runtime setting exists in crates/larp-game/src/settings.rs or larp-hle.',
-    plannedValues: 'Off / On',
-    blockerNote: 'Awaiting MK verified runtime time-override interface (not present in MK 890ba02).',
-    options: [],
-  },
-  {
-    id: 'time_preset',
-    category: 'weather_time',
-    heading: 'Time of day preset',
-    purpose: 'Selects target time of day when Time override is enabled.',
-    storage: 'unsupported',
-    storageKey: null,
-    runtimeKey: null,
-    lifecycle: 'unsupported',
-    controlKind: 'status-only',
-    defaultValue: 'original',
-    visualImpact: 'Pending runtime implementation (planned: Original / Morning / Afternoon / Evening / Night).',
-    perfImpact: 'Unknown.',
-    recommendedUse: 'Unavailable until Time override runtime support is verified.',
-    compatibilityNote: 'Will require Time override = On once implemented.',
-    plannedValues: 'Original / Morning / Afternoon / Evening / Night',
-    blockerNote: 'Awaiting MK verified runtime time-override interface.',
-    options: [],
+    visualImpact: 'Keeps sun angle and lighting steady for repeatable diagnostics.',
+    perfImpact: 'None.',
+    recommendedUse: 'Enable during matched A/B visual benchmarks; keep Off for normal gameplay.',
+    compatibilityNote: 'Requires build 1.0.2.1 + LARP_WEATHER_FIX=1. Live toggle available in F10.',
+    options: [
+      { value: 'off', optionName: 'Off', explanation: 'Clock advances normally.', visualImpact: 'Dynamic.', perfImpact: 'None.', recommendedFor: 'Daily play.' },
+      { value: 'on', optionName: 'On', explanation: 'Continuously holds time_offset to keep the sun angle steady.', visualImpact: 'Static lighting.', perfImpact: 'None.', recommendedFor: 'Matched visual benchmarks.' },
+    ],
   },
 
   // 7. Experimental runtime features
@@ -555,7 +677,7 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     id: 'telemetry_enabled',
     category: 'experimental_runtime',
     heading: 'EXJIN Pulse telemetry',
-    purpose: 'Enables asynchronous EXJIN_TELEMETRY=1 session window logging off the presentation thread.',
+    purpose: 'Enables asynchronous EXJIN_TELEMETRY=1 session window logging independently of EXJIN_MODE.',
     storage: 'prefs',
     storageKey: 'telemetryEnabled',
     runtimeKey: 'EXJIN_TELEMETRY',
@@ -565,10 +687,30 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None.',
     perfImpact: 'Very low async overhead (measured in microseconds per window via pulse_overhead_us).',
     recommendedUse: 'Turn On when capturing diagnostics, diagnosing stutters, or running A/B tests.',
-    compatibilityNote: 'Strictly Off by default. Never silently enabled after launcher updates.',
+    compatibilityNote: 'Strictly independent of EXJIN_MODE in MK v0.1.15 (471c582..bb90bb6): launcher explicitly sets EXJIN_TELEMETRY=0 or 1.',
     options: [
-      { value: 'off', optionName: 'Off', explanation: 'Leaves EXJIN_TELEMETRY unset unless Adaptive runtime policy is set to Observe or Experimental.', visualImpact: 'None.', perfImpact: 'Zero telemetry overhead.', recommendedFor: 'Daily gameplay when diagnostics are not needed.' },
-      { value: 'on', optionName: 'On', explanation: 'Sets EXJIN_TELEMETRY=1 so Pulse emits DXGI VRAM, XeSS PresentStatus, and frame-time window logs.', visualImpact: 'None.', perfImpact: 'Minimal async overhead (reported as pulse_overhead_us).', recommendedFor: 'Diagnostics, Control Center charts, and Hardware Advisor evidence.' },
+      { value: 'off', optionName: 'Off', explanation: 'Sets EXJIN_TELEMETRY=0 explicitly, suppressing telemetry logs and GPU timestamps even when EXJIN_MODE is Observe or Experimental.', visualImpact: 'None.', perfImpact: 'Zero telemetry logging overhead.', recommendedFor: 'Daily gameplay when diagnostics are not needed.' },
+      { value: 'on', optionName: 'On', explanation: 'Sets EXJIN_TELEMETRY=1 explicitly so Pulse emits DXGI VRAM, XeSS PresentStatus, settings_ack, and frame-time window logs even when EXJIN_MODE=off.', visualImpact: 'None.', perfImpact: 'Minimal async overhead (reported as pulse_overhead_us).', recommendedFor: 'Diagnostics, Control Center charts, and Hardware Advisor evidence.' },
+    ],
+  },
+  {
+    id: 'gpu_timestamps',
+    category: 'experimental_runtime',
+    heading: 'GPU execution timestamps',
+    purpose: 'Controls EXJIN_GPU_TIMESTAMPS=1|0 for approximate command-list GPU span timing when telemetry is active.',
+    storage: 'prefs',
+    storageKey: 'gpuTimestamps',
+    runtimeKey: 'EXJIN_GPU_TIMESTAMPS',
+    lifecycle: 'restart',
+    controlKind: 'switch',
+    defaultValue: 'on',
+    visualImpact: 'None.',
+    perfImpact: 'Zero-wait query-heap reads when telemetry is active; automatically forced off (EXJIN_GPU_TIMESTAMPS=0) when EXJIN_TELEMETRY=0.',
+    recommendedUse: 'Keep On when profiling GPU execution; turn Off if isolating pure CPU/present overhead.',
+    compatibilityNote: 'List-level approximate spans only (gpu_exec_mode=list_span_approx), never per-pass timers.',
+    options: [
+      { value: 'off', optionName: 'Off', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=0 explicitly so no command-list GPU timestamp queries are emitted.', visualImpact: 'None.', perfImpact: 'Zero GPU timestamp overhead.', recommendedFor: 'Overhead-free captures or troubleshooting timestamp drops.' },
+      { value: 'on', optionName: 'On', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=1 when EXJIN_TELEMETRY=1 so Pulse records approximate graphics/compute execution spans.', visualImpact: 'None.', perfImpact: 'Low async query-heap overhead.', recommendedFor: 'GPU bottleneck and coverage diagnostics.' },
     ],
   },
   {
@@ -611,12 +753,17 @@ export function resolveRequestedValue(
   }
   switch (setting.id) {
     case 'telemetry_enabled': return prefs.telemetryEnabled ? 'on' : 'off'
+    case 'gpu_timestamps': return prefs.gpuTimestamps === false ? 'off' : 'on'
     case 'adaptive_policy': return prefs.adaptivePolicy || 'off'
     case 'telemetry_window': return String(clampTelemetryWindow(prefs.telemetryWindow))
     case 'translation_mode': return prefs.translationMode || 'inherit'
     case 'pc_heap_mb': return prefs.pcHeapMb || 'auto'
     case 'frame_pacing_mode': return prefs.framePacingMode || 'default'
     case 'stream_policy': return prefs.streamPolicy || 'baseline'
+    case 'env_weather': return prefs.weatherMode || 'dynamic'
+    case 'env_time_mode': return prefs.timeMode || 'auto'
+    case 'env_time_hour': return String(Math.round(Number.isFinite(prefs.timeHour) ? Number(prefs.timeHour) : 12))
+    case 'env_time_freeze': return prefs.timeFreeze ? 'on' : 'off'
     default: return setting.defaultValue
   }
 }
@@ -625,39 +772,150 @@ export function resolveEffectiveValue(
   setting: AdvancedSettingDef,
   requested: string,
   telemetry: TelemetryEffectiveHint | null | undefined,
-): { text: string; provenance: 'unobserved' | 'historical' | 'measured' | 'pending' | 'unsupported' } {
+  prefs?: Pick<ExjinRuntimePrefsShape, 'telemetryEnabled' | 'adaptivePolicy'>,
+): { text: string; provenance: 'unobserved' | 'historical' | 'measured' | 'pending' | 'unsupported'; pendingRestart?: boolean; ackState?: SettingAckState } {
   if (setting.storage === 'unsupported') {
     return { text: 'Unavailable (no runtime consumer)', provenance: 'unsupported' }
   }
-  if (!telemetry) {
+  const hasSession = !!telemetry && (telemetry.hasSession ?? ((telemetry.windowCount ?? 1) > 0))
+  const authority = prefs ? resolveEffectiveControllerAuthority(prefs) : null
+  if (telemetry && telemetry.telemetryActive === false) {
     return {
-      text: setting.lifecycle === 'live' ? `Requested: ${requested} (live)` : 'Unobserved (awaiting next session)',
+      text: 'Telemetry disabled (no runtime readback)',
       provenance: 'unobserved',
     }
   }
+  if (!telemetry || !hasSession) {
+    if (setting.id === 'gpu_timestamps' && authority && !authority.telemetryActive) {
+      return {
+        text: 'Off while EXJIN_TELEMETRY=0',
+        provenance: 'pending',
+      }
+    }
+    return {
+      text: setting.lifecycle === 'live'
+        ? `Saved (${requested}) — awaiting runtime ack`
+        : 'Unobserved (awaiting next session)',
+      provenance: setting.lifecycle === 'live' ? 'pending' : 'unobserved',
+    }
+  }
   const hist = !!telemetry.isStale
+  const ack = !hist && !telemetry.ackOutOfOrder ? telemetry.settingsAck?.[setting.id] : undefined
+  if (ack && ack.value) {
+    const state = ack.state.toLowerCase()
+    const mismatch = setting.id !== 'telemetry_enabled' && ack.value !== requested && !(
+      (requested === 'on' && (ack.value === '1' || ack.value === 'true'))
+      || (requested === 'off' && (ack.value === '0' || ack.value === 'false'))
+    )
+    switch (state) {
+      case 'effective':
+        return {
+          text: `${ack.value} (effective)`,
+          provenance: mismatch ? 'pending' : 'measured',
+          pendingRestart: mismatch && setting.lifecycle === 'restart',
+          ackState: 'effective',
+        }
+      case 'applied':
+        return {
+          text: `${ack.value} (applied${mismatch && setting.lifecycle === 'restart' ? ` · pending restart` : ''})`,
+          provenance: mismatch ? 'pending' : 'measured',
+          pendingRestart: mismatch && setting.lifecycle === 'restart',
+          ackState: 'applied',
+        }
+      case 'written':
+        return {
+          text: `${ack.value} (written — not proven visually effective)`,
+          provenance: 'pending',
+          ackState: 'written',
+        }
+      case 'received':
+        return {
+          text: `${ack.value} (received — awaiting write)`,
+          provenance: 'pending',
+          ackState: 'received',
+        }
+      case 'pending_reset':
+        return {
+          text: `${ack.value} (pending frame reset)`,
+          provenance: 'pending',
+          ackState: 'pending_reset',
+        }
+      case 'pending_restart':
+        return {
+          text: `${ack.value} (pending restart)`,
+          provenance: 'pending',
+          pendingRestart: true,
+          ackState: 'pending_restart',
+        }
+      case 'unsupported':
+        return {
+          text: `${ack.value} (unsupported on this build)`,
+          provenance: 'unsupported',
+          ackState: 'unsupported',
+        }
+      default:
+        return {
+          text: `${ack.value} (unrecognized ack state)`,
+          provenance: 'unobserved',
+          ackState: 'unknown',
+        }
+    }
+  }
   if (setting.id === 'frame_pacing_mode') {
     const eff = telemetry.framePacingEffective
+    const obsMode = telemetry.framePacingMode
+    const modeMismatch = !hist && !!obsMode && obsMode !== requested
     if (!eff || eff === 'unobserved' || eff === 'unknown') {
-      return { text: 'Unobserved (awaiting FLIP)', provenance: 'unobserved' }
+      return {
+        text: 'Unobserved (awaiting FLIP)',
+        provenance: 'unobserved',
+        pendingRestart: modeMismatch,
+      }
     }
     const flowSuffix = telemetry.flowOwner && telemetry.flowOwner !== 'unknown'
       ? ` · owner: ${telemetry.flowOwner}${telemetry.flowSpikeActive === true ? ' (spike)' : ''}`
       : ''
-    return { text: `${eff}${flowSuffix}`, provenance: hist ? 'historical' : 'measured' }
+    const restartSuffix = modeMismatch ? ` · pending restart (last: ${obsMode})` : ''
+    return {
+      text: `${eff}${flowSuffix}${restartSuffix}`,
+      provenance: hist ? 'historical' : modeMismatch ? 'pending' : 'measured',
+      pendingRestart: modeMismatch,
+    }
   }
   if (setting.id === 'adaptive_policy') {
-    if (!telemetry.advisoryMode) return { text: 'Unobserved', provenance: 'unobserved' }
-    return { text: telemetry.advisoryMode, provenance: hist ? 'historical' : 'measured' }
+    const obsMode = telemetry.advisoryMode
+    if (!obsMode) return { text: 'Unobserved', provenance: 'unobserved' }
+    const expectedMode = authority ? authority.controllerMode : requested
+    const modeMismatch = !hist && obsMode !== expectedMode
+    return {
+      text: modeMismatch ? `${obsMode} · pending restart (next: ${expectedMode})` : obsMode,
+      provenance: hist ? 'historical' : modeMismatch ? 'pending' : 'measured',
+      pendingRestart: modeMismatch,
+    }
   }
   if (setting.id === 'telemetry_enabled') {
+    if (requested === 'off') {
+      return {
+        text: hist ? 'Seen in prior session (requested off)' : 'Active in latest session · restart pending (off)',
+        provenance: hist ? 'historical' : 'pending',
+        pendingRestart: !hist,
+      }
+    }
     return {
-      text: hist ? 'Seen in prior session' : 'Active in latest session',
+      text: hist ? 'Seen in prior session' : 'Observed in latest session',
       provenance: hist ? 'historical' : 'measured',
     }
   }
+  if (setting.id === 'gpu_timestamps' && authority && !authority.telemetryActive) {
+    return {
+      text: 'Off while EXJIN_TELEMETRY=0',
+      provenance: 'pending',
+    }
+  }
   return {
-    text: setting.lifecycle === 'live' ? `Applied live: ${requested}` : 'Unobserved (next launch)',
+    text: setting.lifecycle === 'live'
+      ? `Saved (${requested}) — awaiting runtime ack`
+      : 'Unobserved (next launch)',
     provenance: setting.lifecycle === 'live' ? 'pending' : 'unobserved',
   }
 }
@@ -697,15 +955,29 @@ export function buildNextPrefs(
     pcHeapMb: current.pcHeapMb || 'auto',
     framePacingMode: current.framePacingMode || 'default',
     streamPolicy: current.streamPolicy || 'baseline',
+    gpuTimestamps: current.gpuTimestamps !== false,
+    weatherMode: current.weatherMode || 'dynamic',
+    timeMode: current.timeMode || 'auto',
+    timeHour: Number.isFinite(current.timeHour) ? Math.max(0, Math.min(23.999, Number(current.timeHour))) : 12,
+    timeFreeze: !!current.timeFreeze,
   }
   switch (settingId) {
     case 'telemetry_enabled': next.telemetryEnabled = value === 'on'; break
+    case 'gpu_timestamps': next.gpuTimestamps = value === 'on'; break
     case 'adaptive_policy': next.adaptivePolicy = value; break
     case 'telemetry_window': next.telemetryWindow = clampTelemetryWindow(value); break
     case 'translation_mode': next.translationMode = value; break
     case 'pc_heap_mb': next.pcHeapMb = value; break
     case 'frame_pacing_mode': next.framePacingMode = value; break
     case 'stream_policy': next.streamPolicy = value; break
+    case 'env_weather': next.weatherMode = value; break
+    case 'env_time_mode': next.timeMode = value; break
+    case 'env_time_hour': {
+      const h = Number(value)
+      next.timeHour = Number.isFinite(h) ? Math.max(0, Math.min(23.999, h)) : 12
+      break
+    }
+    case 'env_time_freeze': next.timeFreeze = value === 'on'; break
   }
   return next
 }
@@ -719,6 +991,11 @@ export function defaultAdvancedPrefs(): ExjinRuntimePrefsShape {
     pcHeapMb: 'auto',
     framePacingMode: 'default',
     streamPolicy: 'baseline',
+    gpuTimestamps: true,
+    weatherMode: 'dynamic',
+    timeMode: 'auto',
+    timeHour: 12,
+    timeFreeze: false,
   }
 }
 

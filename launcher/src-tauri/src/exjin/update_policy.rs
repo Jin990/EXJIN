@@ -22,6 +22,7 @@ pub const MAX_RELEASE_BYTES: u64 = 256 * 1024 * 1024;
 pub const PRESERVED_PATHS: &[&str] = &[
     "settings.ini",
     "launcher-config.json",
+    "exjin-prefs.json",
     "profiles/",
     "saves/",
     "shaders/cache/",

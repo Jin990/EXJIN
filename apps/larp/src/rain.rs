@@ -935,6 +935,49 @@ unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
     }
 }
 
+/// Checks whether the title's atmosphere preset manager currently holds an
+/// active mission/cutscene preset (reusing `STATE.mapped_cache` so no extra
+/// `VirtualQuery` calls occur on steady-state frames).
+/// # Safety
+/// Must be called on the title's weather thread immediately after `update_dynamic`.
+pub(crate) unsafe fn has_active_atmos_presets(mgr: usize) -> bool {
+    if mgr == 0 {
+        return false;
+    }
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    !mgr.is_multiple_of(4)
+        || !state.mapped_cache.check(mgr, 8, false)
+        // SAFETY: checked readable aligned 8-byte header in `mgr`.
+        || unsafe { word(mgr + 4) } != 0
+}
+
+/// Discovers `(index, kind_hash)` pairs from the title's live loaded weather
+/// type table whenever `(table_ptr, count)` changes from `prev_root`.
+/// # Safety
+/// Must be called on the title's weather thread immediately after `update_dynamic`.
+pub(crate) unsafe fn discover_weather_kinds(
+    base: usize,
+    prev_root: (usize, u32),
+) -> Option<(usize, u32, Vec<(usize, u32)>)> {
+    // SAFETY: `base` was validated by `rain::install` / `environment::install`.
+    let raw_table = unsafe { pointer(base + WEATHER_TYPES_PTR) };
+    let count = unsafe { word(base + WEATHER_TYPE_COUNT) };
+    if raw_table == 0 || (raw_table, count) == prev_root {
+        return None;
+    }
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let types = Types::checked_with(raw_table, count, &mut state.mapped_cache)?;
+    let mut entries = Vec::with_capacity(types.count);
+    for idx in 0..types.count {
+        if let Some(kind) = types.kind(idx, &mut state.mapped_cache)
+            && kind != 0
+        {
+            entries.push((idx, kind));
+        }
+    }
+    Some((raw_table, count, entries))
+}
+
 extern "system" fn hook_update_dynamic() {
     // SAFETY: detour publishes the trampoline before any title thread runs.
     let orig: extern "system" fn() =

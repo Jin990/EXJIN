@@ -19,6 +19,7 @@ import {
   LIGHTING_CONTRACT,
   parseModManifest,
   renderFrameTimeHistoryChart,
+  resolveEffectiveControllerAuthority,
   validateConfiguration,
   VRAM_TIER_GUIDANCE,
   type FramePacingModeId,
@@ -188,6 +189,12 @@ interface TelemetryWindow {
   flowDeadlineMs?: number | null
   flowSpikeActive?: boolean | null
   flowOwner?: string | null
+  // MK v0.1.15 (471c582..bb90bb6) independent authority, acks, and sequence ordering
+  telemetryActive?: boolean | null
+  policyMode?: string | null
+  settingsAck?: Record<string, { value: string; state: string; raw?: string }> | null
+  settingsAckSeq?: number | null
+  ackOutOfOrder?: boolean
 }
 
 interface SessionTelemetrySnapshot {
@@ -203,6 +210,14 @@ interface SessionTelemetrySnapshot {
   flaggedWindowCount?: number
   translationProfileDistrusted?: boolean
   translationDistrustSignature?: string | null
+  telemetryActive?: boolean | null
+  policyMode?: string | null
+  activeBuildFingerprint?: string | null
+  activeSessionId?: string | null
+  latestSettingsAck?: Record<string, { value: string; state: string; raw?: string }> | null
+  latestSettingsAckSeq?: number | null
+  staleSessionWindowsDropped?: number
+  outOfOrderAckWindows?: number
   latest: TelemetryWindow | null
   recent: TelemetryWindow[]
   note: string
@@ -215,6 +230,11 @@ interface ExjinRuntimePrefs {
   pcHeapMb?: 'auto' | '32' | '64' | '128'
   framePacingMode?: FramePacingModeId
   streamPolicy?: 'baseline' | 'deadline'
+  gpuTimestamps?: boolean
+  weatherMode?: 'dynamic' | 'clear' | 'cloudy' | 'overcast' | 'rain' | 'storm' | 'fog'
+  timeMode?: 'auto' | 'morning' | 'afternoon' | 'sunset' | 'night' | 'custom'
+  timeHour?: number
+  timeFreeze?: boolean
   telemetryWindow: number // Measured in frames (30–3600), NOT seconds.
 }
 
@@ -324,7 +344,6 @@ let modExpectedHash = ''
 let modDestKind: ModDestinationKind = 'default'
 let modConsent = false
 let modOverwrite = false
-let betaOptInNotice = false
 let onBeforeOpenPaletteClose: (() => void) | null = null
 
 function resetModPreviewState(): void {
@@ -383,17 +402,18 @@ function buildAdvisorContext() {
       fgMeasuredOverheadMb: w.fgMeasuredOverheadMb,
       fgReservedBudgetMb: w.fgReservedBudgetMb,
       demandPsoStalls: w.demandPsoStalls ?? null,
-      lateResources: w.lateResources ?? null,
-      missingResources: w.missingResources ?? null,
+      lateResources: w.streamLateResources ?? w.lateResources ?? null,
+      missingResources: w.streamMissingResources ?? w.missingResources ?? null,
       residencyChurn: w.residencyChurn ?? null,
       storageQueueWaiting: w.storageQueueWaiting ?? null,
       dominantSpikeCause: w.dominantSpikeCause ?? null,
-      windowPhase: w.windowPhase ?? null,
+      windowPhase: w.phase ?? w.windowPhase ?? null,
       framePacingEffective: w.framePacingEffective ?? null,
       internalVramMb: w.internalVramMb ?? null,
       adapterVramUsedMb: w.adapterVramUsedMb ?? null,
       adapterVramBudgetMb: w.adapterVramBudgetMb ?? null,
       adapterVramDedicatedMb: w.adapterVramDedicatedMb ?? null,
+      appliedActions: w.appliedActions ?? null,
     } : null,
   }
 }
@@ -633,6 +653,16 @@ function renderTelemetryBody(): string {
     : na()
   const presentedFpsVal = w?.presentedFps ?? w?.displayedFps ?? null
 
+  const authority = resolveEffectiveControllerAuthority(runtimePrefs)
+  const gpuTimingConfidence = !w
+    ? na()
+    : w.gpuExecMode === "disabled"
+      ? "Disabled"
+      : gpuIncomplete
+        ? `<small class="cc-src-tag warn">Incomplete</small> (dropped/out-of-window/unaligned)`
+        : (w.gpuExecSpanCount ?? 0) > 0 && coverageInfo.valid
+          ? `${esc(coverageInfo.text)} (${esc(w.gpuExecMode ?? "list_span_approx")})`
+          : na()
   const summaryRows = w ? [
     metricRow(t('Native FPS'), Number.isFinite(w.nativeFps) ? measuredOrHist(`${w.nativeFps.toFixed(1)} <small class="cc-src-tag">${esc(t('Measured'))}</small>`) : na()),
     metricRow(t('Generated FPS'), w.generatedFps != null ? measuredOrHist(`${w.generatedFps.toFixed(1)} <small class="cc-src-tag est">Derived</small>`) : na()),
@@ -669,6 +699,7 @@ function renderTelemetryBody(): string {
       : na()),
     metricRow('Graphics Exec (GPU)', execTag(w.gpuExecMs)),
     metricRow('Compute Exec (GPU)', execTag(w.computeExecMs)),
+    metricRow('GPU Timing Confidence', gpuTimingConfidence),
     metricRow('GPU Span Coverage / Mode', `${gpuSpanDetail}${w.gpuExecOutOfWindowSpans != null ? ` · ${w.gpuExecOutOfWindowSpans} out-of-window` : ''}${w.gpuExecMode ? ` · <code>${esc(w.gpuExecMode)}</code>` : ''}${w.gpuExecAlignment ? ` (${esc(w.gpuExecAlignment)})` : ''}`),
     metricRow('GPU Fence Wait', w.gpuWaitMs != null ? `${msOrNa(w.gpuWaitMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
     metricRow('Presentation Wait', w.presentMs != null ? `${msOrNa(w.presentMs, 2)} <small class="cc-src-tag">${esc(t('Measured'))}</small>` : na()),
@@ -723,11 +754,29 @@ function renderTelemetryBody(): string {
           <small class="cc-src-tag warn">Incomplete</small>
           <span class="cc-na">Unavailable</span>
         </div>
-        <p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}</p>
-        ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)</p>` : ''}
+        <p class="cc-muted">Window: <code>${esc(w.windowKind ?? 'unverified-boundaries')}</code>${w.windowId ? ` · ID: <code>${esc(w.windowId)}</code>` : ''} · Samples: ${w.sampleCount ?? w.frames}${w.startFrame != null && w.endFrame != null ? ` · Frames ${w.startFrame}–${w.endFrame}` : ''}${w.buildFingerprint ? ` · Build: <code>${esc(w.buildFingerprint)}</code>` : ''}${w.sessionId ? ` · Session: <code>${esc(w.sessionId)}</code>` : ''}${telemetrySnap?.latestSettingsAckSeq != null ? ` · Ack seq: <code>${telemetrySnap.latestSettingsAckSeq}</code>` : ''}</p>
+        ${telemetrySnap?.telemetryVersion ? `<p class="cc-muted">Format: <code>${esc(telemetrySnap.telemetryVersion)}</code>${w.schemaVersion != null ? ` (schema v${w.schemaVersion})` : ''} · Source: ${esc(telemetrySnap.sourceFile ?? 'unknown')} · ${telemetrySnap.windowCount} window(s)${(telemetrySnap.staleSessionWindowsDropped ?? 0) > 0 ? ` · ${telemetrySnap.staleSessionWindowsDropped} stale session dropped` : ''}${(telemetrySnap.outOfOrderAckWindows ?? 0) > 0 ? ` · ${telemetrySnap.outOfOrderAckWindows} out-of-order ack` : ''}</p>` : ''}
         <div class="cc-grid">${detailRows}</div>
+        ${(() => {
+          const acks = telemetrySnap?.latestSettingsAck ?? w?.settingsAck
+          const entries = acks ? Object.entries(acks) : []
+          if (!entries.length) {
+            return telemetrySnap?.telemetryActive === false
+              ? `<p class="cc-muted">Runtime settings acknowledgments withheld (<code>telemetry_active=false</code>).</p>`
+              : ''
+          }
+          const byState: Record<string, number> = {}
+          for (const [, a] of entries) {
+            byState[a.state] = (byState[a.state] ?? 0) + 1
+          }
+          const summary = Object.entries(byState).map(([st, n]) => `${st}: ${n}`).join(' · ')
+          return `<div class="cc-readback" aria-label="Runtime settings acknowledgments">
+            <p class="cc-muted"><strong>Settings ack (${entries.length}${telemetrySnap?.latestSettingsAckSeq != null ? `, seq ${telemetrySnap.latestSettingsAckSeq}` : ''}):</strong> ${esc(summary)}</p>
+            ${entries.slice(0, 18).map(([k, a]) => `<div class="cc-change-row"><code>${esc(k)}</code><span><code>${esc(a.value)}</code> · <small class="cc-src-tag${a.state === 'effective' || a.state === 'applied' ? '' : a.state === 'unsupported' ? ' warn' : ' hist'}">${esc(a.state)}</small></span></div>`).join('')}
+          </div>`
+        })()}
         <p class="cc-muted">Nonzero shared GPU memory (NON_LOCAL) alone is not proof of VRAM overflow. Title pool (<code>title_pool_used_mb</code> / <code>vram_peak_mb</code>) reflects internal pool readings, not DXGI adapter memory. Generated and Displayed/Presented FPS are derived strictly from measured XeSS <code>PresentStatus</code> ratios when active.</p>
-        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code></p>` : ''}
+        ${Array.isArray(w.appliedActions) && w.appliedActions.length ? `<p class="cc-muted">Applied actions: <code>${esc(w.appliedActions.join(', '))}</code>${w.appliedActions.includes('empty_heaps_queued') ? ' (note: <code>empty_heaps_queued</code> = offered to async release queue, not yet proven freed; <code>scratch_arenas_released</code> = dropped immediately)' : ''}</p>` : ''}
       </details>` : ''}
       ${busy ? `<p class="cc-muted">Diagnostics export becomes available once the game has stopped.</p>` : ''}
     </div>
@@ -736,13 +785,15 @@ function renderTelemetryBody(): string {
         <h3>Runtime Test Configuration</h3>
         <button type="button" class="btn sm primary" id="cc-open-advanced-test" data-cc-action="open-advanced-test">Open Advanced Test Settings</button>
       </div>
-      <p class="cc-muted">Control Center is read-only. Manage telemetry, frame pacing mode, streaming policy, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
+      <p class="cc-muted">Control Center is read-only. Manage telemetry, GPU timestamps, frame pacing mode, streaming policy, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
       <div class="cc-grid">
-        ${metricRow('Telemetry', runtimePrefs.telemetryEnabled ? 'On (next launch)' : 'Off (default)')}
+        ${metricRow('Telemetry (EXJIN_TELEMETRY)', `${runtimePrefs.telemetryEnabled ? '1 (On, next launch)' : '0 (Off, default)'}${runtimePrefs.telemetryEnabled && runtimePrefs.gpuTimestamps === false ? ' · timestamps off' : ''}`)}
+        ${metricRow('Effective Runtime Authority', `<code>EXJIN_MODE=${esc(authority.controllerMode)}</code> · policy: <code>${esc(authority.policyMode)}</code> · tel: <code>${authority.telemetryActive ? '1' : '0'}</code>`)}
         ${metricRow('Adaptive Policy', `<code>${esc(runtimePrefs.adaptivePolicy)}</code> · ${effectivePolicyTag}`)}
         ${metricRow('Frame Pacing Mode', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`)}
         ${metricRow('Stream Policy / Heap / Trans.', `<code>${esc(runtimePrefs.streamPolicy ?? 'baseline')}</code> / <code>${esc(runtimePrefs.pcHeapMb ?? 'auto')}</code> / <code>${esc(runtimePrefs.translationMode ?? 'inherit')}</code>`)}
       </div>
+      ${authority.controllerMode !== 'off' && !authority.telemetryActive ? `<p class="cc-muted">Note: <code>EXJIN_MODE=${esc(authority.controllerMode)}</code> runs background controllers while <code>EXJIN_TELEMETRY=0</code> suppresses logs and GPU timestamps.</p>` : ''}
     </div>`
 }
 
@@ -752,6 +803,12 @@ function renderValidatorBody(): string {
     launch: state.config.launch,
     hardware: state.hardware,
     activeRun: isBusyProcess(),
+    runtimePrefs,
+    runtimeAck: telemetrySnap && !telemetrySnap.isStale ? telemetrySnap.latestSettingsAck ?? undefined : undefined,
+    runtimeAckSessionId: telemetrySnap?.activeSessionId ?? null,
+    activeSessionId: telemetrySnap?.latest?.sessionId ?? telemetrySnap?.activeSessionId ?? null,
+    runtimeAckSeq: telemetrySnap?.latestSettingsAckSeq ?? null,
+    telemetryActive: telemetrySnap?.telemetryActive ?? null,
   })
   const hasMipOverride = state.config.launch.mipBias != null && state.config.launch.mipBias !== 0
   return `
@@ -785,10 +842,10 @@ function renderValidatorBody(): string {
     <div class="cc-card">
       <h3>${tx('Config Readback')}</h3>
       <div class="cc-readback">
-        ${report.readback.slice(0, 12).map(r => `
+        ${report.readback.map(r => `
           <div class="cc-change-row">
             <code>${esc(r.key)}</code>
-            <span><strong>${esc(r.saved)}</strong> · <small>${esc(r.timing)}</small></span>
+            <span><strong>${esc(r.saved)}</strong> → <code>${esc(r.effective)}</code> · <small>${esc(r.timing)} · ${esc(r.source)}</small></span>
           </div>`).join('')}
       </div>
     </div>`
@@ -1008,10 +1065,7 @@ function renderUpdatesBody(): string {
         <button type="button" class="btn sm" id="cc-previous-versions" data-cc-action="previous-versions" ${manual || state.updateInstalling ? 'disabled' : ''}>${tx('Other versions')}</button>
       </div>
       ${manual ? `<p class="cc-muted">Automatic updates are disabled on this platform; download verified releases from Jin990/EXJIN.</p>` : ''}
-      <label class="cc-check">
-        <input type="checkbox" id="cc-beta-optin" ${betaOptInNotice ? 'checked' : ''}>
-        <span>Beta channel opt-in (informational only; backend updater stays Stable until prereleases are published on Jin990/EXJIN).</span>
-      </label>
+      <p class="cc-muted">Channel status: <strong>Stable only</strong>. Beta channel opt-in is not yet wired to the backend updater and will remain pinned to Stable releases on <code>Jin990/EXJIN</code>.</p>
     </div>`
 }
 
@@ -1239,6 +1293,29 @@ async function runControlCenterAction(action: string): Promise<void> {
       } : null,
       lightingContract: LIGHTING_CONTRACT.map(c => ({ id: c.id, status: c.status, runtimeKey: c.runtimeKey })),
       runtimePrefs,
+      effectiveControllerAuthority: resolveEffectiveControllerAuthority(runtimePrefs),
+      runtimeSettingsAck: telemetrySnap ? {
+        telemetryActive: telemetrySnap.telemetryActive ?? null,
+        policyMode: telemetrySnap.policyMode ?? null,
+        activeBuildFingerprint: telemetrySnap.activeBuildFingerprint ?? null,
+        activeSessionId: telemetrySnap.activeSessionId ?? null,
+        settingsAckSeq: telemetrySnap.latestSettingsAckSeq ?? null,
+        staleSessionWindowsDropped: telemetrySnap.staleSessionWindowsDropped ?? 0,
+        outOfOrderAckWindows: telemetrySnap.outOfOrderAckWindows ?? 0,
+        acks: telemetrySnap.latestSettingsAck ?? null,
+      } : null,
+      settingsReadback: validateConfiguration({
+        values: state.values,
+        launch: state.config.launch,
+        hardware: state.hardware,
+        activeRun: isBusyProcess(),
+        runtimePrefs,
+        runtimeAck: telemetrySnap && !telemetrySnap.isStale ? telemetrySnap.latestSettingsAck ?? undefined : undefined,
+        runtimeAckSessionId: telemetrySnap?.activeSessionId ?? null,
+        activeSessionId: telemetrySnap?.latest?.sessionId ?? telemetrySnap?.activeSessionId ?? null,
+        runtimeAckSeq: telemetrySnap?.latestSettingsAckSeq ?? null,
+        telemetryActive: telemetrySnap?.telemetryActive ?? null,
+      }).readback,
       telemetry: telemetrySnap,
       settings: state.values,
     }, null, 2)
@@ -1458,8 +1535,6 @@ function wireControls(host: HTMLElement): void {
   if (modCons) modCons.onchange = () => { modConsent = modCons.checked; paintControlCenter() }
   const modOver = el<HTMLInputElement>('cc-mod-overwrite')
   if (modOver) modOver.onchange = () => { modOverwrite = modOver.checked }
-  const betaBox = el<HTMLInputElement>('cc-beta-optin')
-  if (betaBox) betaBox.onchange = () => { betaOptInNotice = betaBox.checked }
 }
 
 export function openControlCenter(tab?: ControlCenterTab): void {

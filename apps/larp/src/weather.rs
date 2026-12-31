@@ -848,7 +848,10 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
 extern "system" fn hook_weather_clock_save(save_buf: usize) -> i64 {
     let orig: extern "system" fn(usize) -> i64 =
         unsafe { std::mem::transmute(ORIG_WEATHER_CLOCK_SAVE.load(Ordering::Acquire)) };
+    // SAFETY: still on the title thread before the save serializes weather/clock globals.
+    unsafe { crate::environment::before_save() };
     let ret = orig(save_buf);
+    crate::environment::after_save();
     if let Ok(mut wd) = watchdog().lock() {
         wd.last_save_at = Some(Instant::now());
     }
@@ -859,6 +862,7 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
     let orig: extern "system" fn(usize) -> u64 =
         unsafe { std::mem::transmute(ORIG_WEATHER_CLOCK_LOAD.load(Ordering::Acquire)) };
     let ret = orig(save_buf);
+    crate::environment::on_load();
     PENDING_SEASON_SYNC.store(true, Ordering::Release);
     if let Ok(mut wd) = watchdog().lock() {
         wd.lock_accum_sec = 0.0;
@@ -953,7 +957,12 @@ extern "system" fn hook_update_dynamic() {
         unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
     // SAFETY: still on the title thread, immediately after its dynamic update.
-    unsafe { crate::rain::tick() };
+    // Run environment overrides before `rain::tick()` so wet weather selections
+    // immediately get rain presets and falling drops on the same tick.
+    unsafe {
+        crate::environment::tick();
+        crate::rain::tick();
+    }
 
     unsafe {
         if !weather_tables_ready(t) {
@@ -1042,7 +1051,11 @@ extern "system" fn hook_update_dynamic() {
             // Fix 7: Free-roam orphaned-lock / freeze watchdog.
             let has_lock = force_type >= 0 || frozen != 0;
             let in_freeroam =
-                on_mission == 0 && active_presets == 0 && !release_in_flight && !script_trans_active;
+                on_mission == 0
+                && active_presets == 0
+                && !release_in_flight
+                && !script_trans_active
+                && !crate::environment::owns_weather_lock();
             if has_lock && in_freeroam {
                 if force_type != wd.tracked_lock_type || frozen != wd.tracked_frozen {
                     wd.tracked_lock_type = force_type;

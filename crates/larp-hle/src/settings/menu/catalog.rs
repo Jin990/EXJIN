@@ -113,7 +113,7 @@ pub(super) fn capital(text: &str) -> String {
 
 pub(super) fn groups(tab: Tab) -> &'static [Group] {
     match tab {
-        Tab::Graphics => &[IMAGE, SMOOTHNESS, DETAIL, EFFECTS, EXPERIMENTAL],
+        Tab::Graphics => &[IMAGE, SMOOTHNESS, DETAIL, EFFECTS, ENVIRONMENT, EXPERIMENTAL],
         Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS],
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
@@ -462,6 +462,16 @@ options! {
         "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
         "rain_fix" => row("Rain fix",
             "Brings back missing rain in free roam. Missions and cutscenes keep their own rain."),
+    }
+    ENVIRONMENT("Weather and time") {
+        "env_weather" => row("Weather override",
+            "Requires supported build 1.0.2.1 and Weather fix. Dynamic restores normal weather. Overrides yield during missions, cutscenes and saves."),
+        "env_time_mode" => row("Time of day",
+            "Requires supported build 1.0.2.1 and Weather fix. Auto restores the normal clock. Does not pause mission timers."),
+        "env_time_hour" => row("Custom time hour",
+            "24-hour clock value used only when Time of day is Custom. Yields during missions, cutscenes and saves."),
+        "env_time_freeze" => row("Freeze time",
+            "Holds the current or selected time of day without pausing the title clock. Requires Weather fix and a supported build."),
     }
     EXPERIMENTAL("Experimental") {
         "neural_rendering" => row("Neural Rendering",

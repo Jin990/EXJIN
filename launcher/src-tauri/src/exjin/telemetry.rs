@@ -186,6 +186,32 @@ pub struct TelemetryWindow {
     pub flow_deadline_ms: Option<f64>,
     pub flow_spike_active: Option<bool>,
     pub flow_owner: Option<String>,
+    // MK v0.1.15 (471c582..bb90bb6) independent authority, acks, and sequence ordering.
+    pub telemetry_active: Option<bool>,
+    pub policy_mode: Option<String>,
+    pub settings_ack: BTreeMap<String, SettingAckEntry>,
+    pub settings_ack_seq: Option<u64>,
+    /// True when `settings_ack_seq` decreased relative to an earlier window in the same session.
+    pub ack_out_of_order: bool,
+}
+
+pub const VALID_ACK_STATES: &[&str] = &[
+    "received",
+    "written",
+    "applied",
+    "effective",
+    "pending_reset",
+    "pending_restart",
+    "unsupported",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingAckEntry {
+    pub value: String,
+    /// One of `received | written | applied | effective | pending_reset | pending_restart | unsupported | unknown`.
+    pub state: String,
+    pub raw: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -204,6 +230,15 @@ pub struct SessionTelemetrySnapshot {
     /// True when the runtime log reports a previously distrusted translation profile (MK 09fd44f deduplicates repeated warnings, never repairs distrust).
     pub translation_profile_distrusted: bool,
     pub translation_distrust_signature: Option<String>,
+    // v0.1.15 active-session identity & ordered ack summary.
+    pub telemetry_active: Option<bool>,
+    pub policy_mode: Option<String>,
+    pub active_build_fingerprint: Option<String>,
+    pub active_session_id: Option<String>,
+    pub latest_settings_ack: BTreeMap<String, SettingAckEntry>,
+    pub latest_settings_ack_seq: Option<u64>,
+    pub stale_session_windows_dropped: usize,
+    pub out_of_order_ack_windows: usize,
     pub latest: Option<TelemetryWindow>,
     pub recent: Vec<TelemetryWindow>,
     pub note: String,
@@ -482,9 +517,82 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWindow> {
         flow_deadline_ms: f64_opt("flow_deadline_ms"),
         flow_spike_active: bool_opt_strict("flow_spike_active"),
         flow_owner: str_opt("flow_owner"),
+        telemetry_active: bool_opt_strict("telemetry_active"),
+        policy_mode: str_opt("policy_mode"),
+        settings_ack: kv
+            .get("settings_ack")
+            .map(|raw| parse_settings_ack(raw))
+            .unwrap_or_default(),
+        settings_ack_seq: u64_opt("settings_ack_seq"),
+        ack_out_of_order: false,
     };
     window.bottleneck = emitted_bottleneck.unwrap_or_else(|| classify_bottleneck(&window));
     Some(window)
+}
+
+const MAX_PARSED_SETTINGS_ACKS: usize = 64;
+
+/// Parses MK v0.1.15 `settings_ack=key:value@state,key2:value2@state2` tokens safely.
+/// - Handles all 7 states: `received`, `written`, `applied`, `effective`,
+///   `pending_reset`, `pending_restart`, `unsupported`.
+/// - Unknown states are preserved honestly as `"unknown"` (never promoted to `applied`/`effective`).
+/// - Malformed or empty pairs are ignored; bounded to `MAX_PARSED_SETTINGS_ACKS` entries.
+pub fn parse_settings_ack(raw: &str) -> BTreeMap<String, SettingAckEntry> {
+    let mut out = BTreeMap::new();
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | ','));
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("unknown")
+    {
+        return out;
+    }
+    for pair in trimmed.split(',') {
+        if out.len() >= MAX_PARSED_SETTINGS_ACKS {
+            break;
+        }
+        let pair = pair.trim();
+        let Some((key, rest)) = pair.split_once(':') else { continue };
+        let key = key.trim();
+        if key.is_empty()
+            || key.len() > 64
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            continue;
+        }
+        let rest = rest.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let (value_raw, state_raw) = match rest.rsplit_once('@') {
+            Some((v, s)) => (v.trim(), s.trim().to_ascii_lowercase()),
+            None => (rest, "unknown".to_owned()),
+        };
+        if value_raw.is_empty() {
+            continue;
+        }
+        let value: String = value_raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .take(32)
+            .collect();
+        if value.is_empty() {
+            continue;
+        }
+        let state = if VALID_ACK_STATES.contains(&state_raw.as_str()) {
+            state_raw
+        } else {
+            "unknown".to_owned()
+        };
+        out.insert(
+            key.to_owned(),
+            SettingAckEntry {
+                raw: format!("{value}@{state}"),
+                value,
+                state,
+            },
+        );
+    }
+    out
 }
 
 fn same_window_signature(a: &TelemetryWindow, b: &TelemetryWindow) -> bool {
@@ -496,21 +604,57 @@ fn same_window_signature(a: &TelemetryWindow, b: &TelemetryWindow) -> bool {
         && a.max_ms == b.max_ms
 }
 
-/// Scans a log text buffer for MK telemetry windows, resetting identity tracking on
-/// runtime hub restarts (`exjin-pulse: async runtime hub started`, per integration b916921)
-/// and distinguishing confirmed duplicates, overlapping ranges, rolling windows, startup/warmup
-/// windows, and mere identical consecutive metrics without explicit identity.
-pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
+fn parse_telemetry_log_with_stats(text: &str, limit: usize) -> (Vec<TelemetryWindow>, usize, usize) {
     let mut windows: Vec<TelemetryWindow> = Vec::new();
     let mut seen_ids = std::collections::BTreeSet::new();
+    let mut active_session_id: Option<String> = None;
+    let mut max_ack_seq: Option<u64> = None;
+    let mut stale_session_dropped = 0usize;
+    let mut out_of_order_acks = 0usize;
+
     for line in text.lines() {
-        // Window IDs restart per runtime hub; do not compare across sessions.
+        // Window IDs and ack sequences restart per runtime hub; discard prior session state.
         if line.contains("exjin-pulse: async runtime hub started") {
+            stale_session_dropped += windows.len();
             windows.clear();
             seen_ids.clear();
+            active_session_id = None;
+            max_ack_seq = None;
             continue;
         }
         let Some(mut w) = parse_telemetry_line(line) else { continue; };
+
+        // Reject prior-session windows when a newer distinct `session_id` starts.
+        if let Some(sid) = w.session_id.as_deref() {
+            match active_session_id.as_deref() {
+                Some(cur) if cur != sid => {
+                    stale_session_dropped += windows.len();
+                    windows.clear();
+                    seen_ids.clear();
+                    max_ack_seq = None;
+                    active_session_id = Some(sid.to_owned());
+                }
+                None => {
+                    active_session_id = Some(sid.to_owned());
+                }
+                _ => {}
+            }
+        }
+
+        // Detect out-of-order monotonic `settings_ack_seq` within the active session.
+        if let Some(seq) = w.settings_ack_seq {
+            if let Some(prev_max) = max_ack_seq {
+                if seq < prev_max {
+                    w.ack_out_of_order = true;
+                    out_of_order_acks += 1;
+                } else {
+                    max_ack_seq = Some(seq);
+                }
+            } else {
+                max_ack_seq = Some(seq);
+            }
+        }
+
         w.window_index = windows.len() + 1;
         if !w.startup_likely && w.window_index == 1 {
             w.startup_likely = w.low_sample_count
@@ -561,7 +705,14 @@ pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
     if windows.len() > limit {
         windows.drain(0..windows.len() - limit);
     }
-    windows
+    (windows, stale_session_dropped, out_of_order_acks)
+}
+
+/// Scans a log text buffer for MK telemetry windows, resetting identity tracking on
+/// runtime hub restarts or `session_id` transitions and distinguishing confirmed duplicates,
+/// overlapping ranges, rolling windows, startup/warmup windows, and out-of-order ack sequences.
+pub fn parse_telemetry_log(text: &str, limit: usize) -> Vec<TelemetryWindow> {
+    parse_telemetry_log_with_stats(text, limit).0
 }
 
 fn detect_translation_distrust(text: &str) -> (bool, Option<String>) {
@@ -643,6 +794,14 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             flagged_window_count: 0,
             translation_profile_distrusted: false,
             translation_distrust_signature: None,
+            telemetry_active: None,
+            policy_mode: None,
+            active_build_fingerprint: None,
+            active_session_id: None,
+            latest_settings_ack: BTreeMap::new(),
+            latest_settings_ack_seq: None,
+            stale_session_windows_dropped: 0,
+            out_of_order_ack_windows: 0,
             latest: None,
             recent: Vec::new(),
             note: "No runtime log found yet. Enable EXJIN_TELEMETRY=1 (opt-in) to capture EXJIN Pulse summaries.".to_owned(),
@@ -664,7 +823,7 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     .unwrap_or_default();
 
     let (translation_profile_distrusted, translation_distrust_signature) = detect_translation_distrust(&text);
-    let windows = parse_telemetry_log(&text, 24);
+    let (windows, stale_session_windows_dropped, out_of_order_ack_windows) = parse_telemetry_log_with_stats(&text, 24);
     let source_file = path.file_name().and_then(|n| n.to_str()).map(ToOwned::to_owned);
     if windows.is_empty() {
         return SessionTelemetrySnapshot {
@@ -680,6 +839,14 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
             flagged_window_count: 0,
             translation_profile_distrusted,
             translation_distrust_signature,
+            telemetry_active: None,
+            policy_mode: None,
+            active_build_fingerprint: None,
+            active_session_id: None,
+            latest_settings_ack: BTreeMap::new(),
+            latest_settings_ack_seq: None,
+            stale_session_windows_dropped,
+            out_of_order_ack_windows,
             latest: None,
             recent: Vec::new(),
             note: if translation_profile_distrusted {
@@ -703,8 +870,30 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let reproducible_window_count = windows.len().saturating_sub(flagged_window_count);
     let latest = windows.last().cloned();
     let telemetry_version = latest.as_ref().map(|w| w.format_version.to_owned());
+
+    // Pick highest in-order settings_ack snapshot from the active session, never fabricating
+    // acks when the runtime explicitly reported `telemetry_active=false`.
+    let latest_ack_win = if is_stale || latest.as_ref().and_then(|w| w.telemetry_active) == Some(false) {
+        None
+    } else {
+        windows
+            .iter()
+            .filter(|w| !w.ack_out_of_order && w.telemetry_active != Some(false))
+            .max_by_key(|w| w.settings_ack_seq.unwrap_or(0))
+    };
+    let latest_settings_ack = latest_ack_win
+        .map(|w| w.settings_ack.clone())
+        .unwrap_or_default();
+    let latest_settings_ack_seq = latest_ack_win.and_then(|w| w.settings_ack_seq);
+    let telemetry_active = latest.as_ref().and_then(|w| w.telemetry_active);
+    let policy_mode = latest.as_ref().and_then(|w| w.policy_mode.clone());
+    let active_build_fingerprint = latest.as_ref().and_then(|w| w.build_fingerprint.clone());
+    let active_session_id = latest.as_ref().and_then(|w| w.session_id.clone());
+
     let note = if is_stale {
         "Loaded previous session telemetry (stale: older than 1 hour).".to_owned()
+    } else if telemetry_active == Some(false) {
+        "Runtime reported telemetry_active=false; readback acknowledgments are withheld.".to_owned()
     } else if flagged_window_count > 0 {
         format!(
             "Loaded {} window(s): {} reproducible, {} flagged (startup/low-sample/duplicate/overlapping/unverified).",
@@ -729,6 +918,14 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
         flagged_window_count,
         translation_profile_distrusted,
         translation_distrust_signature,
+        telemetry_active,
+        policy_mode,
+        active_build_fingerprint,
+        active_session_id,
+        latest_settings_ack,
+        latest_settings_ack_seq,
+        stale_session_windows_dropped,
+        out_of_order_ack_windows,
         latest,
         recent: windows,
         note,
@@ -766,8 +963,15 @@ pub fn redact_diagnostics_json(input: &str) -> Result<String, String> {
             serde_json::Value::Object(fields) => {
                 fields.retain(|key, _| {
                     let key = key.to_ascii_lowercase();
-                    !matches!(key.as_str(), "path" | "sourcefile" | "username" | "hostname" |
-                        "computername" | "password" | "token" | "secret" | "authorization" | "apikey")
+                    !matches!(
+                        key.as_str(),
+                        "path" | "sourcefile" | "source_file" | "game_path" | "cache_dir"
+                            | "mods_dir" | "log_dir" | "username" | "user_name" | "hostname"
+                            | "host_name" | "computername" | "computer_name" | "password"
+                            | "token" | "access_token" | "auth_token" | "refresh_token"
+                            | "session_token" | "secret" | "client_secret" | "authorization"
+                            | "cookie" | "set-cookie" | "apikey" | "api_key" | "private_key"
+                    )
                 });
                 for child in fields.values_mut() {
                     clean(child);
@@ -812,7 +1016,11 @@ mod tests {
             },
             "telemetry": {"sourceFile": "private-user.log", "nativeFps": 17.5, "note": r"reading E:\other\folder"},
             "settings": {"example": "/mnt/private/cache", "number": 25},
-            "email": "someone@example.invalid"
+            "email": "someone@example.invalid",
+            "api_key": "secret-value",
+            "access_token": "tok-value",
+            "game_path": "relative/private/folder",
+            "private_key": "pem-value"
         });
         let encoded = redact_diagnostics_json(&input.to_string()).unwrap();
         let out: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -822,7 +1030,13 @@ mod tests {
         assert_eq!(out["settings"]["number"], 25);
         assert!(out["hardware"]["cacheStorage"].get("path").is_none());
         assert!(out["telemetry"].get("sourceFile").is_none());
+        assert!(out.get("api_key").is_none());
+        assert!(out.get("access_token").is_none());
+        assert!(out.get("game_path").is_none());
+        assert!(out.get("private_key").is_none());
         assert!(!encoded.contains("private"));
+        assert!(!encoded.contains("secret-value"));
+        assert!(!encoded.contains("tok-value"));
         assert!(!encoded.contains("example.invalid"));
         assert!(redact_diagnostics_json("{").is_err());
         assert!(redact_diagnostics_json(r#"{"schema":"other"}"#).is_err());
@@ -1253,6 +1467,76 @@ flow_spike_active=unknown flow_owner=unknown xefg_telemetry_drops=unknown title_
         assert_eq!(unk.flow_owner, None);
         assert_eq!(unk.xefg_telemetry_drops, None);
         assert_eq!(unk.title_pool_used_mb, None);
+    }
+
+    #[test]
+    fn parses_mk_v0115_authority_acks_and_all_seven_states() {
+        let line = "INFO exjin-pulse: schema_version=1 controller_mode=experimental policy_mode=advisory \
+telemetry_active=true build_fingerprint=bb90bb6 session_id=sess-100-170000 \
+frames=300 real_fps=31.2 window_id=1 window_samples=300 window_start_frame=301 window_end_frame=600 \
+window_mode=disjoint warmup=false settings_ack_seq=9 \
+settings_ack=draw_scale:0.8@received,frame_pacing:1@written,stream_policy:deadline@applied,\
+vsync:1@effective,upscaler:1@pending_reset,texture_sharpness:2@pending_restart,rain_fix:1@unsupported,\
+weird_key:x@bogus_state,malformed_no_colon,:empty_key@effective,empty_val:@written";
+        let w = parse_telemetry_line(line).expect("should parse MK v0.1.15 line");
+        assert_eq!(w.telemetry_active, Some(true));
+        assert_eq!(w.policy_mode.as_deref(), Some("advisory"));
+        assert_eq!(w.build_fingerprint.as_deref(), Some("bb90bb6"));
+        assert_eq!(w.session_id.as_deref(), Some("sess-100-170000"));
+        assert_eq!(w.settings_ack_seq, Some(9));
+        assert_eq!(w.settings_ack.get("draw_scale").map(|a| (a.value.as_str(), a.state.as_str())), Some(("0.8", "received")));
+        assert_eq!(w.settings_ack.get("frame_pacing").map(|a| (a.value.as_str(), a.state.as_str())), Some(("1", "written")));
+        assert_eq!(w.settings_ack.get("stream_policy").map(|a| (a.value.as_str(), a.state.as_str())), Some(("deadline", "applied")));
+        assert_eq!(w.settings_ack.get("vsync").map(|a| (a.value.as_str(), a.state.as_str())), Some(("1", "effective")));
+        assert_eq!(w.settings_ack.get("upscaler").map(|a| (a.value.as_str(), a.state.as_str())), Some(("1", "pending_reset")));
+        assert_eq!(w.settings_ack.get("texture_sharpness").map(|a| (a.value.as_str(), a.state.as_str())), Some(("2", "pending_restart")));
+        assert_eq!(w.settings_ack.get("rain_fix").map(|a| (a.value.as_str(), a.state.as_str())), Some(("1", "unsupported")));
+        // Unknown ack state must NEVER be promoted to applied/effective.
+        assert_eq!(w.settings_ack.get("weird_key").map(|a| a.state.as_str()), Some("unknown"));
+        assert!(!w.settings_ack.contains_key("malformed_no_colon"));
+        assert!(!w.settings_ack.contains_key("empty_val"));
+        assert!(parse_settings_ack("none").is_empty());
+        assert!(parse_settings_ack("unknown").is_empty());
+
+        // telemetry_active=false must stay explicit Some(false), never None/true.
+        let disabled = parse_telemetry_line(
+            "INFO exjin-pulse: frames=300 real_fps=30.0 telemetry_active=false policy_mode=advisory settings_ack=none settings_ack_seq=0",
+        )
+        .unwrap();
+        assert_eq!(disabled.telemetry_active, Some(false));
+        assert_eq!(disabled.policy_mode.as_deref(), Some("advisory"));
+        assert!(disabled.settings_ack.is_empty());
+        assert_eq!(disabled.settings_ack_seq, Some(0));
+    }
+
+    #[test]
+    fn rejects_stale_sessions_and_flags_out_of_order_ack_seq() {
+        let log = "\
+INFO exjin-pulse: frames=300 real_fps=25.0 session_id=sess-old window_id=1 window_start_frame=1 window_end_frame=300 window_mode=disjoint telemetry_active=true settings_ack=stream_policy:deadline@applied settings_ack_seq=5\n\
+INFO exjin-pulse: frames=300 real_fps=30.0 session_id=sess-new window_id=1 window_start_frame=1 window_end_frame=300 window_mode=disjoint telemetry_active=true settings_ack=stream_policy:baseline@applied settings_ack_seq=4\n\
+INFO exjin-pulse: frames=300 real_fps=31.0 session_id=sess-new window_id=2 window_start_frame=301 window_end_frame=600 window_mode=disjoint telemetry_active=true settings_ack=stream_policy:baseline@applied settings_ack_seq=2\n\
+INFO exjin-pulse: frames=300 real_fps=NaN session_id=sess-new\n";
+        let (wins, stale_dropped, ooo) = parse_telemetry_log_with_stats(log, 24);
+        assert_eq!(stale_dropped, 1, "prior session window must be dropped on session_id transition");
+        assert_eq!(wins.len(), 2, "only active session valid windows remain; NaN line ignored");
+        assert_eq!(wins[0].session_id.as_deref(), Some("sess-new"));
+        assert!(!wins[0].ack_out_of_order);
+        assert!(wins[1].ack_out_of_order, "decreasing settings_ack_seq must be flagged out-of-order");
+        assert_eq!(ooo, 1);
+
+        // read_latest_from_dir must select highest in-order seq (4), NOT out-of-order seq (2).
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("exjin-test.log");
+        std::fs::write(&log_path, log).unwrap();
+        let snap = read_latest_from_dir(dir.path());
+        assert_eq!(snap.active_session_id.as_deref(), Some("sess-new"));
+        assert_eq!(snap.latest_settings_ack_seq, Some(4));
+        assert_eq!(snap.stale_session_windows_dropped, 1);
+        assert_eq!(snap.out_of_order_ack_windows, 1);
+        assert_eq!(
+            snap.latest_settings_ack.get("stream_policy").map(|a| a.value.as_str()),
+            Some("baseline")
+        );
     }
 }
 

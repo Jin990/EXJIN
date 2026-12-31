@@ -1527,18 +1527,53 @@ mod tests {
         assert!(text.contains(controller.trim_end()) && !text.contains("frame_rate = 60"), "{text}");
     }
 
-    /// 0.9.1 refuses a profile with a key that is not on this list. A setting
-    /// added since must stay out of profiles, or out of them at its default
-    /// (`SettingsProfile::store_defaults`), before it is added here.
+    /// Preserve the frozen legacy profile contract, while explicitly allowing
+    /// EXJIN v0.1.15's environment controls in current profiles. Older launchers
+    /// cannot import profiles containing those new keys; do not silently strip
+    /// a user's selected weather or time to make an old launcher accept them.
     #[test]
-    fn profiles_carry_only_what_the_last_release_reads() {
+    fn profiles_carry_only_reviewed_settings() {
         let mut keys: Vec<_> = settings::SETTINGS
             .iter()
             .filter(|def| !def.ini_only() && !def.at_launch() && def.in_profiles())
             .map(|def| def.key)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, include_str!("profile_keys_0.9.1.txt").lines().collect::<Vec<_>>());
+        let mut expected: Vec<_> = include_str!("profile_keys_0.9.1.txt").lines().collect();
+        expected.extend(["env_time_freeze", "env_time_hour", "env_time_mode", "env_weather"]);
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn environment_controls_round_trip_in_current_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let mut config = Config::default();
+        config.paths.data_dir = base.join("data");
+        let path = base.join("Environment.json");
+        let settings = serde_json::json!({
+            "env_weather": "clear",
+            "env_time_mode": "custom",
+            "env_time_hour": "18",
+            "env_time_freeze": "on"
+        });
+        fs::write(&path, serde_json::json!({
+            "launch": {}, "settings": settings
+        }).to_string()).unwrap();
+        let (config, values) = edit(base, config, Action::Import(path.clone())).unwrap();
+        for (key, value) in settings.as_object().unwrap() {
+            assert_eq!(values.get(key).map(String::as_str), value.as_str(), "{key}");
+        }
+        export(config.clone(), &path).unwrap();
+        let exported: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(exported["settings"], settings);
+        let (config, values) = edit(base, config, Action::Select("Default".into())).unwrap();
+        assert!(values.is_empty());
+        let (_, values) = edit(base, config, Action::Select("Environment".into())).unwrap();
+        for (key, value) in settings.as_object().unwrap() {
+            assert_eq!(values.get(key).map(String::as_str), value.as_str(), "{key}");
+        }
     }
 
     #[test]

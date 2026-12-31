@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15 — EXJIN Runtime & Environmental Controls Candidate
+
+- Integrate independent telemetry and optimization authority, session-aware setting acknowledgments and experimental memory/streaming controls with bounded idle reclamation.
+- Add build-gated weather selection, time presets, custom time and freeze controls, with Weather Fix/save-hook protection. Rendered effects and save/load behavior require physical Windows gameplay validation.
+- Improve hardware advice and requested/written/effective setting reporting; preserve original shader/cache inputs. Bloom, glare, lens-flare intensity, scattering and volumetric fog intensity remain unavailable; variant metadata and diagnostic tooling are preparatory only.
+- Synchronize package versions and fail early on version inconsistencies. Hosted CI does not verify native FPS, VRAM, lighting, graphics quality or gameplay stability. Do not publish as stable before matched hardware validation.
+
 ## 0.1.14 — EXJIN Frame Pacing, Streaming & Advanced Settings Candidate
 
 - Add opt-in deadline-aware streaming, bounded pacing and memory policies with requested/effective diagnostics; preserve baseline defaults and native frame accounting.

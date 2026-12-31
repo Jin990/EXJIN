@@ -336,6 +336,40 @@ pub fn set_rain_hook_available() {
     RAIN_HOOK.store(true, Ordering::Relaxed);
 }
 
+/// Snapshot of live weather/time override capabilities registered by `apps/larp/src/environment.rs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnvCapabilitiesSnapshot {
+    pub build_supported: bool,
+    pub save_hooks_active: bool,
+    pub table_scanned: bool,
+    /// Bitmask for discovered categories: 0=clear, 1=cloudy, 2=overcast, 3=rain, 4=storm, 5=fog.
+    pub discovered_mask: u8,
+}
+
+/// Live callbacks wired by `apps/larp/src/environment.rs::install()` so F10 drives
+/// `environment.rs` directly without relying on environment variables.
+#[derive(Clone, Copy)]
+pub struct EnvControlHooks {
+    pub capabilities: fn() -> EnvCapabilitiesSnapshot,
+    pub set_weather: fn(u8),
+    pub set_time: fn(u8, f32),
+    pub set_time_freeze: fn(bool),
+}
+
+static ENV_HOOKS: std::sync::OnceLock<EnvControlHooks> = std::sync::OnceLock::new();
+static ENV_TIME_MODE: AtomicU8 = AtomicU8::new(0);
+static ENV_TIME_HOUR_BITS: AtomicU32 = AtomicU32::new(0x4140_0000); // 12.0f32
+
+/// Registers live environment control callbacks (called once on supported builds with `LARP_WEATHER_FIX=1`).
+pub fn register_env_hooks(hooks: EnvControlHooks) {
+    let _ = ENV_HOOKS.set(hooks);
+}
+
+/// Returns current live environment control capabilities, if registered.
+pub fn env_capabilities() -> EnvCapabilitiesSnapshot {
+    ENV_HOOKS.get().map(|h| (h.capabilities)()).unwrap_or_default()
+}
+
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -495,6 +529,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRenderingAutoMask
         | Target::NeuralRenderingPreset
         | Target::RainFix
+        | Target::EnvWeather
+        | Target::EnvTimeMode
+        | Target::EnvTimeHour
+        | Target::EnvTimeFreeze
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
         | Target::Controller(_)
@@ -614,6 +652,57 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::ColorFilter => larp_gpu::color_filter::ask(value),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
+        Target::EnvWeather => {
+            if let Some(hooks) = ENV_HOOKS.get() {
+                if let Some(v) = value {
+                    (hooks.set_weather)(v.round().clamp(0.0, 6.0) as u8);
+                } else if SETTINGS_LOADED.load(Ordering::Relaxed) {
+                    (hooks.set_weather)(0);
+                }
+            }
+        }
+        Target::EnvTimeMode => {
+            if let Some(v) = value {
+                let mode = v.round().clamp(0.0, 5.0) as u8;
+                ENV_TIME_MODE.store(mode, Ordering::Relaxed);
+                if let Some(hooks) = ENV_HOOKS.get() {
+                    let hour = f32::from_bits(ENV_TIME_HOUR_BITS.load(Ordering::Relaxed));
+                    (hooks.set_time)(mode, hour);
+                }
+            } else if SETTINGS_LOADED.load(Ordering::Relaxed) {
+                ENV_TIME_MODE.store(0, Ordering::Relaxed);
+                if let Some(hooks) = ENV_HOOKS.get() {
+                    let hour = f32::from_bits(ENV_TIME_HOUR_BITS.load(Ordering::Relaxed));
+                    (hooks.set_time)(0, hour);
+                }
+            }
+        }
+        Target::EnvTimeHour => {
+            if let Some(v) = value {
+                let hour = (v as f32).clamp(0.0, 23.999);
+                ENV_TIME_HOUR_BITS.store(hour.to_bits(), Ordering::Relaxed);
+                if let Some(hooks) = ENV_HOOKS.get() {
+                    let mode = ENV_TIME_MODE.load(Ordering::Relaxed);
+                    (hooks.set_time)(mode, hour);
+                }
+            } else if SETTINGS_LOADED.load(Ordering::Relaxed) {
+                let hour = 12.0f32;
+                ENV_TIME_HOUR_BITS.store(hour.to_bits(), Ordering::Relaxed);
+                if let Some(hooks) = ENV_HOOKS.get() {
+                    let mode = ENV_TIME_MODE.load(Ordering::Relaxed);
+                    (hooks.set_time)(mode, hour);
+                }
+            }
+        }
+        Target::EnvTimeFreeze => {
+            if let Some(hooks) = ENV_HOOKS.get() {
+                if let Some(v) = value {
+                    (hooks.set_time_freeze)(v >= 0.5);
+                } else if SETTINGS_LOADED.load(Ordering::Relaxed) {
+                    (hooks.set_time_freeze)(false);
+                }
+            }
+        }
         Target::PanelKey(_) | Target::PanelScale => panels::apply(def, value),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
@@ -628,6 +717,84 @@ fn ours(def: &Setting, value: Option<f64>) {
         }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
+    record_setting_ack_for(def, value);
+}
+
+static SETTINGS_LOADED: AtomicBool = AtomicBool::new(false);
+
+fn record_setting_ack_for(def: &Setting, value: Option<f64>) {
+    // Environment hooks publish authoritative live states directly when active; only
+    // emit Unsupported here when the hook is absent (unsupported build or no LARP_WEATHER_FIX=1).
+    if matches!(
+        def.target,
+        Target::EnvWeather | Target::EnvTimeMode | Target::EnvTimeHour | Target::EnvTimeFreeze
+    ) {
+        if ENV_HOOKS.get().is_none() {
+            let text = match value {
+                None => "default".to_owned(),
+                Some(v) if (v - v.round()).abs() < 1e-6 => format!("{}", v.round() as i64),
+                Some(v) => format!("{v:.2}"),
+            };
+            larp_gpu::exjin::record_setting_ack_state(
+                def.key,
+                text,
+                larp_gpu::exjin::SettingAckState::Unsupported,
+            );
+        }
+        return;
+    }
+    if !matches!(
+        def.key,
+        "upscaler"
+            | "upscaler_mode"
+            | "ray_reconstruction"
+            | "neural_rendering"
+            | "neural_rendering_passes"
+            | "reflex"
+            | "frame_warp"
+            | "texture_detail"
+            | "texture_sharpness"
+            | "anisotropic_filtering"
+            | "full_reflections"
+            | "raw_reflections"
+            | "display_mode"
+            | "hdr"
+            | "hdr_paper_white"
+            | "draw_scale"
+            | "crowd_density"
+            | "traffic_density"
+            | "frame_generation"
+            | "frame_generator"
+            | "frame_rate"
+            | "frame_pacing"
+            | "depth_of_field"
+            | "vignette"
+            | "heat_haze"
+            | "dark_edges"
+            | "color_filter"
+            | "first_person"
+            | "lens_flares_screen_res_div_exponent"
+            | "rain_fix"
+    ) {
+        return;
+    }
+    let state = if matches!(def.target, Target::RainFix) && !RAIN_HOOK.load(Ordering::Relaxed) {
+        larp_gpu::exjin::SettingAckState::Unsupported
+    } else if SETTINGS_LOADED.load(Ordering::Relaxed) {
+        match def.when {
+            When::Start(_) => larp_gpu::exjin::SettingAckState::PendingRestart,
+            When::Reset => larp_gpu::exjin::SettingAckState::PendingReset,
+            When::Now => larp_gpu::exjin::SettingAckState::Written,
+        }
+    } else {
+        larp_gpu::exjin::SettingAckState::Written
+    };
+    let text = match value {
+        None => "default".to_owned(),
+        Some(v) if (v - v.round()).abs() < 1e-6 => format!("{}", v.round() as i64),
+        Some(v) => format!("{v:.2}"),
+    };
+    larp_gpu::exjin::record_setting_ack_state(def.key, text, state);
 }
 
 /// How one of the layer's own options stands, where it can say: a line
@@ -648,6 +815,30 @@ fn ours_status(def: &Setting) -> String {
             "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
         }
         Target::RainFix => String::new(),
+        Target::EnvWeather | Target::EnvTimeMode | Target::EnvTimeHour | Target::EnvTimeFreeze => {
+            let caps = env_capabilities();
+            if !caps.build_supported {
+                "Unavailable. Requires build 1.0.2.1 and Weather fix (LARP_WEATHER_FIX=1) for save/load isolation.".into()
+            } else if !caps.save_hooks_active {
+                "Disabled. Enable Weather fix (LARP_WEATHER_FIX=1) to isolate saves before using overrides.".into()
+            } else if matches!(def.target, Target::EnvWeather) && !caps.table_scanned {
+                "Ready — waiting for the game's live weather table to finish loading.".into()
+            } else if matches!(def.target, Target::EnvWeather) {
+                let mut missing = Vec::new();
+                for (bit, name) in [(0, "clear"), (1, "cloudy"), (2, "overcast"), (3, "rain"), (4, "storm"), (5, "fog")] {
+                    if (caps.discovered_mask & (1 << bit)) == 0 {
+                        missing.push(name);
+                    }
+                }
+                if missing.is_empty() {
+                    "Active on build 1.0.2.1 (all 6 weather categories discovered).".into()
+                } else {
+                    format!("Active on build 1.0.2.1 (not found in table: {}).", missing.join(", "))
+                }
+            } else {
+                "Active on build 1.0.2.1 via time_offset (yields in missions and before saves).".into()
+            }
+        }
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => larp_gpu::framewarp::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
@@ -850,6 +1041,7 @@ pub fn load(path: PathBuf) {
     }
     larp_gpu::cardmem::observe_settings(&path, vram_choices);
     install(path, file, opts);
+    SETTINGS_LOADED.store(true, Ordering::Relaxed);
 }
 
 // Read the running choices, including environment pins and live F10 changes.
@@ -1203,6 +1395,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
+            | Target::EnvWeather
+            | Target::EnvTimeMode
+            | Target::EnvTimeHour
+            | Target::EnvTimeFreeze
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Controller(_)
@@ -1266,6 +1462,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
+            | Target::EnvWeather
+            | Target::EnvTimeMode
+            | Target::EnvTimeHour
+            | Target::EnvTimeFreeze
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Controller(_)

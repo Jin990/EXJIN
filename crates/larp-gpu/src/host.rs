@@ -22555,31 +22555,44 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
-            if crate::exjin::telemetry_enabled() {
-                crate::exjin::register_host_memory_provider(|| {
-                    crate::ram::memory().map(|m| (m.free, m.commit_free))
-                });
-                crate::exjin::register_process_memory_provider(crate::ram::process_checked);
-                crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool_count);
-                crate::exjin::register_queue_freq_provider(|q| {
-                    host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
-                });
-                crate::exjin::register_xefg_telemetry_provider(crate::xefg::take_telemetry_delta);
-                crate::exjin::register_overlay_menu_provider(crate::overlay::menu_shown);
-                crate::exjin::register_adapter_vram_provider(|| {
-                    let (used_mb, budget_mb) = card_memory_seen().map_or((None, None), |[budget, used]| {
-                        (
-                            Some((used >> 20).min(u64::from(u32::MAX)) as u32),
-                            Some((budget >> 20).min(u64::from(u32::MAX)) as u32),
-                        )
+            if crate::exjin::pulse_active() {
+                static EXJIN_PROVIDERS: std::sync::Once = std::sync::Once::new();
+                EXJIN_PROVIDERS.call_once(|| {
+                    crate::exjin::register_host_memory_provider(|| {
+                        crate::ram::memory().map(|m| (m.free, m.commit_free))
                     });
-                    let dedicated_mb = adapter_memory_seen()
-                        .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32);
-                    crate::exjin::AdapterVramSnapshot {
-                        used_mb,
-                        budget_mb,
-                        dedicated_mb,
-                    }
+                    crate::exjin::register_process_memory_provider(crate::ram::process_checked);
+                    crate::exjin::register_trim_read_pool(crate::mips::trim_read_pool_count);
+                    crate::exjin::register_release_empty_heaps_split(|| {
+                        let queued = crate::heaps::try_trim_idle_card_spare()
+                            + crate::heaps::offer_idle_pc_spares();
+                        let released = crate::detile_gpu::try_trim_idle();
+                        crate::exjin::ReclaimCounts { queued, released }
+                    });
+                    crate::exjin::register_shared_vram_provider(|| {
+                        card_memory_shared_seen()
+                            .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32)
+                    });
+                    crate::exjin::register_queue_freq_provider(|q| {
+                        host().and_then(|h| h.queue_clock(q)).map(|(_, hz)| hz)
+                    });
+                    crate::exjin::register_xefg_telemetry_provider(crate::xefg::take_telemetry_delta);
+                    crate::exjin::register_overlay_menu_provider(crate::overlay::menu_shown);
+                    crate::exjin::register_adapter_vram_provider(|| {
+                        let (used_mb, budget_mb) = card_memory_seen().map_or((None, None), |[budget, used]| {
+                            (
+                                Some((used >> 20).min(u64::from(u32::MAX)) as u32),
+                                Some((budget >> 20).min(u64::from(u32::MAX)) as u32),
+                            )
+                        });
+                        let dedicated_mb = adapter_memory_seen()
+                            .map(|bytes| (bytes >> 20).min(u64::from(u32::MAX)) as u32);
+                        crate::exjin::AdapterVramSnapshot {
+                            used_mb,
+                            budget_mb,
+                            dedicated_mb,
+                        }
+                    });
                 });
                 let (vram_used_mb, vram_budget_mb) = crate::pager::pressure_sample()
                     .map_or((None, None), |(_, _, used, budget)| {

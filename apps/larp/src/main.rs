@@ -7,6 +7,7 @@ mod agility;
 mod batch_contexts;
 mod census;
 mod copyback;
+mod environment;
 mod evidence;
 mod first_person_fov;
 mod heap_events;

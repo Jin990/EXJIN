@@ -33,9 +33,24 @@ import { esc } from '../ui'
 import { type Page } from '../views'
 
 type TelemetryMemSnippet = {
+  hasSession?: boolean
+  windowCount?: number
   isStale?: boolean
+  telemetryActive?: boolean | null
+  policyMode?: string | null
+  activeBuildFingerprint?: string | null
+  activeSessionId?: string | null
+  latestSettingsAck?: Record<string, { value: string; state: string; raw?: string }> | null
+  latestSettingsAckSeq?: number | null
   latest?: {
     advisoryMode?: string | null
+    policyMode?: string | null
+    telemetryActive?: boolean | null
+    buildFingerprint?: string | null
+    sessionId?: string | null
+    settingsAck?: Record<string, { value: string; state: string; raw?: string }> | null
+    settingsAckSeq?: number | null
+    ackOutOfOrder?: boolean
     framePacingMode?: string | null
     framePacingEffective?: string | null
     flowOwner?: string | null
@@ -120,17 +135,27 @@ function renderMemorySummaryCard(): string {
 }
 
 function buildEffectiveHint(): TelemetryEffectiveHint | null {
-  if (!telemetryHint?.latest) return null
+  if (!telemetryHint) return null
+  const lat = telemetryHint.latest
   return {
-    advisoryMode: telemetryHint.latest.advisoryMode,
-    framePacingMode: telemetryHint.latest.framePacingMode,
-    framePacingEffective: telemetryHint.latest.framePacingEffective,
-    flowOwner: telemetryHint.latest.flowOwner,
-    flowDeadlineMs: telemetryHint.latest.flowDeadlineMs,
-    flowSpikeActive: telemetryHint.latest.flowSpikeActive,
-    windowKind: telemetryHint.latest.windowKind,
-    phase: telemetryHint.latest.phase ?? telemetryHint.latest.windowPhase,
+    advisoryMode: lat?.advisoryMode,
+    policyMode: telemetryHint.policyMode ?? lat?.policyMode,
+    telemetryActive: telemetryHint.telemetryActive ?? lat?.telemetryActive,
+    buildFingerprint: telemetryHint.activeBuildFingerprint ?? lat?.buildFingerprint,
+    sessionId: telemetryHint.activeSessionId ?? lat?.sessionId,
+    settingsAck: telemetryHint.latestSettingsAck ?? lat?.settingsAck ?? null,
+    settingsAckSeq: telemetryHint.latestSettingsAckSeq ?? lat?.settingsAckSeq ?? null,
+    ackOutOfOrder: lat?.ackOutOfOrder,
+    framePacingMode: lat?.framePacingMode,
+    framePacingEffective: lat?.framePacingEffective,
+    flowOwner: lat?.flowOwner,
+    flowDeadlineMs: lat?.flowDeadlineMs,
+    flowSpikeActive: lat?.flowSpikeActive,
+    windowKind: lat?.windowKind,
+    phase: lat?.phase ?? lat?.windowPhase,
     isStale: telemetryHint.isStale,
+    hasSession: telemetryHint.hasSession ?? !!lat,
+    windowCount: telemetryHint.windowCount ?? (lat ? 1 : 0),
   }
 }
 
@@ -149,7 +174,7 @@ function filteredSettings() {
 function renderInspectorHtml(): string {
   const def = inspectedSettingId ? getAdvancedSetting(inspectedSettingId) : undefined
   const req = def ? resolveRequestedValue(def, runtimePrefs, state.values) : ''
-  return renderContextInspector(def, inspectedOptionValue, req, buildEffectiveHint())
+  return renderContextInspector(def, inspectedOptionValue, req, buildEffectiveHint(), runtimePrefs)
 }
 
 function updateInspectorOnly(): void {
@@ -210,9 +235,22 @@ function renderPageHtml(): string {
                 ${settings.map(s => {
                   const req = resolveRequestedValue(s, runtimePrefs, state.values)
                   const modified = s.storage !== 'unsupported' && req !== s.defaultValue
-                  return renderAdvancedSettingRow(s, req, buildEffectiveHint(), busy, modified)
+                  return renderAdvancedSettingRow(s, req, buildEffectiveHint(), busy, modified, runtimePrefs)
                 }).join('')}
               </div>
+              ${cat.id === 'weather_time' ? `
+                <div class="cc-banner ${state.config.launch.weatherFix ? 'ok' : 'warn'}" role="status" style="margin-top:10px">
+                  ${state.config.launch.weatherFix
+                    ? 'Save/load isolation active (<code>LARP_WEATHER_FIX=1</code>). Build <code>1.0.2.1</code> supports live weather/time edits inside F10.'
+                    : 'Weather &amp; time overrides require <strong>Weather fix</strong> (<code>LARP_WEATHER_FIX=1</code>) so saves stay isolated. Without it, the runtime reports <code>Unsupported</code>.'}
+                </div>
+                <div class="adv-inline-link">
+                  <span>Quick actions for weather &amp; time:</span>
+                  <div class="cc-btn-row">
+                    ${!state.config.launch.weatherFix ? `<button type="button" class="btn sm primary" id="adv-enable-weather-fix-btn" ${busy ? 'disabled' : ''}>Enable Weather fix</button>` : ''}
+                    <button type="button" class="btn sm ghost" id="adv-reset-env-btn" ${busy ? 'disabled' : ''}>Restore original weather &amp; time</button>
+                  </div>
+                </div>` : ''}
               ${cat.id === 'shaders_pipelines' ? `
                 <div class="adv-inline-link">
                   <span>Inspect shader, pipeline, and streaming cache health or perform selective cleanup:</span>
@@ -246,13 +284,17 @@ async function applySettingChange(settingId: string, rawValue: string): Promise<
       const next = buildNextPrefs(runtimePrefs, settingId, value)
       const saved = await invoke<ExjinRuntimePrefsShape>('exjin_set_runtime_prefs', { prefs: next })
       runtimePrefs = saved
-      statusMessage = `Saved ${def.heading}: ${value}. Applies on next game launch.`
+      if (settingId === 'telemetry_enabled' && value === 'off' && saved.adaptivePolicy !== 'off') {
+        statusMessage = `Saved ${def.heading}: off. On next launch, EXJIN_TELEMETRY=0 suppresses telemetry logs and GPU timestamps while EXJIN_MODE=${saved.adaptivePolicy} continues running.`
+      } else {
+        statusMessage = `Saved ${def.heading}: ${value}. Applies on next game launch.`
+      }
     } else if (def.storage === 'ini' && def.storageKey) {
       const prev = state.values[def.storageKey]
       try {
         await invoke('save_settings', { config: state.config, changes: { [def.storageKey]: value } })
         state.values[def.storageKey] = value
-        statusMessage = `Saved ${def.heading}: ${value} (applies live).`
+        statusMessage = `Saved ${def.heading}: ${value} (live — awaiting runtime ack).`
       } catch (err) {
         if (prev === undefined) delete state.values[def.storageKey]
         else state.values[def.storageKey] = prev
@@ -271,7 +313,7 @@ async function applySettingChange(settingId: string, rawValue: string): Promise<
 async function handleRestoreDefaults(): Promise<void> {
   const confirmed = await confirmAction(
     'Restore Advanced Test Settings defaults?',
-    '<p>This resets experimental runtime preferences (Pulse telemetry, adaptive policy, PC buffer heap, command-list translation, frame pacing mode, report interval) plus live <code>frame_pacing</code> and <code>lens_flares_screen_res_div_exponent</code> back to their safe defaults.</p><p>Your graphics presets, profiles, saves, game paths, and shader caches are not affected.</p>',
+    '<p>This resets experimental runtime preferences (Pulse telemetry, GPU timestamps, adaptive policy, PC buffer heap, command-list translation, streaming queue policy, frame pacing mode, report interval, weather mode, time mode/hour/freeze) plus live <code>frame_pacing</code> and <code>lens_flares_screen_res_div_exponent</code> back to their safe defaults.</p><p>Your graphics presets, profiles, saves, game paths, and shader caches are not affected.</p>',
     'Restore Defaults',
   )
   if (!confirmed) return
@@ -374,6 +416,43 @@ function wireAdvancedPage(): void {
       const tab = (btn.dataset.advOpenCcTab as 'advisor' | 'telemetry' | 'validator' | 'caches' | 'mods' | 'updates') || 'caches'
       openControlCenter(tab)
     })
+  })
+  root.querySelector('#adv-enable-weather-fix-btn')?.addEventListener('click', () => {
+    void (async () => {
+      const prev = state.config.launch.weatherFix
+      state.config.launch.weatherFix = true
+      try {
+        await invoke('save_config', { config: state.config })
+        statusMessage = 'Enabled Weather fix (LARP_WEATHER_FIX=1) for save/load isolation. Takes effect on next launch.'
+        setNotice(statusMessage)
+      } catch (err) {
+        state.config.launch.weatherFix = prev
+        errorMessage = String(err)
+        setNotice(`Could not enable Weather fix: ${errorMessage}`, true)
+      }
+      paintAdvancedPage()
+    })()
+  })
+  root.querySelector('#adv-reset-env-btn')?.addEventListener('click', () => {
+    void (async () => {
+      try {
+        const next: ExjinRuntimePrefsShape = {
+          ...runtimePrefs,
+          weatherMode: 'dynamic',
+          timeMode: 'auto',
+          timeHour: 12,
+          timeFreeze: false,
+        }
+        const saved = await invoke<ExjinRuntimePrefsShape>('exjin_set_runtime_prefs', { prefs: next })
+        runtimePrefs = saved
+        statusMessage = 'Restored weather and time defaults (Dynamic / Automatic / Freeze Off). Applies on next launch.'
+        setNotice(statusMessage)
+      } catch (err) {
+        errorMessage = String(err)
+        setNotice(`Could not reset weather & time: ${errorMessage}`, true)
+      }
+      paintAdvancedPage()
+    })()
   })
   root.querySelector('#adv-restore-defaults-btn')?.addEventListener('click', () => {
     void handleRestoreDefaults()

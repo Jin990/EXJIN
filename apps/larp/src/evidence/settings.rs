@@ -196,6 +196,10 @@ impl Settings {
                     | Target::PerfOverlay
                     | Target::PerfAlerts
                     | Target::RainFix
+                    | Target::EnvWeather
+                    | Target::EnvTimeMode
+                    | Target::EnvTimeHour
+                    | Target::EnvTimeFreeze
             ) {
                 continue;
             }

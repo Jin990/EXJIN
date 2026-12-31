@@ -7,7 +7,7 @@
 export type LightingControlStatus = 'supported-resolution-only' | 'awaiting-mk-contract'
 
 export interface LightingContractEntry {
-  id: 'glare_scatter_preset' | 'bloom_intensity' | 'glare_intensity' | 'lens_flare_intensity' | 'lens_flares_screen_res_div_exponent'
+  id: 'glare_scatter_preset' | 'bloom_intensity' | 'glare_intensity' | 'lens_flare_intensity' | 'volumetric_fog_intensity' | 'lens_flares_screen_res_div_exponent'
   controlName: string
   status: LightingControlStatus
   lifecycle: 'live' | 'restart' | 'unavailable'
@@ -17,11 +17,12 @@ export interface LightingContractEntry {
 }
 
 /**
- * Verified directly against ss-kit/EXJIN-Test baseline a7d65c217ed160aeb4b1eebd44da515a46cb2a9f:
- * - No runtime consumer exists for glare/scattering preset, bloom intensity, glare intensity,
- *   or lens flare intensity in crates/larp-game/src/settings.rs or crates/larp-hle/src/settings.rs.
- * - Only `lens_flares_screen_res_div_exponent` exists (untested, When::Now, resolution shift
- *   only with dynamic floor 2..=3 keeping BrightPass <=270px at >1080p or external upscalers).
+ * Verified directly against ss-kit/EXJIN-Test runtime commit c7223dd75917c8eb2145962a3db64c71e4b88dae:
+ * - Optional shader-variant isolation architecture lives in crates/larp-gpu/src/exjin/lighting_variant.rs
+ *   with Windows DXC + dxil.dll validation in scripts/validate-exjin-lighting-shaders.ps1.
+ * - Default Original (1.0) leaves all pinned v0.7.2 cache keys byte-identical; non-default controls
+ *   stay non-interactive until DXC/dxil-validated shader variants are verified.
+ * - Only `lens_flares_screen_res_div_exponent` exists (untested, When::Now, resolution shift only).
  */
 export const LIGHTING_CONTRACT: readonly LightingContractEntry[] = [
   {
@@ -31,7 +32,7 @@ export const LIGHTING_CONTRACT: readonly LightingContractEntry[] = [
     lifecycle: 'unavailable',
     plannedValues: 'Low / Medium / Original (default)',
     runtimeKey: null,
-    note: 'Interactive control omitted until MK provides a verified runtime consumer. Original appearance is preserved.',
+    note: 'Awaiting DXC/dxil-validated variant via scripts/validate-exjin-lighting-shaders.ps1 (heat_haze only skips heat-haze distortion). Original appearance preserved.',
   },
   {
     id: 'bloom_intensity',
@@ -40,7 +41,7 @@ export const LIGHTING_CONTRACT: readonly LightingContractEntry[] = [
     lifecycle: 'unavailable',
     plannedValues: 'Original (default)',
     runtimeKey: null,
-    note: 'Awaiting verified runtime consumer. Gamma and brightness are never substituted.',
+    note: 'Variant contract defined in lighting_variant.rs; omitted until Windows DXC/dxil validation passes. Gamma and brightness are never substituted.',
   },
   {
     id: 'glare_intensity',
@@ -49,7 +50,7 @@ export const LIGHTING_CONTRACT: readonly LightingContractEntry[] = [
     lifecycle: 'unavailable',
     plannedValues: 'Original (default)',
     runtimeKey: null,
-    note: 'Awaiting verified runtime consumer. Gamma and brightness are never substituted.',
+    note: 'Variant contract defined in lighting_variant.rs; omitted until Windows DXC/dxil validation passes. Gamma and brightness are never substituted.',
   },
   {
     id: 'lens_flare_intensity',
@@ -58,7 +59,16 @@ export const LIGHTING_CONTRACT: readonly LightingContractEntry[] = [
     lifecycle: 'unavailable',
     plannedValues: 'Original (default)',
     runtimeKey: null,
-    note: 'Separate from lens-flare resolution shift below. Awaiting verified intensity consumer.',
+    note: 'Separate from lens-flare resolution shift below. Omitted until Windows DXC/dxil validation passes.',
+  },
+  {
+    id: 'volumetric_fog_intensity',
+    controlName: 'Volumetric fog intensity',
+    status: 'awaiting-mk-contract',
+    lifecycle: 'unavailable',
+    plannedValues: 'Original (default)',
+    runtimeKey: null,
+    note: 'Separate from volumetrics_quality tier. Omitted until Windows DXC/dxil validation passes.',
   },
   {
     id: 'lens_flares_screen_res_div_exponent',

@@ -39,8 +39,9 @@ export function renderAdvancedSettingRow(
   telemetry: TelemetryEffectiveHint | null | undefined,
   disabled: boolean,
   isModified: boolean,
+  prefs?: Pick<import('./advanced-settings-schema').ExjinRuntimePrefsShape, 'telemetryEnabled' | 'adaptivePolicy'>,
 ): string {
-  const effective = resolveEffectiveValue(setting, requested, telemetry)
+  const effective = resolveEffectiveValue(setting, requested, telemetry, prefs)
   const headingId = `adv-lbl-${setting.id}`
   const isUnsupported = setting.controlKind === 'status-only' || setting.storage === 'unsupported'
   let controlHtml = ''
@@ -112,10 +113,11 @@ export function renderAdvancedSettingRow(
           ${lifecyclePillHtml(setting)}
         </div>
         <p class="adv-row-summary">${escHtml(setting.purpose)}</p>
-        ${!isUnsupported && effective.provenance !== 'unobserved' ? `
+        ${!isUnsupported ? `
           <div class="adv-eff-meta">
             <span>Requested: <code>${escHtml(requested)}</code></span>
             <span>Effective: <code>${escHtml(effective.text)}</code></span>
+            ${effective.pendingRestart ? '<span class="adv-pill pending">Restart pending</span>' : ''}
           </div>` : ''}
       </div>
       <div class="adv-row-control">${controlHtml}</div>
@@ -127,6 +129,7 @@ export function renderContextInspector(
   optionValue: string | null,
   requested: string,
   telemetry: TelemetryEffectiveHint | null | undefined,
+  prefs?: Pick<import('./advanced-settings-schema').ExjinRuntimePrefsShape, 'telemetryEnabled' | 'adaptivePolicy'>,
 ): string {
   if (!setting) {
     return `
@@ -140,7 +143,7 @@ export function renderContextInspector(
   const activeOption: AdvancedOptionDef | undefined =
     (optionValue ? setting.options.find(o => o.value === optionValue) : undefined)
     ?? setting.options.find(o => o.value === requested)
-  const effective = resolveEffectiveValue(setting, requested, telemetry)
+  const effective = resolveEffectiveValue(setting, requested, telemetry, prefs)
 
   return `
     <div class="adv-inspector-card" aria-live="polite">
@@ -185,6 +188,7 @@ export function renderContextInspector(
             <code>${escHtml(setting.storage === 'unsupported' ? 'original (locked)' : requested)}</code>
             <span class="adv-eff-arrow">→</span>
             <code>${escHtml(effective.text)}</code>
+            ${effective.pendingRestart ? ' <span class="adv-pill pending">Restart pending</span>' : ''}
           </dd>
         </div>
         ${setting.runtimeKey ? `

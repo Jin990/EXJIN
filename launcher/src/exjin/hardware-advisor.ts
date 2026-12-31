@@ -66,6 +66,9 @@ export interface TelemetryAdvisorEvidence {
   adapterVramUsedMb?: number | null
   adapterVramBudgetMb?: number | null
   adapterVramDedicatedMb?: number | null
+  // Auto Optimization 2.0 (v0.1.15): optional GPU utilization & split reclaim action honesty
+  gpuUtilPct?: number | null
+  appliedActions?: string[] | null
 }
 
 export interface CpuWorkerAdvice {
@@ -292,7 +295,7 @@ function presetValuesForTier(
   tier: VramTierLabel,
   caps: HardwareCapabilities,
 ): { presetId: AdvisorRecommendation['presetId']; consoleHint: 'series-s' | 'series-x'; settings: Values; evidence: EvidenceLevel; summary: string } {
-  const upscaler = caps.supportsDlss ? 'dlss' : 'fsr'
+  const upscaler = caps.supportsDlss ? 'dlss' : caps.supportsFsr ? 'fsr' : 'default'
   switch (tier) {
     case '4 GB':
       return {
@@ -635,6 +638,24 @@ export function buildAdvisorRecommendation(
         measuredFindings.push(`Measured streaming/residency pressure: late=${lateRes ?? '—'}, missing=${missingRes ?? '—'}, churn=${churnRes ?? '—'}${queueWaiting != null ? `, queue=${queueWaiting}` : ''}.`)
         if (!vramNearBudget) {
           pacingRecommendations.push('Streaming pressure detected without dedicated VRAM exhaustion — check storage throughput, shader preparation, and streaming backlog before altering texture quality or draw distance.')
+        }
+      }
+      const gpuUtil = cleanFinite(tel.gpuUtilPct, 0, 100)
+      if (gpuUtil != null) {
+        measuredFindings.push(`Measured GPU utilization: ${gpuUtil.toFixed(0)}%.`)
+        if (gpuUtil < 70 && nativeFps != null && nativeFps < 30 && !hasStreamingPressure) {
+          pacingRecommendations.push(`Low GPU utilization (${gpuUtil.toFixed(0)}%) with ${nativeFps.toFixed(1)} native FPS — likely CPU/presentation/limiter bound; lowering graphics quality will probably not improve FPS.`)
+        }
+      }
+      if (Array.isArray(tel.appliedActions) && tel.appliedActions.length) {
+        const queued = tel.appliedActions.includes('empty_heaps_queued')
+        const released = tel.appliedActions.includes('scratch_arenas_released')
+        if (queued && !released) {
+          measuredFindings.push('Background reclamation queued idle heaps for async release (`empty_heaps_queued`); actual memory drop is not yet confirmed.')
+        } else if (queued && released) {
+          measuredFindings.push('Background reclamation queued idle heaps (`empty_heaps_queued`) and dropped scratch buffers immediately (`scratch_arenas_released`).')
+        } else if (released) {
+          measuredFindings.push('Background reclamation dropped idle scratch buffers immediately (`scratch_arenas_released`).')
         }
       }
       if (fgMeasured != null) {
