@@ -58,9 +58,9 @@ pub struct ExjinRuntimePrefs {
     /// `"baseline"` leaves the env var unset to preserve exact upstream DirectStorage scheduling.
     #[serde(default = "default_stream_policy")]
     pub stream_policy: String,
-    /// Opt-in/out `EXJIN_GPU_TIMESTAMPS` (`true` by default when telemetry is enabled;
-    /// set `false` to emit `EXJIN_GPU_TIMESTAMPS=0` and disable list-level GPU timestamp queries).
-    #[serde(default = "default_true")]
+    /// Opt-in `EXJIN_GPU_TIMESTAMPS` (off by default; explicit saved On is preserved).
+    /// Basic telemetry remains independent from command-list GPU timestamp queries.
+    #[serde(default)]
     pub gpu_timestamps: bool,
     /// Startup weather default (`"dynamic" | "clear" | "cloudy" | "overcast" | "rain" | "storm" | "fog"`).
     /// Requires build 1.0.2.1 + `LARP_WEATHER_FIX=1`. Live in-game changes go through F10 (`environment.rs`).
@@ -75,10 +75,6 @@ pub struct ExjinRuntimePrefs {
     /// Startup non-pausing time freeze (`EXJIN_TIME_FREEZE=1`, default `false`).
     #[serde(default)]
     pub time_freeze: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_policy_mode() -> String {
@@ -161,7 +157,7 @@ impl Default for ExjinRuntimePrefs {
             pc_heap_mb: default_pc_heap_mb(),
             frame_pacing_mode: default_frame_pacing_mode(),
             stream_policy: default_stream_policy(),
-            gpu_timestamps: true,
+            gpu_timestamps: false,
             weather_mode: default_weather_mode(),
             time_mode: default_time_mode(),
             time_hour: default_time_hour(),
@@ -639,7 +635,7 @@ mod tests {
         assert_eq!(def.pc_heap_mb, "auto");
         assert_eq!(def.frame_pacing_mode, "default");
         assert_eq!(def.stream_policy, "baseline");
-        assert!(def.gpu_timestamps);
+        assert!(!def.gpu_timestamps);
         assert_eq!(def.weather_mode, "dynamic");
         assert_eq!(def.time_mode, "auto");
         assert!((def.time_hour - 12.0).abs() < 1e-4);
@@ -718,7 +714,9 @@ mod tests {
         assert_eq!(old.pc_heap_mb, "auto");
         assert_eq!(old.frame_pacing_mode, "default");
         assert_eq!(old.stream_policy, "baseline");
-        assert!(old.gpu_timestamps);
+        assert!(!old.gpu_timestamps);
+        let explicit: ExjinRuntimePrefs = serde_json::from_str(r#"{"telemetryEnabled":true,"adaptivePolicy":"observe","telemetryWindow":300,"gpuTimestamps":true}"#).unwrap();
+        assert!(explicit.gpu_timestamps);
         let dir = tempfile::tempdir().unwrap();
         for (choice, expected) in [
             ("inherit", None),
