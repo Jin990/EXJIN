@@ -88,7 +88,7 @@ def observed_fg_mode(export, windows):
 def report(export, windows):
     def aggregate(key, func):
         numbers = [w[key] for w in windows if finite(w.get(key))]
-        return round(func(numbers), 2) if numbers and len(numbers) == len(windows) else None
+        return func(numbers) if numbers and len(numbers) == len(windows) else None
     return {
         "version": export.get("appVersion"),
         "windows": len(windows),
@@ -128,9 +128,25 @@ def compare(before, after, same_route, min_fps=20, max_frame_ms=60, max_vram_mib
         reasons.append("Context mismatch: " + ", ".join(mismatches))
     if len(old) < 6 or len(new) < 6:
         reasons.append("Fewer than six valid disjoint gameplay windows in one or both sessions.")
-    required = ("native_fps_median", "native_fps_lowest_window", "worst_frame_ms", "highest_sampled_local_mib", "lowest_local_budget_mib", "lowest_available_ram_mib")
+    required = ("native_fps_median", "native_fps_lowest_window", "mean_frame_ms_median",
+                "worst_frame_ms", "worst_window_p99_ms", "lowest_window_1pct_fps",
+                "highest_sampled_local_mib", "lowest_local_budget_mib", "lowest_available_ram_mib")
     if any(a[key] is None or b[key] is None for key in required):
         reasons.append("Missing required measured values.")
+    for windows in (old, new):
+        for w in windows:
+            # Reject invalid physical measurements, rather than treating them
+            # as exceptional performance. A zero 1% low can be a real stall.
+            positive = ("maxMs", "p99Ms", "adapterVramBudgetMb")
+            nonnegative = ("low1Fps", "adapterVramUsedMb", "ramFreeMinMb")
+            if (any(not finite(w.get(k)) or w[k] <= 0 for k in positive)
+                    or any(not finite(w.get(k)) or w[k] < 0 for k in nonnegative)
+                    or w["maxMs"] < max(w["avgMs"], w["p99Ms"])):
+                reasons.append("Invalid or missing frame-time, low-FPS or memory measurements.")
+                break
+        else:
+            continue
+        break
     if reasons:
         return 2, {"status": "incomparable", "reasons": reasons, "baseline": a, "candidate": b}
     failures = []
@@ -146,6 +162,21 @@ def compare(before, after, same_route, min_fps=20, max_frame_ms=60, max_vram_mib
         failures.append("Sampled local VRAM exceeds the requested ceiling or minimum observed budget.")
     if b["lowest_available_ram_mib"] < 2048:
         failures.append("Available physical RAM fell below 2048 MiB.")
+    # Capture-to-capture variability is expected. These secondary limits
+    # are explicit engineering tolerances, not claims of statistical significance.
+    for key, label, allowance in (
+        ("mean_frame_ms_median", "Median mean frame time", max(1.0, a["mean_frame_ms_median"] * 0.05)),
+        ("worst_window_p99_ms", "Worst window p99 frame time", max(1.0, a["worst_window_p99_ms"] * 0.05)),
+        ("highest_sampled_local_mib", "Peak sampled VRAM", 128),
+    ):
+        if b[key] > a[key] + allowance:
+            failures.append(label + " regressed beyond comparison tolerance.")
+    for key, label, allowance in (
+        ("lowest_window_1pct_fps", "Lowest window 1% low FPS", max(0.5, a["lowest_window_1pct_fps"] * 0.05)),
+        ("lowest_available_ram_mib", "Minimum available physical RAM", 256),
+    ):
+        if b[key] < a[key] - allowance:
+            failures.append(label + " regressed beyond comparison tolerance.")
     return int(bool(failures)), {"status": "targets_missed" if failures else "targets_met_in_capture", "reasons": failures, "baseline": a, "candidate": b}
 
 
