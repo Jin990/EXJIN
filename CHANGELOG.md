@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.14 — EXJIN Frame Pacing, Streaming & Advanced Settings Beta candidate
+
+- Integrate opt-in deadline-aware streaming, bounded pacing and memory policies; preserve baseline defaults. Improve requested/effective telemetry, adapter vs title-pool memory separation and XeSS presentation diagnostics.
+- Move experimental controls to Advanced Test Settings; simplify Control Center and improve advisor descriptions and phase classification.
+- Recovery patch repairs pacing/controller precedence, host-RAM protection when GPU budget is unknown, diagnostics sanitization/bounds and native-test fixtures.
+- Successful public build [52921233210](https://github.com/Jin990/EXJIN/actions/runs/52921233210) at [7052b8ec69e3](https://github.com/Jin990/EXJIN/tree/7052b8ec69e39a4015767db6c055eb5438fb3f6b); 583 frontend, 683 native launcher (11 ignored) and 53 overlay tests passed; all 184 packaged and installed shader bytes verified. Diagnostic WARP access violation remains.
+- Owner 15-minute RTX 3050 Laptop 6 GB playtest matched build ID; no Play failure. Driving around 16–17 native FPS and 4.7–5.0 GB observed VRAM; latest telemetry window 24 native FPS / 39.7 displayed. Long frames and memory pressure remain unresolved. No matched A/B or guaranteed gain.
+- Public release pending; retain exact source target and verify asset checksums. See [release evidence](README.md#v0114-beta--frame-pacing-streaming--advanced-settings).
+
+## 0.1.13 — EXJIN Performance & Memory Beta
+
+- Published Windows beta; candidate validation passed at `a7d65c217ed160aeb4b1eebd44da515a46cb2a9f`. Experimental memory caps, GPU timing collection, advisor/cache and mod-import safeguards. No verified matched physical gameplay results; published tag is not the candidate revision. See [README](README.md#v0113-beta--performance--memory-update).
+
 ## 0.1.12 — EXJIN Runtime & Reliability Update
 
 - Revised integration validation passed at `f18550a326ae7c679cc79ef493ec73c1160c42b7`.

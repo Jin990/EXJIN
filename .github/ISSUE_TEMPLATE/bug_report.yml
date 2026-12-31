@@ -14,7 +14,7 @@ body:
     attributes:
       label: EXJIN version
       description: Include the release tag or build ID. Include both launcher and runtime versions if they differ.
-      placeholder: v0.1.11 Beta (include build ID)
+      placeholder: v0.1.14 Beta (include build ID)
     validations:
       required: true
 
@@ -88,7 +88,7 @@ body:
     id: performance
     attributes:
       label: Performance and cache state (if applicable)
-      description: Native FPS, displayed FPS, approximate VRAM/RAM, frame-time spikes, scene/route, warm or cold cache, preset and engine overrides, telemetry mode, requested and effective command-list translation, actual FG backend/multiplier, demand PSO stalls, RAM headroom, and whether disabling frame generation changes the issue.
+      description: Native FPS, displayed FPS, approximate VRAM/RAM, frame-time spikes, scene/route, warm or cold cache, preset and engine overrides, telemetry mode, requested and effective translation/pacing/streaming/controller modes, actual FG backend/multiplier, demand PSO stalls, adapter VRAM versus title-pool memory, RAM headroom, GPU timing coverage and dropped spans, and whether disabling frame generation changes the issue.
     validations:
       required: false
 
@@ -122,7 +122,7 @@ body:
         **Drag and drop the files into this box** (zip them if GitHub refuses a file):
         - Windows: `launcher.log` from the launcher’s **Open Logs** or **Open Logs Folder** action
         - Linux: choose **Log → Save log** in the Linux launcher. For the full terminal output, append `> exjin.log 2>&1` to the `linux/run.sh` command.
-        - For v0.1.11, attach a sanitized same-session Control Center diagnostic export when available. Do not post the raw export if it contains personal paths.
+        - Attach a sanitized same-session Control Center diagnostic export when available. Do not post the raw export if it contains personal paths.
         - For crashes, attach `7952987A/crashes.log` from your data folder. Check the actual data folder displayed in your launcher; do not guess the path.
       placeholder: Drop launcher.log and crashes.log here
     validations:
