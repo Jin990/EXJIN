@@ -440,9 +440,12 @@ export function buildAdvisorRecommendation(
     || nonGameplayPhase
     || (tel.windowKind != null && !['disjoint', 'independent'].includes(tel.windowKind))
   )
-  const canTrustAsCurrent = !!tel && !isHistorical && !buildMismatch && !profileMismatch && !isInvalidWindow && !tel.timingIncomplete
+  // The DXGI and OS memory samples are independent from incomplete GPU timestamps.
+  // Still reject stale, wrong-build, wrong-profile or invalid/duplicated windows.
+  const canTrustCurrentMemory = !!tel && !isHistorical && !buildMismatch && !profileMismatch && !isInvalidWindow
+  const canTrustAsCurrent = canTrustCurrentMemory && !tel?.timingIncomplete
 
-  const telBudgetBytes = canTrustAsCurrent && telBudgetMb != null
+  const telBudgetBytes = canTrustCurrentMemory && telBudgetMb != null
     ? telBudgetMb * 1024 * 1024
     : null
   const effectiveDriverBudget = cleanFinite(context.driverBudgetBytes, 1) ?? telBudgetBytes
@@ -550,6 +553,16 @@ export function buildAdvisorRecommendation(
       telemetrySource = 'measured'
     }
 
+    if (canTrustCurrentMemory && tel.timingIncomplete) {
+      if (dxgiUsedMb != null && telBudgetMb != null && telBudgetMb > 0 && dxgiUsedMb >= telBudgetMb * 0.96) {
+        measuredFindings.push(`Current DXGI sample: ${dxgiUsedMb} MiB used / ${telBudgetMb} MiB budget. GPU timing is incomplete, but local memory pressure is independently measured.`)
+        pacingRecommendations.push('Local VRAM is near or over budget: compare identical scenes with FG Off before changing texture or draw-distance quality.')
+      }
+      if (ramFreeMinMb != null && ramFreeMinMb < 2048) {
+        measuredFindings.push(`Current OS sample: only ${ramFreeMinMb} MiB available physical RAM. GPU timing is incomplete, but host memory pressure is independently measured.`)
+        pacingRecommendations.push('Low physical RAM: avoid speculative background work and verify memory headroom before changing quality settings.')
+      }
+    }
     if (canTrustAsCurrent) {
       const highFrameTime = (avgMs != null && avgMs >= 33.3) || (p50Ms != null && p50Ms >= 33.3) || (nativeFps != null && nativeFps < 30)
       if (nativeFps != null && nativeFps < 24) {
