@@ -277,7 +277,7 @@ pub fn apply_runtime_prefs_env(cmd: &mut std::process::Command, base: &Path) {
         cmd.env_remove("EXJIN_TIME");
     }
     if prefs.time_mode == "custom" {
-        cmd.env("EXJIN_TIME_HOUR", format!("{:.2}", prefs.time_hour));
+        cmd.env("EXJIN_TIME_HOUR", format!("{:.3}", prefs.time_hour));
     } else {
         cmd.env_remove("EXJIN_TIME_HOUR");
     }
@@ -690,8 +690,14 @@ mod tests {
         apply_runtime_prefs_env(&mut cmd, dir.path());
         assert_eq!(env_val(&cmd, "EXJIN_WEATHER"), Some(Some("rain".to_owned())));
         assert_eq!(env_val(&cmd, "EXJIN_TIME"), Some(Some("custom".to_owned())));
-        assert_eq!(env_val(&cmd, "EXJIN_TIME_HOUR"), Some(Some("18.50".to_owned())));
+        assert_eq!(env_val(&cmd, "EXJIN_TIME_HOUR"), Some(Some("18.500".to_owned())));
         assert_eq!(env_val(&cmd, "EXJIN_TIME_FREEZE"), Some(Some("1".to_owned())));
+
+        let near_midnight = ExjinRuntimePrefs { time_hour: 23.999, ..active };
+        std::fs::write(dir.path().join(PREFS_FILE), serde_json::to_vec(&near_midnight).unwrap()).unwrap();
+        let mut midnight_cmd = std::process::Command::new("unused-test-command");
+        apply_runtime_prefs_env(&mut midnight_cmd, dir.path());
+        assert_eq!(env_val(&midnight_cmd, "EXJIN_TIME_HOUR"), Some(Some("23.999".to_owned())));
 
         // Restoring defaults must remove stale inherited env vars.
         let def = ExjinRuntimePrefs::default();
