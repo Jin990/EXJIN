@@ -590,11 +590,18 @@ fn merge_raw_batch_reuse(
     frequency_hz: u64,
     expected_window: Option<(u64, u64)>,
 ) -> (GpuSpanWindow, Vec<(u64, u64)>, Vec<u64>) {
+    let untagged_spans = batch.span_count.saturating_sub(batch.frames.len() as u64);
     let (measured_frames, in_window_frames, out_of_window_spans) =
         count_distinct_and_aligned(&mut batch.frames, expected_window);
     batch.frames.clear();
-    let incomplete = batch.overflow_drops > 0 || out_of_window_spans > 0;
-    if batch.spans.is_empty() || frames == 0 || frequency_hz == 0 {
+    // An aligned Pulse window cannot represent GPU busy time if spans were
+    // lost, untagged or collected for a different frame window. Preserve counts
+    // for diagnosis, but skip the expensive interval sort on rejected windows.
+    let incomplete = batch.overflow_drops > 0 || out_of_window_spans > 0
+        || (expected_window.is_some() && untagged_spans > 0);
+    if batch.spans.is_empty() || frames == 0 || frequency_hz == 0
+        || (expected_window.is_some() && incomplete)
+    {
         batch.spans.clear();
         return (
             GpuSpanWindow {
@@ -1051,5 +1058,28 @@ mod merger_tests {
         assert_eq!(w.in_window_frames, 2);
         assert_eq!(w.out_of_window_spans, 1);
         assert!(w.incomplete);
+        assert_eq!(w.busy_ms, None, "rejected windows must not publish a GPU time");
+    }
+
+    #[test]
+    fn aligned_windows_with_overflow_or_untagged_spans_have_no_busy_time() {
+        let hz = 1_000_000_000;
+        let q = DoubleBufferedSpanQueue::new(16);
+        for i in 0..20 {
+            q.push_at(i * 10, i * 10 + 5, 1);
+        }
+        let (overflow, _) = q.drain_window_aligned(1, hz, Some((1, 1)));
+        assert_eq!(overflow.overflow_drops, 4);
+        assert!(overflow.incomplete);
+        assert_eq!(overflow.busy_ms, None);
+        q.push_at(0, 1_000_000, 2);
+        q.push_at(1_000_000, 2_000_000, 0);
+        let (untagged, _) = q.drain_window_aligned(1, hz, Some((2, 2)));
+        assert!(untagged.incomplete);
+        assert_eq!(untagged.busy_ms, None);
+        q.push_at(0, 2_000_000, 3);
+        let (clean, _) = q.drain_window_aligned(1, hz, Some((3, 3)));
+        assert!(!clean.incomplete);
+        assert_eq!(clean.busy_ms, Some(2.0));
     }
 }
