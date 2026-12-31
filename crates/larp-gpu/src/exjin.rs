@@ -668,6 +668,22 @@ pub(crate) fn compute_fg_fps(
     (Some(gen_fps), Some(disp_fps))
 }
 
+/// Measured XeSS output multiplier, independent of adaptive reserve authority.
+fn observed_xefg_multiplier(delta: XefgTelemetryDelta) -> Option<u32> {
+    if delta.last_enabled != Some(true)
+        || delta.shown_valid_presents == 0
+        || delta.contention_drops != 0
+        || delta.invalid_status != 0
+        || delta.failed != 0
+        || delta.shown.checked_sub(delta.generated) != Some(delta.shown_valid_presents)
+        || delta.shown % delta.shown_valid_presents != 0
+    {
+        return None;
+    }
+    let mult = delta.shown / delta.shown_valid_presents;
+    (2..=6).contains(&mult).then_some(mult as u32)
+}
+
 /// Classifies the session phase strictly from actually observed runtime signals.
 /// Never claims `"steady_gameplay"` when pause, menu, or settings-transition
 /// signals are unobserved (`None`).
@@ -1402,7 +1418,12 @@ fn pulse_producer() -> &'static PulseProducer {
                         let overhead_us = t0.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                         LAST_PULSE_OVERHEAD_US.store(overhead_us, Ordering::Relaxed);
 
-                        let mult = res.decision.effective_multiplier.max(1);
+                        let observed_mult = xefg_delta.and_then(observed_xefg_multiplier);
+                        let (fg_backend, mult) = match observed_mult {
+                            Some(mult) => ("xess", mult),
+                            None if res.backend.is_empty() => ("unknown", 1),
+                            None => (res.backend, res.decision.effective_multiplier.max(1)),
+                        };
                         let snapshot = TelemetrySnapshotV1 {
                             schema_version: TELEMETRY_SCHEMA_VERSION,
                             controller_mode: ctrl_mode,
@@ -1444,9 +1465,10 @@ fn pulse_producer() -> &'static PulseProducer {
                             vram_peak_mb: report.summary.vram_used_mb_peak,
                             vram_budget_min_mb: report.summary.vram_budget_mb_min,
                             shared_gpu_mem_mb: shared_used_mb,
-                            fg_backend: res.backend,
+                            fg_backend,
                             fg_effective_multiplier: mult,
-                            fg_reserve_mb: (res.decision.net_reserve_mb > 0 || res.backend != "none")
+                            fg_reserve_mb: (!res.backend.is_empty()
+                                && (res.decision.net_reserve_mb > 0 || res.backend != "none"))
                                 .then_some(res.decision.net_reserve_mb),
                             fg_memory_overhead_mb: None, // Untracked VRAM is not an FG-specific measurement.
                             ram_free_min_mb: report.summary.ram_free_mb_min,
@@ -1817,6 +1839,22 @@ mod tests {
         assert_eq!(stale_hold_timeout_ms(300, f64::NAN), MIN_STALE_HOLD_TIMEOUT_MS);
         assert_eq!(stale_hold_timeout_ms(0, 15.0), MIN_STALE_HOLD_TIMEOUT_MS);
         assert_eq!(stale_hold_timeout_ms(3_600, 10.0), MAX_STALE_HOLD_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn xefg_multiplier_is_measured_even_without_policy_reserve() {
+        let delta = XefgTelemetryDelta {
+            shown_valid_presents: 300,
+            shown: 600,
+            generated: 300,
+            last_enabled: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(observed_xefg_multiplier(delta), Some(2));
+        assert_eq!(observed_xefg_multiplier(XefgTelemetryDelta { last_enabled: Some(false), ..delta }), None);
+        assert_eq!(observed_xefg_multiplier(XefgTelemetryDelta { contention_drops: 1, ..delta }), None);
+        assert_eq!(observed_xefg_multiplier(XefgTelemetryDelta { shown: 599, generated: 299, ..delta }), None);
+        assert_eq!(observed_xefg_multiplier(XefgTelemetryDelta::default()), None);
     }
 
     #[test]
