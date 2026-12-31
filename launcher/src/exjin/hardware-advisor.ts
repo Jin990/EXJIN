@@ -6,6 +6,12 @@
 
 import type { Hardware, LaunchOptions, Values } from '../types'
 
+// Preserve explicit lower scene-density settings when recommending performance tiers.
+export function capDensity(current: string | undefined, ceiling: string): string {
+  if (current == null || !/^\d+(?:\.\d+)?%$/.test(current) || !/^\d+(?:\.\d+)?%$/.test(ceiling)) return ceiling
+  return Number(current.slice(0, -1)) < Number(ceiling.slice(0, -1)) ? current : ceiling
+}
+
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'unknown'
 export type VramTierLabel = 'unknown' | '4 GB' | '6 GB' | '8 GB' | '10–12 GB' | '16 GB+'
 export type RamTierLabel = 'unknown' | '< 16 GB' | '16 GB' | '32 GB+'
@@ -457,6 +463,11 @@ export function buildAdvisorRecommendation(
   if (tier === 'unknown') return null
 
   const base = presetValuesForTier(tier, caps)
+  if (tier === '4 GB' || tier === '6 GB') {
+    for (const key of ['crowd_density', 'traffic_density'] as const) {
+      base.settings[key] = capDensity(currentValues[key], base.settings[key])
+    }
+  }
   const warnings: string[] = []
   const measuredFindings: string[] = []
   const pacingRecommendations: string[] = []
