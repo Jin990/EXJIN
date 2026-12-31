@@ -22436,6 +22436,44 @@ impl crate::device::Device {
     }
 }
 
+/// Bounds repetitive moderate-hitch logging while Pulse retains every frame.
+#[derive(Default)]
+struct HitchLogGate {
+    last: Option<std::time::Instant>,
+    suppressed: u64,
+    suppressed_max_us: u32,
+}
+
+impl HitchLogGate {
+    fn admit(&mut self, now: std::time::Instant, frame_us: u32, verbose: bool) -> Option<(u64, u32)> {
+        // Never rate-limit severe hitches, explicit detail captures, or
+        // sessions without Pulse. Native pacing and counters are unchanged.
+        if verbose || frame_us >= 250_000
+            || self.last.is_none_or(|last| now.saturating_duration_since(last) >= std::time::Duration::from_secs(1))
+        {
+            self.last = Some(now);
+            return Some((std::mem::take(&mut self.suppressed), std::mem::take(&mut self.suppressed_max_us)));
+        }
+        self.suppressed = self.suppressed.saturating_add(1);
+        self.suppressed_max_us = self.suppressed_max_us.max(frame_us);
+        None
+    }
+}
+
+#[test]
+fn hitch_log_gate_preserves_severe_and_verbose_hitches_and_aggregates_moderate_ones() {
+    use std::time::{Duration, Instant};
+    let mut gate = HitchLogGate::default();
+    let start = Instant::now();
+    assert_eq!(gate.admit(start, 65_000, false), Some((0, 0)));
+    assert_eq!(gate.admit(start + Duration::from_millis(100), 80_000, false), None);
+    assert_eq!(gate.admit(start + Duration::from_millis(200), 90_000, false), None);
+    assert_eq!(gate.admit(start + Duration::from_millis(300), 250_000, false), Some((2, 90_000)));
+    assert_eq!(gate.admit(start + Duration::from_millis(400), 65_000, true), Some((0, 0)));
+    assert_eq!(gate.admit(start + Duration::from_millis(500), 67_000, false), None);
+    assert_eq!(gate.admit(start + Duration::from_millis(1400), 66_000, false), Some((1, 67_000)));
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -22452,6 +22490,7 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    hitch_log: HitchLogGate,
     gate: crate::frame::GateStats,
     adaptive_wait_us: u64,
     prep_copies: HitchCopies,
@@ -22482,6 +22521,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            hitch_log: HitchLogGate::default(),
             gate: Default::default(),
             adaptive_wait_us: 0,
             prep_copies: HitchCopies::default(),
@@ -22629,7 +22669,11 @@ impl Meter {
                 present_us: h_us[HITCH_PRESENT],
                 paced_us,
             });
-            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
+            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active()
+                && let Some((suppressed_hitches, suppressed_max_us)) = self.hitch_log.admit(
+                    now, dt_us, detail.is_some() || !crate::exjin::telemetry_enabled(),
+                )
+            {
                 let (recovers, wait_us) = FRAME_BATCH_STATS.get().map_or((0, 0), |take| take());
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
@@ -22664,6 +22708,8 @@ impl Meter {
                     making = crate::pipeline::making(),
                     batch_recovers = (recovers != 0).then_some(recovers),
                     batch_wait_ms = (wait_us != 0).then_some(wait_us as f64 / 1e3),
+                    suppressed_hitches = (suppressed_hitches != 0).then_some(suppressed_hitches),
+                    suppressed_max_ms = (suppressed_hitches != 0).then_some(suppressed_max_us as f64 / 1e3),
                     "hitch: frame interval exceeded threshold"
                 );
                 if let Some(sample) = detail {
