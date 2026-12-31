@@ -25,12 +25,15 @@ Version markers intentionally remain 0.1.15 until release qualification.
 
 - Corrected Advanced Test Settings and Advisor save routing: the Tauri save command requires dataDir and changes, not a config object. Both now use the normal serialized title-settings writer, preserving profile and default-removal semantics. Block advanced preference edits until initial load and during a write; refresh actual preferences when opening Validator/Advisor. Decimal custom-hour input and three-place launcher environment serialization avoid false rounding to 24:00. These are launcher persistence/transport fixes, not confirmation of visual game-world effects. A failed combined default reset can still leave one store changed; the UI reports failure.
 
+- Opt-in real-FPS profiles in Control Center / Hardware Advisor use existing supported resolution, upscaling and explicit frame-generation controls. On a 1920×1080 16:9 output they can reduce requested output pixel count by 24.9% (1664×936) or 55.6% (1280×720), not a measured FPS gain. The 720p profile can reduce explicit population/draw settings without overriding existing lower values or non-default advanced LOD controls. The 4/6 GB Advisor recommendations preserve lower explicit population settings. Legacy graphics presets remain unchanged. Lower resolution reduces image detail. No new graphics backend or shaders.
+
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
 - v0.1.16 readback regression suite: 8 passed.
 - Foreground refresh scheduling and stale read regressions: 3 passed.
 - Circular UI log retention tests: 3 passed.
 - Advanced settings persistence contract, advertised preference roundtrips and decimal hour regressions: 3 passed.
+- Real-FPS profile and low-density Advisor regressions: 4 passed.
 - Diagnostic comparison tool: 8 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
 - Full Rust compile (including added hysteresis and preference tests), TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
