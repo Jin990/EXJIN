@@ -138,7 +138,7 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   let failed = false
   state.settingsQueue = write
     .then(result => {
-      if (request !== state.settingsRequest) return
+      if (request !== state.settingsRequest || dataDir !== state.config.paths.dataDir) return
       state.values = result
       state.runtimeAuto?.changed()
       if (flashLabel) flashSaved(t('Saved · {0}', t(flashLabel)))
@@ -203,6 +203,30 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   }
 }
 
+// Advanced settings and advisor changes must use the same serialized writer
+// as the regular settings page, including default removal and error tracking.
+async function saveTitleSettingsBatch(changes: Values): Promise<void> {
+  if (!state.config.paths.dataDir) throw new Error('Select a data folder before saving settings.')
+  for (const key of Object.keys(changes)) {
+    if (state.config.linux && Object.hasOwn(state.config.linux.pins, key)) {
+      throw new Error(`Setting is pinned: ${key}`)
+    }
+  }
+  const previousFailure = state.lastSaveFailure
+  const directory = state.config.paths.dataDir
+  state.settingsRequest++
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === 'default') delete state.values[key]
+    else state.values[key] = value
+    state.pendingSettingWrites[key] = value
+  }
+  await flushSettingWrites()
+  if (directory !== state.config.paths.dataDir) throw new Error('Data folder changed while saving; reload settings for the current folder.')
+  if (state.lastSaveFailure !== previousFailure) {
+    throw state.lastSaveFailure?.error ?? new Error('Settings write failed.')
+  }
+}
+
 function scheduleColorSave(): void {
   window.clearTimeout(state.colorSaveTimer)
   state.colorSaveTimer = window.setTimeout(() => {
@@ -246,5 +270,6 @@ export {
   reportSaveFailure,
   saveConfig,
   saveTitleSetting,
+  saveTitleSettingsBatch,
   scheduleColorSave,
 }
