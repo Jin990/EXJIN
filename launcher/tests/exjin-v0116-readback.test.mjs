@@ -55,3 +55,24 @@ test('unknown streaming counters and active XeSS are never misrepresented', asyn
   assert.equal(frameGenerationStatus('xess', 2, true), 'xess 2×')
   assert.equal(frameGenerationStatus('none', 1, false), 'Off')
 })
+
+test('percentage readback only normalizes documented scale/density contracts', async () => {
+  const { runtimeValuesMatch } = await import('../src/exjin/settings-readback.ts')
+  for (const key of ['draw_scale', 'crowd_density', 'traffic_density']) {
+    assert.equal(runtimeValuesMatch(key, '0.70', '70%'), true)
+    assert.equal(runtimeValuesMatch(key, '0.10', '10%'), true)
+    assert.equal(runtimeValuesMatch(key, '0.60', '70%'), false)
+  }
+  assert.equal(runtimeValuesMatch('frame_generation', '0.70', '70%'), false)
+  const report = validateConfiguration({ values: { draw_scale: '70%' }, launch: {},
+    runtimeAck: { draw_scale: { value: '0.70', state: 'written' } } })
+  assert.equal(report.readback.find(r => r.key === 'draw_scale').matches, false)
+})
+test('timestamp overflow recommends low-overhead matched testing, not quality reduction', () => {
+  const hardware = { gpu: 'NVIDIA GeForce RTX 3050 6GB Laptop GPU', arch: 'ampere', vramBytes: 6 * 2 ** 30, logicalCores: 12 }
+  const evidence = { timingIncomplete: true, windowKind: 'disjoint', gpuExecMode: 'list_span_approx', gpuExecOverflowDrops: 19028, gpuExecOutOfWindowSpans: 15 }
+  const run = telemetry => buildAdvisorRecommendation(hardware, {}, { console: 'series-s', resolution: '1920x1080' }, null, { telemetry })
+  assert.ok(run(evidence).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
+  assert.ok(!run({ ...evidence, isStale: true }).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
+  assert.ok(!run({ ...evidence, gpuExecMode: 'disabled' }).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
+})
