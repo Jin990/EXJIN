@@ -25,6 +25,7 @@ import {
   type FramePacingModeId,
   type LocalModManifest,
 } from './exjin'
+import { frameGenerationStatus, streamingStatus } from './exjin/telemetry-evidence'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import type { ModList } from './mods'
@@ -629,8 +630,8 @@ function renderTelemetryBody(): string {
   const legacyPoolText = (w?.titlePoolUsedMb != null || w?.vramPeakMb != null)
     ? `${w.titlePoolUsedMb ?? w.vramPeakMb} / ${w.titlePoolBudgetMb ?? w.vramBudgetMinMb ?? '—'} MiB <small class="cc-src-tag hist">Title pool</small>`
     : na()
-  const streamingStatusText = w && (w.streamLateResources != null || w.streamMissingResources != null || w.lateResources != null || w.missingResources != null || w.storageQueueWaiting != null || w.pendingTextureUpgrades != null)
-    ? `${((w.streamLateResources ?? w.lateResources ?? 0) + (w.streamMissingResources ?? w.missingResources ?? 0)) > 0 ? 'Active pressure' : 'Steady'} · ${w.pendingTextureUpgrades ?? 0} pending`
+  const streamingStatusText = w
+    ? esc(streamingStatus(w.streamLateResources ?? w.lateResources, w.streamMissingResources ?? w.missingResources, w.pendingTextureUpgrades))
     : na()
   const xefgCountsText = w && (w.xefgPresents != null || w.xefgUntagged != null || w.xefgPauses != null || w.xefgFailed != null || w.xefgTelemetryDrops != null)
     ? `${w.xefgPresents ?? '—'} presents · ${w.xefgShownValidPresents ?? '—'} shown-valid · ${w.xefgInvalidStatus ?? '—'} invalid · ${w.xefgUntagged ?? '—'} untagged · ${w.xefgPauses ?? '—'} pauses · ${w.xefgFailed ?? '—'} failed · ${w.xefgTelemetryDrops ?? '—'} drops <small class="cc-src-tag">${esc(t('Measured'))}</small>`
@@ -717,7 +718,7 @@ function renderTelemetryBody(): string {
     metricRow('Storage queue / oldest wait', w.storageQueueWaiting != null ? `${w.storageQueueWaiting} / ${w.storageQueueOldestMs ?? '—'} ms` : na()),
     metricRow('Pending texture uploads', w.pendingTextureUpgrades != null ? String(w.pendingTextureUpgrades) : na()),
     metricRow('Geometry uploads (session)', w.geometryUploadedMb != null ? `${w.geometryUploadedMb.toFixed(2)} MiB` : na()),
-    metricRow('FG Backend / Mode', `${w.fgBackend == null ? na() : ['off', 'none'].includes(w.fgBackend.toLowerCase()) ? 'Off' : `${esc(w.fgBackend)} ${w.fgMult != null ? `${w.fgMult}×` : na()}`} · ${w.advisoryMode ? esc(w.advisoryMode) : na()}`),
+    metricRow('FG Backend / Mode', `${esc(frameGenerationStatus(w.fgBackend, w.fgMult, w.xefgLastEnabled))} · ${w.advisoryMode ? esc(w.advisoryMode) : na()}`),
   ].join('') : ''
 
   return `
