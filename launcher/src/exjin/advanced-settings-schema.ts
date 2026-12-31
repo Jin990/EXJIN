@@ -708,11 +708,11 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     defaultValue: 'on',
     visualImpact: 'None.',
     perfImpact: 'Zero-wait query-heap reads when telemetry is active; automatically forced off (EXJIN_GPU_TIMESTAMPS=0) when EXJIN_TELEMETRY=0.',
-    recommendedUse: 'Keep On when profiling GPU execution; turn Off if isolating pure CPU/present overhead.',
+    recommendedUse: 'Use On for GPU profiling. If timestamp spans overflow or are unaligned, keep Pulse telemetry On and turn timestamps Off for a matched performance-only run.',
     compatibilityNote: 'List-level approximate spans only (gpu_exec_mode=list_span_approx), never per-pass timers.',
     options: [
-      { value: 'off', optionName: 'Off', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=0 explicitly so no command-list GPU timestamp queries are emitted.', visualImpact: 'None.', perfImpact: 'Zero GPU timestamp overhead.', recommendedFor: 'Overhead-free captures or troubleshooting timestamp drops.' },
-      { value: 'on', optionName: 'On', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=1 when EXJIN_TELEMETRY=1 so Pulse records approximate graphics/compute execution spans.', visualImpact: 'None.', perfImpact: 'Low async query-heap overhead.', recommendedFor: 'GPU bottleneck and coverage diagnostics.' },
+      { value: 'off', optionName: 'Off', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=0 explicitly so no command-list GPU timestamp queries are emitted.', visualImpact: 'None.', perfImpact: 'Zero GPU timestamp overhead.', recommendedFor: 'Lower-overhead captures or troubleshooting timestamp drops.' },
+      { value: 'on', optionName: 'On', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=1 when EXJIN_TELEMETRY=1 so Pulse records approximate graphics/compute execution spans.', visualImpact: 'None.', perfImpact: 'Asynchronous query overhead varies by workload; compare with timestamps Off if needed.', recommendedFor: 'GPU bottleneck and coverage diagnostics.' },
     ],
   },
   {
