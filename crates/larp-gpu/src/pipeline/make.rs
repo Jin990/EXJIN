@@ -518,7 +518,11 @@ impl Pending {
         if tier == TIER_PREDICTED {
             // Recheck at execution: live creation and replay can run far
             // ahead of the workers. Never spend the streaming reserve.
-            return prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures())
+            // Only purely predicted retention is gated by the experimental
+            // resource budget. Demand-created, compute and previously drawn
+            // pipelines retain their existing admission and recovery paths.
+            return crate::exjin::experimental_preload_allowed()
+                && prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures())
                 && preload_allowed_for(tier);
         }
         (tier != TIER_NONE && preload_allowed_for(tier))
