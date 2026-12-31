@@ -21,10 +21,13 @@ Version markers intentionally remain 0.1.15 until release qualification.
 
 - Pause periodic launcher settings I/O and timer-driven UI painting when the window is backgrounded/minimized; refresh once on return and coalesce simultaneous automatic refreshes. Explicit reloads, process status events and log ingestion remain available. Reject late settings reads when directory, request generation or pending-save state changed. No game renderer changes or claimed GPU FPS delta from this launcher optimization.
 
+- Long-running launcher log ingestion uses circular storage instead of shifting up to 8,000 entries repeatedly. UI history keeps at most 8,000 lines and 2,000,000 text code units, evicting oldest entries sooner during unusually large bursts. Disk logging is unchanged. Synthetic local Node test of 150,000 entries in 25,000 batches (five runs after warm-up) measured median 26.2 ms before and 4.66 ms after for buffer processing alone; timings are not game FPS measurements.
+
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
 - v0.1.16 readback regression suite: 8 passed.
 - Foreground refresh scheduling and stale read regressions: 3 passed.
+- Circular UI log retention tests: 3 passed.
 - Diagnostic comparison tool: 8 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
 - Full Rust compile (including added hysteresis and preference tests), TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
