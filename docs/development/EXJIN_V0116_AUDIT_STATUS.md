@@ -23,11 +23,14 @@ Version markers intentionally remain 0.1.15 until release qualification.
 
 - Long-running launcher log ingestion uses circular storage instead of shifting up to 8,000 entries repeatedly. UI history keeps at most 8,000 lines and 2,000,000 text code units, evicting oldest entries sooner during unusually large bursts. Disk logging is unchanged. Synthetic local Node test of 150,000 entries in 25,000 batches (five runs after warm-up) measured median 26.2 ms before and 4.66 ms after for buffer processing alone; timings are not game FPS measurements.
 
+- Corrected Advanced Test Settings and Advisor save routing: the Tauri save command requires dataDir and changes, not a config object. Both now use the normal serialized title-settings writer, preserving profile and default-removal semantics. Block advanced preference edits until initial load and during a write; refresh actual preferences when opening Validator/Advisor. Decimal custom-hour input and three-place launcher environment serialization avoid false rounding to 24:00. These are launcher persistence/transport fixes, not confirmation of visual game-world effects. A failed combined default reset can still leave one store changed; the UI reports failure.
+
 ## Local evidence
 - Existing v0.1.15 regression suite: 6 passed.
 - v0.1.16 readback regression suite: 8 passed.
 - Foreground refresh scheduling and stale read regressions: 3 passed.
 - Circular UI log retention tests: 3 passed.
+- Advanced settings persistence contract, advertised preference roundtrips and decimal hour regressions: 3 passed.
 - Diagnostic comparison tool: 8 Python unit tests passed. Distinct sessions and verified effective frame-generation state are mandatory; generated/displayed FPS is separate from native FPS.
 - Candidate version/source parity script passed against existing v0.1.15 snapshot: 262 schema keys, 185 F10 rows, 147 profile keys.
 - Full Rust compile (including added hysteresis and preference tests), TypeScript production build, Windows packaging and physical GPU gameplay tests are **not executed** in the partial workspace.
