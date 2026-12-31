@@ -5,7 +5,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier.startsWith('.') && !specifier.endsWith('.ts') ? specifier + '.ts' : specifier, context)
 }})
 const { validateConfiguration } = await import('../src/exjin/settings-validator.ts')
-const { getAdvancedSetting, resolveEffectiveValue } = await import('../src/exjin/advanced-settings-schema.ts')
+const { getAdvancedSetting, resolveEffectiveValue, defaultAdvancedPrefs, buildNextPrefs } = await import('../src/exjin/advanced-settings-schema.ts')
 const { buildAdvisorRecommendation } = await import('../src/exjin/hardware-advisor.ts')
 const prefs = { telemetryEnabled: true, adaptivePolicy: 'off', telemetryWindow: 300, weatherMode: 'dynamic', timeHour: 12 }
 const ack = {
@@ -75,4 +75,19 @@ test('timestamp overflow recommends low-overhead matched testing, not quality re
   assert.ok(run(evidence).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
   assert.ok(!run({ ...evidence, isStale: true }).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
   assert.ok(!run({ ...evidence, gpuExecMode: 'disabled' }).pacingRecommendations.some(s => /keep Pulse telemetry On but turn GPU execution timestamps Off/i.test(s)))
+})
+
+test('ordinary telemetry defaults to no GPU query instrumentation, explicit preferences survive', () => {
+  assert.equal(defaultAdvancedPrefs().gpuTimestamps, false)
+  assert.equal(getAdvancedSetting('gpu_timestamps').defaultValue, 'off')
+  assert.equal(buildNextPrefs({}, 'telemetry_enabled', 'on').gpuTimestamps, false)
+  assert.equal(buildNextPrefs({gpuTimestamps: true}, 'telemetry_enabled', 'on').gpuTimestamps, true)
+  const rows = validateConfiguration({values: {}, launch: {}, runtimePrefs: {telemetryEnabled: true}}).readback
+  assert.equal(rows.find(r => r.key === 'gpu_timestamps').saved, 'off')
+})
+test('environment limitations are explicit rather than equating clock hold with world freeze', () => {
+  const control = getAdvancedSetting('env_time_freeze')
+  assert.match(control.purpose, /Does not freeze traffic/)
+  const report = validateConfiguration({values: {}, launch: {}, runtimePrefs: {timeFreeze: true}})
+  assert.ok(report.findings.some(f => f.id === 'environment-visual-unverified'))
 })
