@@ -82,10 +82,6 @@ fn parse_bool_opt_in(raw: Option<&str>) -> bool {
     raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes" | "observe"))
 }
 
-fn parse_bool_default_on(raw: Option<&str>) -> bool {
-    !raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-}
-
 fn parse_bool_explicit(raw: Option<&str>) -> Option<bool> {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("1" | "on" | "true" | "yes" | "observe") => Some(true),
@@ -191,11 +187,11 @@ pub fn session_id() -> &'static str {
 }
 
 /// Whether zero-wait list-level GPU execution timestamps are active
-/// (enabled whenever telemetry is active unless `EXJIN_GPU_TIMESTAMPS=0`).
+/// (opt-in when telemetry is active and `EXJIN_GPU_TIMESTAMPS=1`).
 pub fn gpu_exec_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        telemetry_enabled() && parse_bool_default_on(std::env::var("EXJIN_GPU_TIMESTAMPS").ok().as_deref())
+        telemetry_enabled() && parse_bool_opt_in(std::env::var("EXJIN_GPU_TIMESTAMPS").ok().as_deref())
     })
 }
 
@@ -1738,12 +1734,12 @@ mod tests {
     }
 
     #[test]
-    fn gpu_exec_span_recording_and_opt_out_flag() {
-        for on in [None, Some(""), Some("1"), Some("on"), Some("true")] {
-            assert!(parse_bool_default_on(on));
+    fn gpu_exec_span_recording_and_opt_in_flag() {
+        for on in [Some("1"), Some("on"), Some("true")] {
+            assert!(parse_bool_opt_in(on));
         }
-        for off in [Some("0"), Some("OFF"), Some("false"), Some(" no ")] {
-            assert!(!parse_bool_default_on(off));
+        for off in [None, Some(""), Some("0"), Some("OFF"), Some("false"), Some(" no "), Some("invalid")] {
+            assert!(!parse_bool_opt_in(off));
         }
         // Unknown queue index is ignored safely.
         record_gpu_exec_span(2, 0, 1_000_000, 1);
