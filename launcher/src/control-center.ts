@@ -26,6 +26,10 @@ import {
   type LocalModManifest,
 } from './exjin'
 import { frameGenerationStatus, streamingStatus } from './exjin/telemetry-evidence'
+import { buildRealFpsProfile, type RealFpsTier } from './exjin/real-fps-profile'
+import { analyzeHardwareCapabilities } from './exjin/hardware-advisor'
+import { outputSize, resolutionChoices } from './controls'
+import { applyPreset } from './graphics-presets'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import type { ModList } from './mods'
@@ -448,6 +452,43 @@ function metricRow(label: string, valueHtml: string): string {
   return `<div class="cc-kv"><span>${esc(label)}</span><strong>${valueHtml}</strong></div>`
 }
 
+function realFpsProfile(tier: RealFpsTier) {
+  const caps = analyzeHardwareCapabilities(state.hardware)
+  const launch = state.config.launch
+  return buildRealFpsProfile({
+    output: outputSize(launch.console, launch.resolution, state.hardware, launch.ultrawide),
+    tier,
+    values: state.values,
+    definitions: state.definitions,
+    resolutions: resolutionChoices(state.definitions),
+    supportsDlss: caps.supportsDlss,
+    supportsFsr: caps.supportsFsr,
+    supportsXess: caps.supportsXess,
+    pins: state.config.linux?.pins,
+  })
+}
+
+function renderRealFpsProfiles(): string {
+  return `
+    <div class="cc-card">
+      <h3>Real FPS profiles (frame generation off)</h3>
+      <p class="cc-muted">Optional lower rendering workload. Lower output resolution trades image detail for performance; no FPS guarantee and no change to engine backend or shader cache.</p>
+      ${(['936p', '720p'] as const).map(tier => {
+        const plan = realFpsProfile(tier)
+        const changes = Object.entries(plan.settings).map(([key, value]) =>
+          `<div class="cc-change-row"><code>${esc(key)}</code><span>${esc(state.values[key] ?? 'default')} → <strong>${esc(value)}</strong></span></div>`).join('')
+        return `<div class="cc-changes">
+          <strong>${tier === '936p' ? 'FPS boost · up to 936p' : 'Maximum FPS · up to 720p'}</strong>
+          ${plan.launch.resolution ? `<div class="cc-change-row"><code>Output resolution</code><span>${esc(plan.currentOutput)} → <strong>${esc(plan.proposedOutput)}</strong> (${plan.outputPixelReductionPct.toFixed(0)}% fewer output pixels)</span></div>` : ''}
+          ${changes}
+          ${plan.pinned.length ? `<p class="cc-muted">Pinned settings left unchanged: ${esc(plan.pinned.join(', '))}</p>` : ''}
+          ${plan.blockedReason ? `<p class="cc-muted">${esc(plan.blockedReason)}</p>` : ''}
+          <button type="button" class="btn sm" data-cc-action="real-fps-${tier}" ${!plan.available || isBusyProcess() || state.editingProfile || state.hardwarePending || !state.settingsLoaded || state.savingCount > 0 ? 'disabled' : ''}>Apply ${tier} FPS profile</button>
+        </div>`
+      }).join('')}
+    </div>`
+}
+
 function renderAdvisorBody(): string {
   const rec = buildAdvisorRecommendation(
     state.hardware,
@@ -466,6 +507,7 @@ function renderAdvisorBody(): string {
     `<small class="cc-src-tag${s === 'stale' || s === 'incomplete' ? ' warn' : ''}">${esc(s)}</small>`
 
   return `
+    ${renderRealFpsProfiles()}
     <div class="cc-card">
       <div class="cc-card-head">
         <h3>${tx('Hardware & Topology')}</h3>
@@ -1173,6 +1215,18 @@ async function runControlCenterAction(action: string): Promise<void> {
       state.config.launch.mipBias = previous
       lastError = String(err)
     }
+    paintControlCenter()
+    return
+  }
+  if (action === 'real-fps-936p' || action === 'real-fps-720p') {
+    if (isBusyProcess() || state.editingProfile || state.hardwarePending || !state.settingsLoaded || state.savingCount > 0) return
+    const plan = realFpsProfile(action === 'real-fps-720p' ? '720p' : '936p')
+    if (!plan.available) return
+    const saved = await applyPreset({ launch: plan.launch, settings: plan.settings }, 'Real FPS profile')
+    if (saved) {
+      statusLine = 'Saved FPS profile. Restart the game to apply the output resolution; actual FPS requires gameplay measurement.'
+      setNotice(statusLine)
+    } else lastError = 'FPS profile was not saved.'
     paintControlCenter()
     return
   }
