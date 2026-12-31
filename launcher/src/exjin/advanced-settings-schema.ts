@@ -656,17 +656,17 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
   {
     id: 'env_time_freeze',
     category: 'weather_time',
-    heading: 'Freeze time',
-    purpose: 'Holds current or selected time of day continuously via time_offset without pausing mission timers.',
+    heading: 'Hold lighting clock (experimental)',
+    purpose: 'Requests a fixed lighting clock only. Does not freeze traffic, pedestrians, physics, player movement, or mission timers.',
     storage: 'prefs',
     storageKey: 'timeFreeze',
     runtimeKey: 'EXJIN_TIME_FREEZE',
     lifecycle: 'restart',
     controlKind: 'switch',
     defaultValue: 'off',
-    visualImpact: 'Keeps sun angle and lighting steady for repeatable diagnostics.',
+    visualImpact: 'Intended to hold the lighting clock; actual scene lighting needs visual verification.',
     perfImpact: 'None.',
-    recommendedUse: 'Enable during matched A/B visual benchmarks; keep Off for normal gameplay.',
+    recommendedUse: 'Keep Off for normal gameplay. Enable only for visual verification; this is not a world-freeze control.',
     compatibilityNote: 'Requires build 1.0.2.1 + LARP_WEATHER_FIX=1. Live toggle available in F10.',
     options: [
       { value: 'off', optionName: 'Off', explanation: 'Clock advances normally.', visualImpact: 'Dynamic.', perfImpact: 'None.', recommendedFor: 'Daily play.' },
@@ -705,10 +705,10 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     runtimeKey: 'EXJIN_GPU_TIMESTAMPS',
     lifecycle: 'restart',
     controlKind: 'switch',
-    defaultValue: 'on',
+    defaultValue: 'off',
     visualImpact: 'None.',
     perfImpact: 'Zero-wait query-heap reads when telemetry is active; automatically forced off (EXJIN_GPU_TIMESTAMPS=0) when EXJIN_TELEMETRY=0.',
-    recommendedUse: 'Use On for GPU profiling. If timestamp spans overflow or are unaligned, keep Pulse telemetry On and turn timestamps Off for a matched performance-only run.',
+    recommendedUse: 'Off by default for ordinary play and frame-time benchmarks. Enable only for focused GPU profiling; Pulse frame, VRAM and RAM telemetry remains available with timestamps Off.',
     compatibilityNote: 'List-level approximate spans only (gpu_exec_mode=list_span_approx), never per-pass timers.',
     options: [
       { value: 'off', optionName: 'Off', explanation: 'Sets EXJIN_GPU_TIMESTAMPS=0 explicitly so no command-list GPU timestamp queries are emitted.', visualImpact: 'None.', perfImpact: 'Zero GPU timestamp overhead.', recommendedFor: 'Lower-overhead captures or troubleshooting timestamp drops.' },
@@ -755,7 +755,7 @@ export function resolveRequestedValue(
   }
   switch (setting.id) {
     case 'telemetry_enabled': return prefs.telemetryEnabled ? 'on' : 'off'
-    case 'gpu_timestamps': return prefs.gpuTimestamps === false ? 'off' : 'on'
+    case 'gpu_timestamps': return prefs.gpuTimestamps === true ? 'on' : 'off'
     case 'adaptive_policy': return prefs.adaptivePolicy || 'off'
     case 'telemetry_window': return String(clampTelemetryWindow(prefs.telemetryWindow))
     case 'translation_mode': return prefs.translationMode || 'inherit'
@@ -954,7 +954,7 @@ export function buildNextPrefs(
     pcHeapMb: current.pcHeapMb || 'auto',
     framePacingMode: current.framePacingMode || 'default',
     streamPolicy: current.streamPolicy || 'baseline',
-    gpuTimestamps: current.gpuTimestamps !== false,
+    gpuTimestamps: current.gpuTimestamps === true,
     weatherMode: current.weatherMode || 'dynamic',
     timeMode: current.timeMode || 'auto',
     timeHour: Number.isFinite(current.timeHour) ? Math.max(0, Math.min(23.999, Number(current.timeHour))) : 12,
@@ -990,7 +990,7 @@ export function defaultAdvancedPrefs(): ExjinRuntimePrefsShape {
     pcHeapMb: 'auto',
     framePacingMode: 'default',
     streamPolicy: 'baseline',
-    gpuTimestamps: true,
+    gpuTimestamps: false,
     weatherMode: 'dynamic',
     timeMode: 'auto',
     timeHour: 12,
