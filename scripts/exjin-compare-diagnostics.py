@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Compare two EXJIN diagnostic exports without inventing missing measurements.
+
+Exit 0: comparable and meets declared thresholds; 1: regression or target missed;
+2: incomparable or insufficient evidence. Window statistics are not pooled frame percentiles.
+"""
+import argparse
+import json
+import math
+import statistics
+from pathlib import Path
+
+
+def finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def measured_windows(export):
+    telemetry = export.get("telemetry", {})
+    if telemetry.get("isStale") or not telemetry.get("available"):
+        return []
+    session = telemetry.get("activeSessionId")
+    fingerprint = telemetry.get("activeBuildFingerprint")
+    if not session or not fingerprint:
+        return []
+    accepted = []
+    seen = set()
+    previous_end = None
+    for win in telemetry.get("recent", []):
+        start, end = win.get("startFrame"), win.get("endFrame")
+        if (win.get("sessionId") != session or win.get("buildFingerprint") != fingerprint
+                or win.get("windowKind") != "disjoint" or win.get("startupLikely")
+                or win.get("duplicateWindow") or win.get("overlappingWindow")
+                or win.get("lowSampleCount") or win.get("droppedSamples", 0)
+                or win.get("phase") not in (None, "gameplay")
+                or not isinstance(start, int) or not isinstance(end, int) or end < start
+                or win.get("windowId") is None or win.get("windowId") in seen
+                or (previous_end is not None and start <= previous_end)
+                or not finite(win.get("nativeFps")) or win["nativeFps"] <= 0
+                or not finite(win.get("avgMs")) or win["avgMs"] <= 0):
+            continue
+        seen.add(win["windowId"])
+        previous_end = end
+        accepted.append(win)
+    return accepted
+
+
+def comparable_context(export):
+    hardware = export.get("hardware", {})
+    # Build, session and timestamp values may differ. Render configuration may not.
+    return {
+        "gpu": hardware.get("gpuName"),
+        "driver": hardware.get("driverVersion"),
+        "dedicatedVram": hardware.get("dedicatedVramBytes"),
+        "ram": hardware.get("memory", {}).get("ramTotalBytes"),
+        "console": export.get("consoleProfile"),
+        "resolution": export.get("resolution"),
+        "settings": export.get("settings"),
+        "runtimePrefs": export.get("runtimePrefs"),
+    }
+
+
+def report(export, windows):
+    def aggregate(key, func):
+        numbers = [w[key] for w in windows if finite(w.get(key))]
+        return round(func(numbers), 2) if numbers and len(numbers) == len(windows) else None
+    return {
+        "version": export.get("appVersion"),
+        "windows": len(windows),
+        "native_fps_median": aggregate("nativeFps", statistics.median),
+        "native_fps_lowest_window": aggregate("nativeFps", min),
+        "mean_frame_ms_median": aggregate("avgMs", statistics.median),
+        "worst_frame_ms": aggregate("maxMs", max),
+        "worst_window_p99_ms": aggregate("p99Ms", max),
+        "lowest_window_1pct_fps": aggregate("low1Fps", min),
+        "highest_sampled_local_mib": aggregate("adapterVramUsedMb", max),
+        "lowest_local_budget_mib": aggregate("adapterVramBudgetMb", min),
+        "lowest_available_ram_mib": aggregate("ramFreeMinMb", min),
+        "gpu_timing_incomplete_windows": sum(bool(w.get("timingIncomplete")) for w in windows),
+    }
+
+
+def compare(before, after, same_route, min_fps=20, max_frame_ms=60, max_vram_mib=5300):
+    old, new = measured_windows(before), measured_windows(after)
+    a, b = report(before, old), report(after, new)
+    context_a, context_b = comparable_context(before), comparable_context(after)
+    reasons = []
+    if not same_route:
+        reasons.append("Same route, scene and test conditions have not been confirmed.")
+    incomplete_context = any(value is None for value in context_a.values()) or any(value is None for value in context_b.values())
+    if incomplete_context:
+        reasons.append("Missing hardware or settings context.")
+    mismatches = [key for key in context_a if context_a[key] != context_b[key]]
+    if mismatches:
+        reasons.append("Context mismatch: " + ", ".join(mismatches))
+    if len(old) < 6 or len(new) < 6:
+        reasons.append("Fewer than six valid disjoint gameplay windows in one or both sessions.")
+    required = ("native_fps_median", "native_fps_lowest_window", "worst_frame_ms", "highest_sampled_local_mib", "lowest_local_budget_mib", "lowest_available_ram_mib")
+    if any(a[key] is None or b[key] is None for key in required):
+        reasons.append("Missing required measured values.")
+    if reasons:
+        return 2, {"status": "incomparable", "reasons": reasons, "baseline": a, "candidate": b}
+    failures = []
+    if b["native_fps_lowest_window"] < min_fps:
+        failures.append("At least one native FPS window average is below target.")
+    if b["native_fps_median"] < a["native_fps_median"]:
+        failures.append("Median native FPS regressed.")
+    if b["worst_frame_ms"] > max_frame_ms:
+        failures.append("Recorded maximum frame time exceeds target.")
+    if b["highest_sampled_local_mib"] > min(max_vram_mib, b["lowest_local_budget_mib"]):
+        failures.append("Sampled local VRAM exceeds the requested ceiling or minimum observed budget.")
+    if b["lowest_available_ram_mib"] < 2048:
+        failures.append("Available physical RAM fell below 2048 MiB.")
+    return int(bool(failures)), {"status": "targets_missed" if failures else "targets_met_in_capture", "reasons": failures, "baseline": a, "candidate": b}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--same-route", action="store_true", help="Confirm same route, scenes, graphics, FG and hardware conditions.")
+    parser.add_argument("--min-fps", type=float, default=20)
+    parser.add_argument("--max-frame-ms", type=float, default=60)
+    parser.add_argument("--max-vram-mib", type=float, default=5300)
+    args = parser.parse_args()
+    status, result = compare(json.loads(args.baseline.read_text(encoding="utf-8")), json.loads(args.candidate.read_text(encoding="utf-8")), args.same_route, args.min_fps, args.max_frame_ms, args.max_vram_mib)
+    print(json.dumps(result, indent=2))
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
