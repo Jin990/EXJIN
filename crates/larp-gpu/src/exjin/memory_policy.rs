@@ -893,8 +893,8 @@ pub struct BudgetPlan {
     /// Recommended `ReadBack`/`Shared` PC heap class in MiB (`32` or `64`), or
     /// `None` when host headroom is unavailable.
     pub recommended_pc_heap_mb: Option<u32>,
-    /// Advisory-only speculative preload indicator. `pipeline/make.rs`'s synchronous
-    /// `PRELOAD_CHECKS` remains the authoritative RAM-floor admission gate.
+    /// Experimental gate for optional predicted pipeline retention only.
+    /// The synchronous `PRELOAD_CHECKS` RAM-floor gate remains authoritative.
     pub allow_speculative_preload: bool,
     /// `None` when no usable VRAM, host-headroom, or shared-budget signal is known
     /// (never falsely `Clear` or `Emergency`).
