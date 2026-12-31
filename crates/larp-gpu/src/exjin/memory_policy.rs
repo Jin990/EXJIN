@@ -1002,7 +1002,13 @@ impl ResourceBudgetCoordinator {
         };
 
         let recommended_pc_heap_mb = host_headroom_mb.map(|h| if h < 8_192 { 32 } else { 64 });
-        let allow_speculative_preload = !ram_below_floor && !host_low;
+        // Speculative work must not compete with demand resources when a measured
+        // local budget is already critical, even if system RAM is plentiful.
+        // Missing/zero local-budget telemetry is not evidence of pressure.
+        let allow_speculative_preload = !ram_below_floor
+            && !host_low
+            && !shared_short
+            && !vram_pct.is_some_and(|p| p >= 96);
 
         // Unknown/unusable telemetry stays `None` (never falsely `Clear` or `Emergency`).
         let any_known = vram_pct.is_some() || host_headroom_mb.is_some() || shared_usable;
@@ -1043,6 +1049,21 @@ impl ResourceBudgetCoordinator {
 #[cfg(test)]
 mod coordinator_tests {
     use super::*;
+
+    #[test]
+    fn critical_local_budget_blocks_only_speculative_preload() {
+        let mut c = ResourceBudgetCoordinator::new();
+        let sample = BudgetInput {
+            vram_budget_mb: Some(5_233),
+            vram_used_mb: Some(5_269),
+            ram_free_mb: Some(8_000),
+            commit_free_mb: Some(12_000),
+            ..BudgetInput::default()
+        };
+        assert!(!c.plan(sample).allow_speculative_preload);
+        assert!(c.plan(BudgetInput { vram_used_mb: Some(4_000), ..sample }).allow_speculative_preload);
+        assert!(c.plan(BudgetInput { vram_budget_mb: None, ..sample }).allow_speculative_preload);
+    }
 
     #[test]
     fn coordinator_scales_across_6gb_to_24gb_and_preserves_unknown_semantics() {
