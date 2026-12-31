@@ -479,7 +479,11 @@ pub async fn exjin_export_diagnostics_bundle(
     } else {
         clean_name
     };
-    let redacted = telemetry::redact_text(&content);
+    let redacted = if file_name.to_ascii_lowercase().ends_with(".json") {
+        telemetry::redact_diagnostics_json(&content)?
+    } else {
+        telemetry::redact_text(&content)
+    };
 
     tauri::async_runtime::spawn_blocking(move || {
         let Some(file) = app
@@ -517,6 +521,7 @@ mod tests {
         assert_eq!(def.translation_mode, "inherit");
         assert_eq!(def.pc_heap_mb, "auto");
         assert_eq!(def.frame_pacing_mode, "default");
+        assert_eq!(def.stream_policy, "baseline");
 
         let weird = sanitize_prefs(ExjinRuntimePrefs {
             telemetry_enabled: true,
@@ -525,11 +530,13 @@ mod tests {
             translation_mode: "unrecognized".into(),
             pc_heap_mb: "16".into(),
             frame_pacing_mode: "bogus".into(),
+            stream_policy: "bogus".into(),
         });
         assert_eq!(weird.adaptive_policy, "off");
         assert_eq!(weird.translation_mode, "inherit");
         assert_eq!(weird.pc_heap_mb, "auto");
         assert_eq!(weird.frame_pacing_mode, "default");
+        assert_eq!(weird.stream_policy, "baseline");
         assert_eq!(weird.telemetry_window, MIN_TELEMETRY_WINDOW);
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "advisory".into(), ..def.clone() }).adaptive_policy, "observe");
         assert_eq!(sanitize_prefs(ExjinRuntimePrefs { adaptive_policy: "experimental".into(), ..def }).adaptive_policy, "experimental");

@@ -19,7 +19,6 @@ import {
   LIGHTING_CONTRACT,
   parseModManifest,
   renderFrameTimeHistoryChart,
-  sanitizeReportText,
   validateConfiguration,
   VRAM_TIER_GUIDANCE,
   type FramePacingModeId,
@@ -306,7 +305,7 @@ interface LocalModPreview {
 let activeTab: ControlCenterTab = 'advisor'
 let snapshot: SystemAdvisorSnapshot | null = null
 let telemetrySnap: SessionTelemetrySnapshot | null = null
-let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit', pcHeapMb: 'auto', framePacingMode: 'default' }
+let runtimePrefs: ExjinRuntimePrefs = { telemetryEnabled: false, adaptivePolicy: 'off', telemetryWindow: 300, translationMode: 'inherit', pcHeapMb: 'auto', framePacingMode: 'default', streamPolicy: 'baseline' }
 let cacheReport: CacheScanReport | null = null
 let policySnap: UpdatePolicySnapshot | null = null
 let modList: ModList | null = null
@@ -1161,7 +1160,17 @@ async function runControlCenterAction(action: string): Promise<void> {
       appVersion: state.boot.appVersion,
       consoleProfile: state.config.launch.console,
       resolution: state.config.launch.resolution,
-      hardware: snapshot,
+      hardware: snapshot ? {
+        ...snapshot,
+        cacheStorage: snapshot.cacheStorage ? {
+          totalBytes: snapshot.cacheStorage.totalBytes,
+          freeBytes: snapshot.cacheStorage.freeBytes,
+        } : null,
+        gameStorage: snapshot.gameStorage ? {
+          totalBytes: snapshot.gameStorage.totalBytes,
+          freeBytes: snapshot.gameStorage.freeBytes,
+        } : null,
+      } : null,
       advisorEvidence: advisorRec ? {
         tier: advisorRec.tier,
         ramTier: advisorRec.ramTier,
@@ -1236,7 +1245,7 @@ async function runControlCenterAction(action: string): Promise<void> {
     try {
       const saved = await invoke<boolean>('exjin_export_diagnostics_bundle', {
         suggestedName: `exjin-diagnostics-v${state.boot.appVersion}.json`,
-        content: sanitizeReportText(payload),
+        content: payload,
       })
       if (saved) statusLine = 'Privacy-redacted diagnostics exported.'
     } catch (err) {

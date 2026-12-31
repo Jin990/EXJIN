@@ -201,12 +201,18 @@ impl FlowScheduler {
 
 /// Returns true when secondary DXGI `WaitForVBlank` flip draining would duplicate
 /// an active Frame Generation proxy or Reflex limiter wait.
-/// Always returns `false` in [`FramePacingMode::Default`] so exact baseline behavior is preserved.
-pub fn skip_drain_flips(mode: FramePacingMode, fg_owns_flip: bool, sl_reflex_limit: bool) -> bool {
-    if mode == FramePacingMode::Default {
-        return false;
+/// Preserve baseline draining for Default and Adaptive without telemetry.
+pub fn skip_drain_flips(
+    mode: FramePacingMode,
+    fg_owns_flip: bool,
+    sl_reflex_limit: bool,
+    telemetry_active: bool,
+) -> bool {
+    match mode {
+        FramePacingMode::Default => false,
+        FramePacingMode::Adaptive if !telemetry_active => false,
+        _ => fg_owns_flip || sl_reflex_limit,
     }
-    fg_owns_flip || sl_reflex_limit
 }
 
 /// Effective runtime controls computed for one frame or swap-chain creation.
@@ -329,13 +335,18 @@ pub fn resolve_pacing_controls(
         },
         FramePacingMode::Adaptive => {
             if !telemetry_active {
-                PacingControls {
-                    allow_adaptive_flip: base_adaptive,
-                    allow_present_gate: base_gate,
-                    swapchain_buffers_hint: None,
-                    owner: if base_adaptive { LimiterOwner::EngineFlipPacer } else { LimiterOwner::None },
-                    effective: "fallback_missing_telemetry",
-                }
+                // Keep both the baseline behavior and the actual limiter owner.
+                let mut baseline = resolve_pacing_controls(
+                    FramePacingMode::Default,
+                    base_adaptive,
+                    base_gate,
+                    fg_owns_flip,
+                    sl_reflex_limit,
+                    false,
+                    false,
+                );
+                baseline.effective = "fallback_missing_telemetry";
+                baseline
             } else if fg_owns_flip {
                 PacingControls {
                     allow_adaptive_flip: false,
@@ -900,14 +911,40 @@ mod tests {
         assert!(!bal_rl.allow_present_gate);
         assert_eq!(bal_rl.owner, LimiterOwner::ReflexLimit);
         assert_eq!(bal_rl.effective, "yielded_to_reflex_limit");
-        assert!(!skip_drain_flips(FramePacingMode::Default, true, true));
-        assert!(!skip_drain_flips(FramePacingMode::Default, true, false));
-        assert!(!skip_drain_flips(FramePacingMode::Default, false, true));
-        assert!(skip_drain_flips(FramePacingMode::Balanced, true, false));
-        assert!(skip_drain_flips(FramePacingMode::Balanced, false, true));
-        assert!(!skip_drain_flips(FramePacingMode::Balanced, false, false));
-        assert!(skip_drain_flips(FramePacingMode::Adaptive, true, false));
-        assert!(skip_drain_flips(FramePacingMode::LowLatency, false, true));
+        assert!(!skip_drain_flips(FramePacingMode::Default, true, true, true));
+        assert!(!skip_drain_flips(FramePacingMode::Default, true, false, true));
+        assert!(!skip_drain_flips(FramePacingMode::Default, false, true, true));
+        assert!(skip_drain_flips(FramePacingMode::Balanced, true, false, true));
+        assert!(skip_drain_flips(FramePacingMode::Balanced, false, true, true));
+        assert!(!skip_drain_flips(FramePacingMode::Balanced, false, false, true));
+        assert!(skip_drain_flips(FramePacingMode::Adaptive, true, false, true));
+        assert!(skip_drain_flips(FramePacingMode::LowLatency, false, true, true));
+
+        // Without telemetry Adaptive must match Default, including flip drain and
+        // truthful owner reporting for all combinations of baseline flags and limiters.
+        for base_adaptive in [false, true] {
+            for base_gate in [false, true] {
+                for fg in [false, true] {
+                    for reflex in [false, true] {
+                        let baseline = resolve_pacing_controls(
+                            FramePacingMode::Default, base_adaptive, base_gate, fg, reflex, false, false,
+                        );
+                        let fallback = resolve_pacing_controls(
+                            FramePacingMode::Adaptive, base_adaptive, base_gate, fg, reflex, true, false,
+                        );
+                        assert_eq!(fallback.allow_adaptive_flip, baseline.allow_adaptive_flip);
+                        assert_eq!(fallback.allow_present_gate, baseline.allow_present_gate);
+                        assert_eq!(fallback.swapchain_buffers_hint, baseline.swapchain_buffers_hint);
+                        assert_eq!(fallback.owner, baseline.owner);
+                        assert_eq!(fallback.effective, "fallback_missing_telemetry");
+                        assert_eq!(
+                            skip_drain_flips(FramePacingMode::Adaptive, fg, reflex, false),
+                            skip_drain_flips(FramePacingMode::Default, fg, reflex, false),
+                        );
+                    }
+                }
+            }
+        }
 
         // LowLatency disables blocking hold and present gate and hints 2 buffers.
         let ll = resolve_pacing_controls(FramePacingMode::LowLatency, true, true, false, false, false, false);

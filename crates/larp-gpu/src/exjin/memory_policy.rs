@@ -348,7 +348,9 @@ impl MemoryPolicyController {
         base: MemorySample,
         allow_quality_degrade: bool,
     ) -> MemoryAction {
-        let (Some(used), Some(budget)) = (vram_used_mb, vram_budget_mb) else {
+        // Drivers can report a transient zero budget. Treat it as unavailable
+        // so host RAM pressure protection still runs independently.
+        let (Some(used), Some(budget)) = (vram_used_mb, vram_budget_mb.filter(|b| *b > 0)) else {
             if base.cancelled {
                 return MemoryAction::Hold;
             }
@@ -373,9 +375,6 @@ impl MemoryPolicyController {
             }
             return MemoryAction::Hold;
         };
-        if budget == 0 {
-            return MemoryAction::Hold;
-        }
         let sample = MemorySample {
             vram_used_mb: used,
             vram_effective_budget_mb: budget,
@@ -591,6 +590,28 @@ mod tests {
             elapsed_ms,
             ..MemorySample::default()
         }
+    }
+
+    #[test]
+    fn zero_adapter_budget_still_protects_host_ram() {
+        let mut ctrl = MemoryPolicyController::new(MemoryConfig::default());
+        let low = MemorySample {
+            ram_free_mb: Some(512),
+            commit_free_mb: Some(768),
+            reclaimable_temp_mb: 128,
+            elapsed_ms: 250,
+            ..MemorySample::default()
+        };
+        assert_eq!(
+            ctrl.step_with_optional_vram(Some(123), Some(0), None, low, false),
+            MemoryAction::PausePreloads
+        );
+        assert!(ctrl.preloads_paused());
+        assert_eq!(
+            ctrl.step_with_optional_vram(Some(123), Some(0), None, low, false),
+            MemoryAction::ReclaimCompletedUploads
+        );
+        assert_eq!(ctrl.state(), PressureState::Clear);
     }
 
     #[test]

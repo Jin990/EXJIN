@@ -19,13 +19,16 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::Serialize;
 
 const STALE_SESSION_SECS: u64 = 3600;
+const MAX_LOG_TAIL_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -574,6 +577,31 @@ fn detect_translation_distrust(text: &str) -> (bool, Option<String>) {
     (false, None)
 }
 
+// Read at most the requested tail plus one preceding byte. If the snapshot
+// begins mid-line, discard only that partial record. A concurrent shrink may
+// yield an empty tail; a concurrent append cannot exceed the byte ceiling.
+fn read_bounded_tail(
+    reader: &mut (impl Read + Seek),
+    len: u64,
+    limit: usize,
+) -> io::Result<String> {
+    let start = len.saturating_sub(limit as u64);
+    let preceding = if start != 0 { 1usize } else { 0 };
+    reader.seek(SeekFrom::Start(start.saturating_sub(preceding as u64)))?;
+    let mut bytes = Vec::new();
+    reader
+        .take((limit + preceding) as u64)
+        .read_to_end(&mut bytes)?;
+    let offset = if preceding == 0 || bytes.is_empty() {
+        0
+    } else if bytes[0] == b'\n' {
+        1
+    } else {
+        bytes.iter().position(|&c| c == b'\n').map_or(bytes.len(), |i| i + 1)
+    };
+    Ok(String::from_utf8_lossy(&bytes[offset..]).into_owned())
+}
+
 /// Reads the most recent telemetry log from `log_dir` with staleness metadata.
 pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let mut newest: Option<(SystemTime, std::path::PathBuf)> = None;
@@ -625,13 +653,15 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
     let age_seconds = SystemTime::now().duration_since(mtime).ok().map(|d| d.as_secs());
     let is_stale = age_seconds.is_some_and(|a| a > STALE_SESSION_SECS);
 
-    let text = fs::read(&path)
-        .ok()
-        .map(|bytes| {
-            let start = bytes.len().saturating_sub(2 * 1024 * 1024);
-            String::from_utf8_lossy(&bytes[start..]).into_owned()
-        })
-        .unwrap_or_default();
+    let text = (|| -> io::Result<String> {
+        let mut file = fs::File::open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(String::new());
+        }
+        read_bounded_tail(&mut file, metadata.len(), MAX_LOG_TAIL_BYTES)
+    })()
+    .unwrap_or_default();
 
     let (translation_profile_distrusted, translation_distrust_signature) = detect_translation_distrust(&text);
     let windows = parse_telemetry_log(&text, 24);
@@ -707,26 +737,123 @@ pub fn read_latest_from_dir(log_dir: &Path) -> SessionTelemetrySnapshot {
 
 /// Redacts local user paths, email addresses, and common API tokens before export.
 pub fn redact_text(input: &str) -> String {
-    let patterns = [
-        (r"(?i)[a-z]:\\Users\\[^\\\s]+", r"C:\Users\<USER>"),
-        (r"/home/[^/\s]+", "/home/<USER>"),
-        (r"/Users/[^/\s]+", "/Users/<USER>"),
-        (r"(?i)\bgh[pousr]_[A-Za-z0-9]{20,}\b", "<REDACTED_TOKEN>"),
-        (r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}\b", "Bearer <REDACTED_TOKEN>"),
-        (r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>"),
-    ];
+    static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+        [
+            (r"(?i)[a-z]:\\Users\\[^\\\s]+", r"C:\Users\<USER>"),
+            (r"/home/[^/\s]+", "/home/<USER>"),
+            (r"/Users/[^/\s]+", "/Users/<USER>"),
+            (r"(?i)\bgh[pousr]_[A-Za-z0-9]{20,}\b", "<REDACTED_TOKEN>"),
+            (r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}\b", "Bearer <REDACTED_TOKEN>"),
+            (r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>"),
+        ].into_iter().map(|(p, replacement)| (Regex::new(p).expect("static redaction regex"), replacement)).collect()
+    });
     let mut out = input.to_owned();
-    for (pat, rep) in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            out = re.replace_all(&out, rep).into_owned();
-        }
+    for (re, rep) in PATTERNS.iter() {
+        out = re.replace_all(&out, *rep).into_owned();
     }
     out
+}
+
+/// Redact values before serialization, so Windows backslashes and quotes never
+/// introduce invalid JSON. Diagnostic exports need capacities, not local paths.
+pub fn redact_diagnostics_json(input: &str) -> Result<String, String> {
+    static PATH_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:[a-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s])|(?:^|\s)~/)")
+            .expect("static path regex")
+    });
+    fn clean(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.retain(|key, _| {
+                    let key = key.to_ascii_lowercase();
+                    !matches!(key.as_str(), "path" | "sourcefile" | "username" | "hostname" |
+                        "computername" | "password" | "token" | "secret" | "authorization" | "apikey")
+                });
+                for child in fields.values_mut() {
+                    clean(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    clean(child);
+                }
+            }
+            serde_json::Value::String(s) => {
+                if PATH_VALUE.is_match(s) {
+                    *s = "<REDACTED_PATH>".to_owned();
+                } else {
+                    *s = redact_text(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(input).map_err(|_| "Invalid diagnostic JSON".to_owned())?;
+    if value.get("schema").and_then(serde_json::Value::as_str) != Some("exjin.diagnostics.v2") {
+        return Err("Unsupported diagnostic JSON schema".to_owned());
+    }
+    clean(&mut value);
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn structured_diagnostics_remove_paths_and_preserve_measurements() {
+        let input = serde_json::json!({
+            "schema": "exjin.diagnostics.v2",
+            "hardware": {
+                "cacheStorage": {"path": r"D:\private folder\cache", "freeBytes": 4096},
+                "gameStorage": {"path": r"\\server\share\private", "totalBytes": 8192}
+            },
+            "telemetry": {"sourceFile": "private-user.log", "nativeFps": 17.5, "note": r"reading E:\other\folder"},
+            "settings": {"example": "/mnt/private/cache", "number": 25},
+            "email": "someone@example.invalid"
+        });
+        let encoded = redact_diagnostics_json(&input.to_string()).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(out["hardware"]["cacheStorage"]["freeBytes"], 4096);
+        assert_eq!(out["hardware"]["gameStorage"]["totalBytes"], 8192);
+        assert_eq!(out["telemetry"]["nativeFps"], 17.5);
+        assert_eq!(out["settings"]["number"], 25);
+        assert!(out["hardware"]["cacheStorage"].get("path").is_none());
+        assert!(out["telemetry"].get("sourceFile").is_none());
+        assert!(!encoded.contains("private"));
+        assert!(!encoded.contains("example.invalid"));
+        assert!(redact_diagnostics_json("{").is_err());
+        assert!(redact_diagnostics_json(r#"{"schema":"other"}"#).is_err());
+    }
+
+    #[test]
+    fn bounded_tail_keeps_short_file_and_exact_boundary() {
+        let input = b"old\nnew\n";
+        let len = input.len() as u64;
+        assert_eq!(read_bounded_tail(&mut Cursor::new(input), len, 64).unwrap(), "old\nnew\n");
+        assert_eq!(read_bounded_tail(&mut Cursor::new(input), len, 4).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn bounded_tail_discards_partial_record_and_respects_limit() {
+        let input = b"discard-me\nvalid\n";
+        let mut cursor = Cursor::new(input);
+        let len = input.len() as u64;
+        assert_eq!(read_bounded_tail(&mut cursor, len, 10).unwrap(), "valid\n");
+        assert_eq!(cursor.position(), len);
+        let mut grown = Cursor::new(b"first\nappended\n");
+        let result = read_bounded_tail(&mut grown, 6, 6).unwrap();
+        assert_eq!(result, "first\n");
+        assert_eq!(grown.position(), 6);
+    }
+
+    #[test]
+    fn bounded_tail_handles_truncation_and_no_complete_line() {
+        assert_eq!(read_bounded_tail(&mut Cursor::new(b"x"), 500, 5).unwrap(), "");
+        assert_eq!(read_bounded_tail(&mut Cursor::new(b"abcdefgh"), 8, 4).unwrap(), "");
+    }
 
     #[test]
     fn parses_mk_c9733fa_pulse_line_with_unknown_and_commit_fields() {

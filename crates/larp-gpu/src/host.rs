@@ -23438,6 +23438,7 @@ impl Host {
                         crate::exjin::frame_pacing_mode(),
                         xefg,
                         crate::reflex::sl_limit_active(),
+                        crate::exjin::telemetry_enabled(),
                     )
                 {
                     drain_flips(&p.swap_chain, held);

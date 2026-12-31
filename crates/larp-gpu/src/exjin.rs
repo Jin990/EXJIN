@@ -19,8 +19,8 @@
 //! - [`telemetry`]: fixed-capacity ring buffer for exact `p50`/`p95`/`p99`/`p99.9`/`max`.
 //!
 //! Runtime modes (`EXJIN_MODE=off|observe|experimental`, default `off`):
-//! - `off`: exact v0.1.9 runtime behavior (unless legacy `EXJIN_TELEMETRY=1` or
-//!   `EXJIN_ADAPTIVE_POLICY=observe|advisory` opts into `observe`).
+//! - `off`: exact v0.1.9 runtime behavior. Explicit off takes precedence;
+//!   legacy opt-ins are used only when no recognized EXJIN_MODE is specified.
 //! - `observe`: evaluates Adaptive Reserve, Memory Policy, Stream, Shader, Cadence,
 //!   and Pulse telemetry without mutating allocation/reserve decisions.
 //! - `experimental`: enables bounded Adaptive Reserve placement caps and idle
@@ -94,22 +94,40 @@ fn parse_ram_sample_ms(raw: Option<&str>) -> u64 {
         .map_or(DEFAULT_RAM_SAMPLE_MS, |v| v.clamp(250, 10_000))
 }
 
-/// Active EXJIN runtime mode (`EXJIN_MODE`, falling back to legacy `EXJIN_TELEMETRY`
-/// and `EXJIN_ADAPTIVE_POLICY`). Defaults to [`ControllerMode::Off`].
+/// Resolve explicit mode before legacy flags. An unset or unrecognized value
+/// preserves compatibility with existing legacy opt-ins.
+fn explicit_controller_mode(raw: Option<&str>) -> Option<ControllerMode> {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("off" | "0" | "false" | "no") => Some(ControllerMode::Off),
+        Some("observe" | "log" | "1") => Some(ControllerMode::Observe),
+        Some("experimental" | "exp") => Some(ControllerMode::Experimental),
+        _ => None,
+    }
+}
+
+fn resolve_controller_mode(
+    explicit: Option<&str>,
+    legacy_telemetry: Option<&str>,
+    legacy_policy: Option<&str>,
+) -> ControllerMode {
+    if let Some(mode) = explicit_controller_mode(explicit) {
+        return mode;
+    }
+    if parse_bool_opt_in(legacy_telemetry) || PolicyMode::parse(legacy_policy) != PolicyMode::Off {
+        ControllerMode::Observe
+    } else {
+        ControllerMode::Off
+    }
+}
+
+/// Active EXJIN runtime mode. Explicit EXJIN_MODE wins over legacy opt-ins.
 pub fn controller_mode() -> ControllerMode {
     static MODE: OnceLock<ControllerMode> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let explicit = ControllerMode::parse(std::env::var("EXJIN_MODE").ok().as_deref());
-        if explicit != ControllerMode::Off {
-            return explicit;
-        }
-        if parse_bool_opt_in(std::env::var("EXJIN_TELEMETRY").ok().as_deref())
-            || PolicyMode::parse(std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref()) != PolicyMode::Off
-        {
-            return ControllerMode::Observe;
-        }
-        ControllerMode::Off
-    })
+    *MODE.get_or_init(|| resolve_controller_mode(
+        std::env::var("EXJIN_MODE").ok().as_deref(),
+        std::env::var("EXJIN_TELEMETRY").ok().as_deref(),
+        std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref(),
+    ))
 }
 
 /// Whether opt-in per-session telemetry collection is active.
@@ -126,20 +144,30 @@ pub fn gpu_exec_enabled() -> bool {
     })
 }
 
-/// Configured adaptive scheduling policy mode.
-pub fn policy_mode() -> PolicyMode {
-    static MODE: OnceLock<PolicyMode> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let legacy = PolicyMode::parse(std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref());
+fn resolve_policy_mode(explicit: Option<&str>, legacy_policy: Option<&str>, controller: ControllerMode) -> PolicyMode {
+    // Explicit mode is authoritative. Legacy flags still work when no
+    // recognized mode is set, but cannot accidentally reactivate explicit Off.
+    if explicit_controller_mode(explicit).is_none() {
+        let legacy = PolicyMode::parse(legacy_policy);
         if legacy != PolicyMode::Off {
             return legacy;
         }
-        match controller_mode() {
-            ControllerMode::Off => PolicyMode::Off,
-            ControllerMode::Observe => PolicyMode::Observe,
-            ControllerMode::Experimental => PolicyMode::Advisory,
-        }
-    })
+    }
+    match controller {
+        ControllerMode::Off => PolicyMode::Off,
+        ControllerMode::Observe => PolicyMode::Observe,
+        ControllerMode::Experimental => PolicyMode::Advisory,
+    }
+}
+
+/// Configured adaptive scheduling policy mode.
+pub fn policy_mode() -> PolicyMode {
+    static MODE: OnceLock<PolicyMode> = OnceLock::new();
+    *MODE.get_or_init(|| resolve_policy_mode(
+        std::env::var("EXJIN_MODE").ok().as_deref(),
+        std::env::var("EXJIN_ADAPTIVE_POLICY").ok().as_deref(),
+        controller_mode(),
+    ))
 }
 
 /// Configured active frame-pacing mode (`EXJIN_FRAME_PACING_MODE`, default `default`).
@@ -1398,6 +1426,25 @@ mod tests {
             None,
             Some(2_048),
         ));
+    }
+
+    #[test]
+    fn explicit_mode_overrides_conflicting_legacy_flags() {
+        for raw in [Some("off"), Some(" OFF "), Some("0"), Some("false")] {
+            let mode = resolve_controller_mode(raw, Some("1"), Some("advisory"));
+            assert_eq!(mode, ControllerMode::Off);
+            assert_eq!(resolve_policy_mode(raw, Some("advisory"), mode), PolicyMode::Off);
+        }
+        let mode = resolve_controller_mode(Some("observe"), None, Some("advisory"));
+        assert_eq!(mode, ControllerMode::Observe);
+        assert_eq!(resolve_policy_mode(Some("observe"), Some("advisory"), mode), PolicyMode::Observe);
+        let mode = resolve_controller_mode(Some("experimental"), None, Some("observe"));
+        assert_eq!(mode, ControllerMode::Experimental);
+        assert_eq!(resolve_policy_mode(Some("experimental"), Some("observe"), mode), PolicyMode::Advisory);
+        let mode = resolve_controller_mode(None, Some("1"), Some("advisory"));
+        assert_eq!(mode, ControllerMode::Observe);
+        assert_eq!(resolve_policy_mode(None, Some("advisory"), mode), PolicyMode::Advisory);
+        assert_eq!(resolve_controller_mode(None, None, None), ControllerMode::Off);
     }
 
     #[test]
