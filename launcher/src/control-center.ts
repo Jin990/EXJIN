@@ -368,6 +368,9 @@ function buildAdvisorContext() {
       isStale: !!telemetrySnap?.isStale,
       windowKind: w.windowKind,
       timingIncomplete: !!w.timingIncomplete || !!w.gpuExecIncomplete || (w.gpuExecDroppedSpans ?? 0) > 0,
+      gpuExecOverflowDrops: w.gpuExecOverflowDrops ?? null,
+      gpuExecOutOfWindowSpans: w.gpuExecOutOfWindowSpans ?? null,
+      gpuExecMode: w.gpuExecMode ?? null,
       startupLikely: !!w.startupLikely,
       lowSampleCount: !!w.lowSampleCount,
       duplicateWindow: !!w.duplicateWindow,
@@ -581,10 +584,9 @@ function renderTelemetryBody(): string {
     || (w?.droppedSamples ?? 0) > 0
     || !!w?.timingIncomplete
   const execTag = (ms: number | null | undefined) => {
-    if (ms == null) return na()
+    if (ms == null || gpuIncomplete) return na()
     const badges: string[] = []
     if (gpuApprox) badges.push(`<small class="cc-src-tag warn">${esc('Approx')}</small>`)
-    if (gpuIncomplete) badges.push(`<small class="cc-src-tag warn">${esc('Incomplete')}</small>`)
     if (!badges.length) badges.push(`<small class="cc-src-tag">${esc(t('Measured'))}</small>`)
     return `${msOrNa(ms, 2)} ${badges.join(' ')}`
   }
