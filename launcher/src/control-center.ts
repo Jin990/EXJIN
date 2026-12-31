@@ -790,7 +790,7 @@ function renderTelemetryBody(): string {
       </div>
       <p class="cc-muted">Control Center is read-only. Manage telemetry, GPU timestamps, frame pacing mode, streaming policy, adaptive policy, PC buffer heap, command-list translation, and upcoming lighting/weather/time settings on the dedicated <strong>Advanced Test Settings</strong> page.</p>
       <div class="cc-grid">
-        ${metricRow('Telemetry (EXJIN_TELEMETRY)', `${runtimePrefs.telemetryEnabled ? '1 (On, next launch)' : '0 (Off, default)'}${runtimePrefs.telemetryEnabled && runtimePrefs.gpuTimestamps === false ? ' · timestamps off' : ''}`)}
+        ${metricRow('Telemetry (EXJIN_TELEMETRY)', `${runtimePrefs.telemetryEnabled ? '1 (On, next launch)' : '0 (Off, default)'}${runtimePrefs.telemetryEnabled && runtimePrefs.gpuTimestamps !== true ? ' · timestamps off' : ''}`)}
         ${metricRow('Effective Runtime Authority', `<code>EXJIN_MODE=${esc(authority.controllerMode)}</code> · policy: <code>${esc(authority.policyMode)}</code> · tel: <code>${authority.telemetryActive ? '1' : '0'}</code>`)}
         ${metricRow('Adaptive Policy', `<code>${esc(runtimePrefs.adaptivePolicy)}</code> · ${effectivePolicyTag}`)}
         ${metricRow('Frame Pacing Mode', `<code>${esc(reqPacingMode)}</code> · ${effectivePacingTag}`)}
