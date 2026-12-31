@@ -809,14 +809,17 @@ pub fn record_setting_ack(key: &'static str, value: impl AsRef<str>) {
     record_setting_ack_state(key, value, SettingAckState::Applied);
 }
 
+/// Capture sequence and values while holding the same lock as the writer.
+fn try_settings_acks_with_seq() -> Option<(Vec<(String, String)>, u64)> {
+    let map = SETTINGS_ACKS.get()?;
+    let guard = map.try_lock().ok()?;
+    let seq = SETTINGS_ACK_SEQ.load(Ordering::Relaxed);
+    Some((guard.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(), seq))
+}
+
 /// Returns deterministic sorted `(key, value)` pairs of runtime-acknowledged settings.
 pub fn settings_acks_snapshot() -> Vec<(String, String)> {
-    let Some(map) = SETTINGS_ACKS.get() else {
-        return Vec::new();
-    };
-    map.try_lock()
-        .map(|g| g.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect())
-        .unwrap_or_default()
+    try_settings_acks_with_seq().map(|(acks, _)| acks).unwrap_or_default()
 }
 
 fn record_runtime_env_acks(ctrl_mode: ControllerMode, mode: PolicyMode, emit_telemetry: bool, report_every: u64) {
@@ -1150,6 +1153,9 @@ fn pulse_producer() -> &'static PulseProducer {
                 let mut last_reclaim_at: Option<Instant> = None;
                 let mut smoothed_p50_us: Option<f64> = None;
                 let mut last_warmup = false;
+                // Retain the last coherent acknowledgment on transient contention.
+                // Never attach a new sequence number to an old or empty list.
+                let mut last_ack_snapshot: (Vec<(String, String)>, u64) = (Vec::new(), 0);
                 let mem_interval = ram_sample_interval();
 
                 tracing::info!(
@@ -1424,6 +1430,11 @@ fn pulse_producer() -> &'static PulseProducer {
                             None if res.backend.is_empty() => ("unknown", 1),
                             None => (res.backend, res.decision.effective_multiplier.max(1)),
                         };
+                        if emit_telemetry {
+                            if let Some(snapshot) = try_settings_acks_with_seq() {
+                                last_ack_snapshot = snapshot;
+                            }
+                        }
                         let snapshot = TelemetrySnapshotV1 {
                             schema_version: TELEMETRY_SCHEMA_VERSION,
                             controller_mode: ctrl_mode,
@@ -1521,8 +1532,8 @@ fn pulse_producer() -> &'static PulseProducer {
                             policy_mode: match mode { PolicyMode::Off => "off", PolicyMode::Observe => "observe", PolicyMode::Advisory => "advisory" },
                             build_fingerprint: build_fingerprint(),
                             session_id: session_id(),
-                            settings_ack: settings_acks_snapshot(),
-                            settings_ack_seq: settings_ack_seq(),
+                            settings_ack: last_ack_snapshot.0.clone(),
+                            settings_ack_seq: last_ack_snapshot.1,
                         };
                         if !emit_telemetry {
                             continue;
