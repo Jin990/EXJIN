@@ -53,6 +53,9 @@ jobs:
             grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/suite.tap"
           done
 
+      - name: Compile and test platform-independent overlay before expensive builds
+        run: cargo test --locked -p larp-overlay --lib
+
       - name: Install pinned launcher dependencies
         run: |
           npm install --global pnpm@11.21.0
