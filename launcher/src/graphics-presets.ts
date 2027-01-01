@@ -1,7 +1,8 @@
 import { t } from './i18n'
+import { INHERITED_QUALITY_KEYS, qualityResetChanges } from './exjin/quality-inheritance'
 import { flushPendingWrites } from './flush'
 import { flushSettingWrites, forkDefaultProfile, reportSaveFailure, saveConfig } from './persistence'
-import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
+import { dlssFgStackState, isBusyProcess, isNvidiaGpu, settingValue } from './render'
 import { state } from './state'
 import type { Config, LaunchOptions, Values } from './types'
 import { views } from './views'
@@ -14,45 +15,7 @@ export type GraphicsPreset = {
 // Keys written by EXJIN v0.1.8 ordinary graphics presets (all Page::Untested in
 // crates/larp-game/src/settings.rs except none). Kept strictly for detecting
 // and explicitly resetting legacy v0.1.8 overrides — v0.1.9 presets NEVER write these.
-const LEGACY_QUALITY_OVERRIDE_KEYS = [
-  'bvh_quality',
-  'rt_directional_shadows',
-  'global_illumination_quality',
-  'reflection_quality',
-  'mirror_quality',
-  'directional_shadow_quality',
-  'local_shadow_quality',
-  'shadow_soft_shadows',
-  'lighting_quality',
-  'particle_quality',
-  'subsurface_scatter_quality',
-  'tessellation',
-  'texture_quality',
-  'volumetrics_quality',
-  'water_quality',
-  'alpha_transmission',
-  'decal_quality',
-  'deepsurface_quality',
-  'fur_display_quality',
-  'hair_gpu_memory_budget',
-  'hair_simulation_quality',
-  'texture_streaming_quality',
-  'ped_max_texture_quality',
-  'ped_prop_max_texture_quality',
-  'pom_quality',
-  'shadow_alpha_shadow_quality',
-  'shadow_grass_shadows',
-  'tree_quality',
-  'imposter_quality',
-  'vehicle_max_texture_quality',
-  'volumetrics_lighting_quality',
-  'water_lighting_quality',
-  'water_simulation_quality',
-  'water_surface_wave_sim_quality',
-  'water_tessellation_quality',
-  'weapon_max_texture_quality',
-  'timecycle_quality',
-] as const
+const LEGACY_QUALITY_OVERRIDE_KEYS = INHERITED_QUALITY_KEYS
 
 const LEGACY_EXTRA_OVERRIDE_KEYS = [
   'full_reflections',
@@ -763,6 +726,20 @@ export async function resetLegacyPresetOverrides(): Promise<boolean> {
   if (!exactKeys.length) return false
   const settings = Object.fromEntries(exactKeys.map(key => [key, 'default']))
   return applyWithUndo({ launch: {}, settings }, t('Reset legacy overrides'))
+}
+
+/** Include manual quality overrides even when they do not match any legacy preset. */
+export function inheritedQualityResetChanges(): Values {
+  return qualityResetChanges({ ...state.values, ...state.pendingSettingWrites },
+    state.definitions.keys(), state.config.linux?.pins, activeProDetail())
+}
+
+export async function resetInheritedQuality(): Promise<boolean> {
+  if (isBusyProcess() || state.updateInstalling || state.savingCount > 0
+    || !state.config.paths.dataDir || !state.settingsLoaded || state.hardwarePending || state.editingProfile) return false
+  const settings = inheritedQualityResetChanges()
+  if (!Object.keys(settings).length) return false
+  return applyWithUndo({ launch: {}, settings }, t('Restore inherited quality'))
 }
 
 export type SettingConflict = {

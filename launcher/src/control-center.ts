@@ -890,7 +890,7 @@ function renderValidatorBody(): string {
         ${report.readback.map(r => `
           <div class="cc-change-row">
             <code>${esc(r.key)}</code>
-            <span><strong>${esc(r.saved)}</strong> → <code>${esc(r.effective)}</code> · <small>${esc(r.timing)} · ${esc(r.source)}</small></span>
+            <span><strong>${esc(r.saved)}</strong> → <code>${esc(r.effective)}</code> · <small>${esc(r.timing)} · ${esc(r.source)}</small>${r.note ? `<small class="cc-muted"> · ${esc(r.note)}</small>` : ''}</span>
           </div>`).join('')}
       </div>
     </div>`

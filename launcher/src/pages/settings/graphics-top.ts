@@ -1,7 +1,7 @@
 import type { ConfigFit } from '../../budget'
-import { customPreset, detectLegacyPresetOverrides, detectSettingConflicts, graphicsPresets, matchesPreset } from '../../graphics-presets'
+import { customPreset, detectLegacyPresetOverrides, detectSettingConflicts, graphicsPresets, inheritedQualityResetChanges, matchesPreset } from '../../graphics-presets'
 import { t } from '../../i18n'
-import { compactGpuName, displayChoice, el, formatChoiceLabel, formatSliderReadout, replaceContent, settingValue, tx } from '../../render'
+import { compactGpuName, displayChoice, el, formatChoiceLabel, formatSliderReadout, isBusyProcess, replaceContent, settingValue, tx } from '../../render'
 import { state } from '../../state'
 import { esc } from '../../ui'
 import { renderFitHint } from '../../vram-fit'
@@ -28,6 +28,16 @@ function renderLegacyOverrideBanner(): string {
   const report = detectLegacyPresetOverrides()
   const conflicts = detectSettingConflicts()
   const parts: string[] = []
+  const inheritedCount = Object.keys(inheritedQualityResetChanges()).length
+  const disabled = isBusyProcess() || state.updateInstalling || state.savingCount > 0 || !!state.editingProfile
+  parts.push(`<div class="legacy-override-banner" role="note">
+    <div>
+      <strong>${tx('Inherited console quality')} · ${tx('{0} manual or preset overrides', inheritedCount)}</strong>
+      <p>${tx('Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.')}</p>
+    </div>
+    <div class="legacy-actions"><button type="button" class="btn sm" data-action="reset-inherited-quality"${!inheritedCount || disabled ? ' disabled' : ''}>${tx('Restore inherited quality')}</button></div>
+  </div>`)
+
   if (report.exactKeys.length) {
     const manualNote = report.manualKeys.length
       ? ` ${t('{0} customized override(s) will be kept.', report.manualKeys.length)}`

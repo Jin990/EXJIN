@@ -7,6 +7,7 @@
 import type { Definition, Hardware, LaunchOptions, Values } from '../types'
 import { analyzeHardwareCapabilities } from './hardware-advisor'
 import { runtimeAckFor, runtimeValuesMatch } from './settings-readback'
+import { INHERITED_QUALITY_KEYS, inheritedQualityNote } from './quality-inheritance'
 import { formatCustomHour } from './advanced-settings-schema'
 
 export type ValidationSeverity = 'error' | 'warning' | 'info'
@@ -415,6 +416,11 @@ export function validateConfiguration(input: {
     { key: 'lens_flares_screen_res_div_exponent', source: 'settings.ini', timing: 'live', saved: get('lens_flares_screen_res_div_exponent') },
     { key: 'rain_fix', source: 'settings.ini', timing: 'live', saved: get('rain_fix') },
   ]
+  for (const key of INHERITED_QUALITY_KEYS) {
+    // These controls have different per-setting application timings. Do not
+    // invent a live guarantee without an authoritative runtime consumer.
+    readbackKeys.push({ key, source: 'settings.ini', timing: 'unknown', saved: get(key) })
+  }
   if (input.runtimePrefs) {
     const rp = input.runtimePrefs
     const envActive = (rp.weatherMode && rp.weatherMode !== 'dynamic')
@@ -536,7 +542,7 @@ export function validateConfiguration(input: {
         timing: item.timing,
         matches: matched,
         ackState,
-        note,
+        note: [note, inheritedQualityNote(item.key, item.saved)].filter(Boolean).join(' ') || undefined,
       }
     }
     const eff = runtimeEffective?.[item.key]
@@ -554,9 +560,8 @@ export function validateConfiguration(input: {
       effective,
       timing: item.timing,
       matches,
-      note: !hasAck
-        ? 'No runtime acknowledgment recorded for this setting.'
-        : undefined,
+      note: [!hasAck ? 'No runtime acknowledgment recorded for this setting.' : undefined,
+        inheritedQualityNote(item.key, item.saved)].filter(Boolean).join(' ') || undefined,
     }
   })
 

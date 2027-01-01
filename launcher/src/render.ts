@@ -1,3 +1,4 @@
+import { isInheritedQualityKey } from './exjin/quality-inheritance'
 import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { backendText } from './backend-text'
 import {
@@ -414,6 +415,7 @@ function isAutoDefault(def: Definition | undefined, value: string): boolean {
 
 /** What a setting nobody changed says: Auto, or for the controller's own Default. */
 function defaultChoiceLabel(def: Definition): string {
+  if (isInheritedQualityKey(def.key)) return t('Default (console)')
   if (!def.defaultDetail || isAutoDefault(def, def.defaultDetail)) return t('Auto')
   if (def.defaultDetail === 'match trigger strength') return t('Match trigger strength')
   if (def.key === 'controller_speaker') return t('Default ({0})', t('Controller only'))
