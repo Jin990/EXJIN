@@ -221,14 +221,14 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None. Never modifies graphics quality, shaders, or resolution.',
     perfImpact: 'Unknown on unmeasured scenes; Low Latency may trade smoothness for lower input delay.',
     recommendedUse: 'Keep Default unless troubleshooting uneven frame delivery or presentation wait spikes.',
-    compatibilityNote: 'Balanced and Adaptive yield blocking-flip holds automatically when Frame Generation is active (yielded_to_fg).',
+    compatibilityNote: 'Default, Balanced and Adaptive yield optional presentation holds when an effective Frame Generation backend owns pacing. The selected native FPS cap is unchanged.',
     options: [
       {
         value: 'default',
         optionName: 'Default',
-        explanation: 'Leaves EXJIN_FRAME_PACING_MODE unset so the baseline upstream pacer runs untouched.',
+        explanation: 'Uses baseline pacing for ordinary presentation and yields optional presentation holds to an effective Frame Generation backend.',
         visualImpact: 'None.',
-        perfImpact: 'Baseline reference (no extra EXJIN pacing logic).',
+        perfImpact: 'Avoids an optional second-stage hold with active frame generation; performance benefit needs hardware validation.',
         recommendedFor: 'Daily gameplay and baseline benchmark comparisons.',
       },
       {

@@ -45,8 +45,8 @@ impl PolicyMode {
 /// Every exposed mode maps directly to verified runtime consumers in `frame.rs` and `host.rs`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FramePacingMode {
-    /// Preserve exact upstream baseline (`LARP_FRAME_PACING`, `LARP_PRESENT_GATE`,
-    /// `LARP_SWAPCHAIN_BUFFERS`, and `vblanks` untouched).
+    /// Preserve ordinary presentation baseline and swap-chain options;
+    /// yield optional holds while an effective FG backend owns presentation.
     #[default]
     Default,
     /// Consistent frame delivery via blocking-flip `Pacer` + `LARP_PRESENT_GATE`,
@@ -267,7 +267,9 @@ pub fn effective_from_code(code: u8) -> &'static str {
 /// In `Balanced` and `Adaptive` modes, when an external FG proxy or Reflex limiter owns
 /// presentation pacing, **both** `allow_adaptive_flip` and `allow_present_gate` yield so
 /// EXJIN Flow never stacks a redundant wait ahead of `Present()` / `xell_sleep()`.
-/// `Default` preserves exact upstream baseline flags verbatim.
+/// Default preserves baseline controls for plain presentation, but yields its
+/// optional holds to effective external frame generation. The native frame cap
+/// and the external backend's own latency and presentation calls are untouched.
 pub fn resolve_pacing_controls(
     mode: FramePacingMode,
     base_adaptive: bool,
@@ -278,13 +280,22 @@ pub fn resolve_pacing_controls(
     telemetry_active: bool,
 ) -> PacingControls {
     match mode {
+        FramePacingMode::Default if fg_owns_flip => PacingControls {
+            // XeSS and other effective generators already own presentation.
+            // Do not arm the optional second-stage gate in front of the proxy
+            // (also during a transient generated 1x frame). Never require
+            // telemetry or Experimental policy for this ownership decision.
+            allow_adaptive_flip: false,
+            allow_present_gate: false,
+            swapchain_buffers_hint: None,
+            owner: LimiterOwner::XessFgProxy,
+            effective: "yielded_to_fg",
+        },
         FramePacingMode::Default => PacingControls {
             allow_adaptive_flip: base_adaptive,
             allow_present_gate: base_gate,
             swapchain_buffers_hint: None,
-            owner: if fg_owns_flip {
-                LimiterOwner::XessFgProxy
-            } else if sl_reflex_limit {
+            owner: if sl_reflex_limit {
                 LimiterOwner::ReflexLimit
             } else if base_adaptive {
                 LimiterOwner::EngineFlipPacer
@@ -893,10 +904,27 @@ mod tests {
         assert_eq!(FramePacingMode::parse(Some("low_latency")), FramePacingMode::LowLatency);
         assert_eq!(FramePacingMode::parse(Some("adaptive")), FramePacingMode::Adaptive);
 
-        // Default preserves upstream flags verbatim.
+        // Default preserves upstream flags when ordinary presentation owns pacing.
         let def = resolve_pacing_controls(FramePacingMode::Default, true, false, false, false, true, true);
         assert_eq!((def.allow_adaptive_flip, def.allow_present_gate, def.swapchain_buffers_hint), (true, false, None));
         assert_eq!(def.effective, "baseline");
+        // Default and telemetry-free fallback must not arm a second gate in
+        // front of effective FG. Loss or disable of the proxy restores native
+        // baseline settings; explicit policy and telemetry do not change this.
+        for telemetry in [false, true] {
+            for reflex in [false, true] {
+                let fg = resolve_pacing_controls(
+                    FramePacingMode::Default, true, true, true, reflex, false, telemetry,
+                );
+                assert_eq!((fg.allow_adaptive_flip, fg.allow_present_gate, fg.swapchain_buffers_hint),
+                    (false, false, None));
+                assert_eq!((fg.owner, fg.effective), (LimiterOwner::XessFgProxy, "yielded_to_fg"));
+                let plain = resolve_pacing_controls(
+                    FramePacingMode::Default, true, true, false, reflex, false, telemetry,
+                );
+                assert_eq!((plain.allow_adaptive_flip, plain.allow_present_gate), (true, true));
+            }
+        }
 
         // Balanced enables flip pacer + gate, but yields BOTH to FG or LARP_SL_REFLEX_LIMIT.
         let bal = resolve_pacing_controls(FramePacingMode::Balanced, false, false, false, false, false, true);

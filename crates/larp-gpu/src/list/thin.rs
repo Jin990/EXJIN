@@ -3637,6 +3637,49 @@ fn promote_pending_under(
     (first, wake)
 }
 
+// EXJIN: index a large ready queue only when the cheap lightest-job lookup
+// has missed. The index is private to the caller and holds positions rather
+// than references. No scheduling order or recording ownership changes.
+thread_local! {
+    static CLAIM_READY_INDEX: std::cell::RefCell<crate::host::FastMap<usize, usize>> =
+        std::cell::RefCell::new(crate::host::FastMap::default());
+}
+
+fn indexed_pending_position(
+    ready: &VecDeque<Arc<Recording>>,
+    pending: &[Arc<Recording>],
+) -> Option<usize> {
+    CLAIM_READY_INDEX.with_borrow_mut(|index| {
+        index.clear();
+        index.reserve(ready.len());
+        for (pos, rec) in ready.iter().enumerate() {
+            // Same result as position(), even if a pointer occurs twice.
+            index.entry(Arc::as_ptr(rec) as usize).or_insert(pos);
+        }
+        let mut best = None;
+        // Preserve the pending-order tie break and read the remaining weight
+        // in the same order as the old fallback.
+        for rec in pending {
+            let size = rec.remaining_work();
+            if best.is_some_and(|(_, weight)| size >= weight) {
+                continue;
+            }
+            if let Some(&pos) = index.get(&(Arc::as_ptr(rec) as usize)) {
+                best = Some((pos, size));
+                if size == 0 {
+                    break;
+                }
+            }
+        }
+        index.clear();
+        // A burst must not pin an oversized scratch map for the whole run.
+        if index.capacity() > 4096 {
+            *index = crate::host::FastMap::default();
+        }
+        best.map(|(pos, _)| pos)
+    })
+}
+
 // Only remove a live queue entry from this batch. Running jobs can
 // change size during promotion, and copies sort ahead of graphics, so
 // pending.last() alone need not be the smallest available job.
@@ -3655,6 +3698,15 @@ fn claim_pending(
     if smallest && let Some(lightest) = pending.iter().min_by_key(|r| r.remaining_work())
         && let Some(pos) = ready.iter().position(|r| Arc::ptr_eq(r, lightest))
     {
+        return ready.remove(pos);
+    }
+    // Keep small batches and FIFO claims on the allocation-free path. For
+    // large smallest-first misses, avoid O(pending × ready) scans while all
+    // workers are excluded by the READY mutex.
+    if smallest && pending.len() >= 16 && ready.len() >= 16
+        && pending.len().saturating_mul(ready.len()) >= 1024
+    {
+        let pos = indexed_pending_position(ready, pending)?;
         return ready.remove(pos);
     }
     let mut best = None;
@@ -6461,6 +6513,41 @@ mod scheduler_tests {
             assert_eq!(ready.len(), 1);
             assert!(Arc::ptr_eq(&ready[0], &other));
         }
+    }
+
+    #[test]
+    fn indexed_smallest_claim_preserves_queue_order_and_pending_ties() {
+        // Both lightest jobs are running (not in READY); all other jobs
+        // include equal weights, an unrelated job, and duplicates in pending.
+        let jobs: Vec<_> = (0..72).map(|i| {
+            let r = job(true);
+            r.handed_words.store(if i < 2 { 1 } else { 2 + (i % 7) as u64 }, Release);
+            r
+        }).collect();
+        let other = job(false);
+        let mut pending = jobs.clone();
+        pending.push(jobs[8].clone());
+        let mut ready: VecDeque<_> = jobs[2..].iter().rev().cloned().collect();
+        ready.push_front(other.clone());
+        let mut reference = ready.clone();
+        while reference.len() > 1 {
+            let expected = pending.iter().filter_map(|r| {
+                reference.iter().position(|q| Arc::ptr_eq(q, r))
+                    .map(|pos| (pos, r.remaining_work()))
+            }).min_by_key(|&(_, weight)| weight).unwrap().0;
+            let item = reference.remove(expected).unwrap();
+            let actual = claim_pending(&mut ready, &pending, true, 4, 4).unwrap();
+            assert!(Arc::ptr_eq(&actual, &item));
+            assert!(ready.iter().zip(reference.iter()).all(|(a, b)| Arc::ptr_eq(a, b)));
+            assert_eq!(ready.len(), reference.len());
+        }
+        assert!(claim_pending(&mut ready, &pending, true, 4, 4).is_none());
+        assert!(Arc::ptr_eq(&ready[0], &other));
+        // A second use may not return stale indices from a prior queue.
+        assert!(indexed_pending_position(&ready, &pending).is_none());
+        ready.push_back(jobs[2].clone());
+        assert_eq!(indexed_pending_position(&ready, &pending), Some(1));
+        assert!(claim_pending(&mut ready, &pending, true, 3, 4).is_none());
     }
 
     #[test]

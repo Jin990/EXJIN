@@ -3199,6 +3199,11 @@ fn presents_ahead() -> std::sync::MutexGuard<'static, Option<PresentsAhead>> {
 /// A present sent ahead as submission `flown`, with `air` earlier ones not
 /// finished, whose `Present` took `call`.
 fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
+    // This bookkeeping feeds only the debug report, never the frame gate.
+    // Avoid contending with the GPU lander during ordinary gameplay.
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let mut p = presents_ahead();
     let p = p.get_or_insert_with(PresentsAhead::default);
     let us = call.as_micros() as u64;
@@ -3210,6 +3215,9 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
 
 /// Submissions up to `last` have landed: the presents among them.
 fn presents_landed(last: u64) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let mut p = presents_ahead();
     let Some(p) = p.as_mut() else { return };
     while let Some(&(flown, since)) = p.flying.front() {
@@ -3225,6 +3233,11 @@ fn presents_landed(last: u64) {
 /// For the frame-rate line: [`PresentsAhead`].
 fn presents_ahead_line() {
     let mut p = presents_ahead();
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        // At most one report-period of stale data after a filter change.
+        *p = None;
+        return;
+    }
     let Some(p) = p.as_mut() else { return };
     if p.presents == 0 {
         return;
@@ -23174,7 +23187,9 @@ impl Host {
         };
         // The planes laid over the first, each with the format it is read
         // in: its own as the window has it.
-        let over: Vec<(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32)> = over
+        // Common one/few-plane frames need no heap allocation; a larger
+        // plane list still spills safely without dropping any planes.
+        let over: smallvec::SmallVec<[(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32); 4]> = over
             .iter()
             .filter_map(|plane| {
                 // SAFETY: a live resource.
@@ -23291,12 +23306,19 @@ impl Host {
         let photo = crate::capture::photo::claim_pending();
         let diagnostic_capture = crate::capture::wanted(frame);
         let read_now = diagnostic_capture || crate::capture::listed(frame) || photo.is_some();
-        let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         crate::sharpen::trim_disabled();
         crate::framewarp::trim_disabled();
+        // XeSS never consumes the alternate generator's overlay list. In
+        // other paths keep typical overlays inline and pass every plane.
         let dlssfg_t0 = std::time::Instant::now();
-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        let dlssfg_presented = if xefg {
+            false
+        } else {
+            let laid: smallvec::SmallVec<[crate::dlssfg::Over; 4]> =
+                over.iter().map(|plane| (plane.0, plane.1)).collect();
+            crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now)
+        };
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
             crate::frame::hold_to_vblanks(None);
