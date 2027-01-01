@@ -1,4 +1,10 @@
 export default {
+  "Restore inherited quality": "استعادة الجودة الموروثة",
+  "Version unavailable": "الإصدار غير متاح",
+  "Inherited console quality": "جودة وحدة التحكم الموروثة",
+  "{0} manual or preset overrides": "{0} تجاوزات يدوية أو مسبقة الضبط",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "يرث الافتراضي ملف تعريف وحدة التحكم النشط، وليس إعداد جودة مرتفعًا موحدًا. تزيل الاستعادة تجاوزات الجودة المتقدمة (بما في ذلك القيم اليدوية) مع الحفاظ على رفع الدقة وتوليد الإطارات والدقة وإعدادات النسيج الأساسية وقيم Pro المختارة.",
+  "Default (console)": "افتراضي (وحدة التحكم)",
   "Simple": "بسيط",
   "Settings menu key": "مفتاح قائمة الإعدادات",
   "First-person key": "مفتاح منظور الشخص الأول",

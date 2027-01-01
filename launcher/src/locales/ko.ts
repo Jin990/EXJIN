@@ -1,6 +1,12 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Restore inherited quality": "상속된 품질 복원",
+  "Version unavailable": "버전 확인 불가",
+  "Inherited console quality": "상속된 콘솔 품질",
+  "{0} manual or preset overrides": "수동 또는 프리셋 재정의 {0}개",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "기본값은 일괄적인 높음 설정이 아니라 활성 콘솔 프로필을 상속합니다. 복원하면 고급 품질 재정의(수동 값 포함)가 제거되며 업스케일링, 프레임 생성, 해상도, 기본 텍스처 설정 및 선별된 Pro 값은 유지됩니다.",
+  "Default (console)": "기본값 (콘솔)",
   "Simple": "간단히",
   "Settings menu key": "설정 메뉴 키",
   "First-person key": "1인칭 시점 키",

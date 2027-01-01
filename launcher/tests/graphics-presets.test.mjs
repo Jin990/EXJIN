@@ -960,3 +960,23 @@ test('recommendedVramTier covers 4, 6, 8, 12, and 16+ GB starting points without
   }
   assert.deepEqual(app.values, before)
 })
+
+test('restore inherited quality through the rendered action keeps personal settings and supports Undo', async () => {
+  const app = fixture()
+  Object.assign(app.values, { global_illumination_quality: 'low', reflection_quality: 'medium',
+    timecycle_quality: 'low', frame_generation: '2x', draw_scale: '80%', texture_detail: '1 level down' })
+  app.config.linux = { pins: { timecycle_quality: 'low' } }
+  const before = { ...app.values }
+  const html = app.renderGraphicsTop({})
+  assert.match(html, /2 manual or preset overrides/)
+  assert.match(html, /data-action="reset-inherited-quality">/)
+  assert.deepEqual(app.values, before)
+  await app.runAction('reset-inherited-quality')
+  assert.equal(app.values.global_illumination_quality, undefined)
+  assert.equal(app.values.reflection_quality, undefined)
+  for (const key of ['timecycle_quality', 'frame_generation', 'draw_scale', 'texture_detail']) {
+    assert.equal(app.values[key], before[key])
+  }
+  await app.undoGraphicsPreset()
+  assert.deepEqual(app.values, before)
+})

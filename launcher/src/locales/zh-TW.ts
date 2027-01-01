@@ -1,6 +1,12 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Restore inherited quality": "還原繼承的畫質",
+  "Version unavailable": "版本無法取得",
+  "Inherited console quality": "繼承的主機畫質",
+  "{0} manual or preset overrides": "{0} 項手動或預設覆寫",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "預設會繼承目前主機設定檔，而非統一的高畫質。還原會清除進階畫質覆寫（包括手動值），並保留超解析度、畫格生成、解析度、基本材質設定及選定的 Pro 值。",
+  "Default (console)": "預設（主機）",
   "Simple": "簡潔",
   "Settings menu key": "設定選單按鍵",
   "First-person key": "第一人稱按鍵",

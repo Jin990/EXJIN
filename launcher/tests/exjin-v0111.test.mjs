@@ -44,9 +44,11 @@ test('Control Center exposes MK 7b0e969 EXJIN_MODE options, frame-unit report in
   assert.match(cc, /fgBackend/)
   assert.match(cc, /fgMult/)
   assert.match(cc, /appliedActions/)
-  assert.ok(cc.includes("['off', 'none'].includes(w.fgBackend.toLowerCase())"))
-  assert.ok(cc.includes('w.fgBackend == null ? na()'))
-  assert.ok(cc.includes('w.fgMult != null'))
+  assert.match(cc, /frameGenerationStatus\(w\.fgBackend, w\.fgMult, w\.xefgLastEnabled\)/)
+  const evidence = read('../src/exjin/telemetry-evidence.ts')
+  assert.match(evidence, /\['off', 'none'\]\.includes\(name\.toLowerCase\(\)\)/)
+  assert.match(evidence, /return 'Unknown'/)
+  assert.match(evidence, /mult != null && mult >= 2/)
 
   const telRs = read('../src-tauri/src/exjin/telemetry.rs')
   for (const field of [

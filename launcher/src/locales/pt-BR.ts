@@ -1,4 +1,10 @@
 export default {
+  "Restore inherited quality": "Restaurar qualidade herdada",
+  "Version unavailable": "Versão indisponível",
+  "Inherited console quality": "Qualidade de console herdada",
+  "{0} manual or preset overrides": "{0} substituições manuais ou de predefinição",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "O padrão herda o perfil de console ativo, não um nível Alto uniforme. Restaurar remove as substituições avançadas de qualidade (inclusive manuais), preservando escalonamento, geração de quadros, resolução, controles básicos de textura e valores Pro selecionados.",
+  "Default (console)": "Padrão (console)",
   "Simple": "Simples",
   "Settings menu key": "Tecla de configurações",
   "First-person key": "Tecla de primeira pessoa",

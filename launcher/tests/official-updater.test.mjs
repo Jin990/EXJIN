@@ -36,7 +36,7 @@ test('the update archive is pinned to the approved release and verified before i
 // A validation run in the private test repository can never publish even if
 // it is dispatched on main with draft_release or publish_latest selected.
 test('test repository builds cannot create releases', () => {
-  assert.match(workflow, /draft-release:\s*if: \$\{\{ github\.repository == 'Jin990\/EXJIN' && github\.ref == 'refs\/heads\/main' && github\.event_name == 'workflow_dispatch' && \(inputs\.draft_release \|\| inputs\.publish_latest\) \}\}/)
+  assert.match(workflow, /draft-release:\s*if: \$\{\{ github\.repository == 'Jin990\/EXJIN' && github\.ref == 'refs\/heads\/main' && github\.event_name == 'workflow_dispatch' && !inputs\.preflight_only && \(inputs\.draft_release \|\| inputs\.publish_latest\) \}\}/)
   assert.match(workflow, /if \(\$publish\) \{ throw 'Hosted CI does not qualify hardware\./)
   assert.doesNotMatch(workflow, /^  push:/m)
 })

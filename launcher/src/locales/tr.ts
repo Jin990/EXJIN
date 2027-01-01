@@ -1,4 +1,10 @@
 export default {
+  "Restore inherited quality": "Devralınan kaliteyi geri yükle",
+  "Version unavailable": "Sürüm bilgisi yok",
+  "Inherited console quality": "Devralınan konsol kalitesi",
+  "{0} manual or preset overrides": "{0} manuel veya ön ayar geçersiz kılması",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "Varsayılan, tek tip Yüksek ayar yerine etkin konsol profilini devralır. Geri yükleme gelişmiş kalite geçersiz kılmalarını (manuel değerler dahil) kaldırır; yükseltme, kare üretimi, çözünürlük, temel doku denetimleri ve seçilmiş Pro değerleri korunur.",
+  "Default (console)": "Varsayılan (konsol)",
   "Simple": "Basit",
   "Settings menu key": "Ayarlar menüsü tuşu",
   "First-person key": "Birinci şahıs tuşu",

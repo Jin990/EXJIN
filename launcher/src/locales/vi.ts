@@ -1,5 +1,11 @@
 // Bản dịch tiếng Việt của @anlegame cho trình khởi chạy VODKA.
 export default {
+  "Restore inherited quality": "Khôi phục chất lượng kế thừa",
+  "Version unavailable": "Không có thông tin phiên bản",
+  "Inherited console quality": "Chất lượng máy chơi game kế thừa",
+  "{0} manual or preset overrides": "{0} thiết lập ghi đè thủ công hoặc đặt sẵn",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "Mặc định kế thừa cấu hình máy chơi game đang dùng, không phải mức Cao đồng nhất. Khôi phục xóa các thiết lập chất lượng nâng cao ghi đè (kể cả giá trị thủ công), giữ nguyên nâng độ phân giải, tạo khung hình, độ phân giải, điều khiển kết cấu cơ bản và các giá trị Pro đã chọn.",
+  "Default (console)": "Mặc định (máy chơi game)",
   "Simple": "Đơn giản",
   "Settings menu key": "Phím mở menu cài đặt",
   "First-person key": "Phím góc nhìn thứ nhất",

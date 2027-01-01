@@ -1,6 +1,12 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Restore inherited quality": "Restaurer la qualité héritée",
+  "Version unavailable": "Version indisponible",
+  "Inherited console quality": "Qualité de console héritée",
+  "{0} manual or preset overrides": "{0} réglages manuels ou prédéfinis",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "Par défaut hérite du profil de console actif, et non d’un niveau Élevé uniforme. La restauration efface les réglages de qualité avancés (y compris manuels) et conserve la mise à l’échelle, la génération d’images, la résolution, les réglages de texture de base et les valeurs Pro sélectionnées.",
+  "Default (console)": "Par défaut (console)",
   "Simple": "Simple",
   "Settings menu key": "Touche des paramètres",
   "First-person key": "Touche de vue subjective",

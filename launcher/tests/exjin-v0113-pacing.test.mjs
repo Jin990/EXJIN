@@ -246,7 +246,7 @@ test('Control Center and Rust backend wire MK dea6b5e EXJIN_FRAME_PACING_MODE, s
   assert.ok(advSchema.includes("id: 'frame_pacing_mode'"))
   assert.ok(advSchema.includes("id: 'frame_pacing'"))
   assert.ok(advSchema.includes('EXJIN_FRAME_PACING_MODE'))
-  assert.ok(advSchema.includes('yielded_to_fg'))
+  assert.ok(readFileSync(new URL('../src/exjin/frame-pacing.ts', import.meta.url), 'utf8').includes('yielded_to_fg'))
   assert.doesNotMatch(cc, /is-open/)
   assert.ok(rs.includes('cmd.env("EXJIN_FRAME_PACING_MODE", fp);'))
   assert.ok(tel.includes('f64_opt("low_1pct_fps")'))

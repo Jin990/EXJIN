@@ -63,12 +63,14 @@ test('LIGHTING_CONTRACT keeps unbacked intensity controls omitted and lens flare
   const defaultCard = renderLightingPostProcessingCard({}, false)
   assert.match(defaultCard, /Lighting &amp; Post-Processing/)
   assert.match(defaultCard, /id="lighting-restore-btn"[^>]*disabled/)
-  assert.match(defaultCard, /Original \(default\)/)
-  assert.doesNotMatch(defaultCard, /<select|<input/i, 'must not expose unbacked intensity inputs')
+  assert.match(defaultCard, /<option value="default" selected>Original \(Default\)<\/option>/)
+  assert.equal((defaultCard.match(/<select\b/g) ?? []).length, 1)
+  assert.match(defaultCard, /<select id="lighting-flare-resolution"/)
+  assert.doesNotMatch(defaultCard, /<input|<select[^>]*(?:intensity|scatter)/i, 'must not expose unbacked intensity inputs')
 
   const modifiedCard = renderLightingPostProcessingCard({ lens_flares_screen_res_div_exponent: '1' }, false)
   assert.doesNotMatch(modifiedCard, /id="lighting-restore-btn"[^>]*disabled/)
-  assert.match(modifiedCard, /<code>1<\/code>/)
+  assert.match(modifiedCard, /<option value="1" selected>/)
 
   const busyCard = renderLightingPostProcessingCard({ lens_flares_screen_res_div_exponent: '1' }, true)
   assert.match(busyCard, /id="lighting-restore-btn"[^>]*disabled/)

@@ -1,5 +1,11 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Restore inherited quality": "恢复继承的画质",
+  "Version unavailable": "版本不可用",
+  "Inherited console quality": "继承的主机画质",
+  "{0} manual or preset overrides": "{0} 项手动或预设覆盖",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "默认继承当前主机配置，而非统一的高画质。恢复会清除高级画质覆盖（包括手动值），同时保留超分辨率、帧生成、分辨率、基本纹理设置和选定的 Pro 值。",
+  "Default (console)": "默认（主机）",
   "Simple": "简洁",
   "Settings menu key": "设置菜单按键",
   "First-person key": "第一人称按键",

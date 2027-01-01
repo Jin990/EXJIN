@@ -1,5 +1,11 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Restore inherited quality": "Восстановить наследуемое качество",
+  "Version unavailable": "Версия недоступна",
+  "Inherited console quality": "Наследуемое качество консоли",
+  "{0} manual or preset overrides": "{0} ручных или предустановленных переопределений",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "По умолчанию наследуется активный профиль консоли, а не единый уровень «Высокий». Восстановление отменяет расширенные настройки качества (включая ручные), сохраняя масштабирование, генерацию кадров, разрешение, базовые настройки текстур и выбранные значения Pro.",
+  "Default (console)": "По умолчанию (консоль)",
   "Simple": "Простая",
   "Settings menu key": "Клавиша меню настроек",
   "First-person key": "Клавиша вида от первого лица",

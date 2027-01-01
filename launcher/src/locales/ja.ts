@@ -1,6 +1,12 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Restore inherited quality": "継承された品質を復元",
+  "Version unavailable": "バージョン情報なし",
+  "Inherited console quality": "コンソールから継承した品質",
+  "{0} manual or preset overrides": "手動またはプリセットの上書き {0} 件",
+  "Default inherits the active console profile, not a uniform High setting. Restore clears advanced quality overrides (including manual values), preserving upscaling, frame generation, resolution, basic texture controls, and curated Pro values.": "デフォルトは一律の「高」ではなく、有効なコンソールプロファイルを継承します。復元すると高度な品質の上書き（手動設定を含む）が解除され、アップスケーリング、フレーム生成、解像度、基本テクスチャ設定、選定された Pro 値は維持されます。",
+  "Default (console)": "デフォルト（コンソール）",
   "Simple": "シンプル",
   "Settings menu key": "設定メニューのキー",
   "First-person key": "一人称視点のキー",
