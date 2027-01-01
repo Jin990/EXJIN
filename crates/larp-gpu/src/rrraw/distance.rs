@@ -295,8 +295,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
             sm_z[ty * 12u + tx] = sz;
             sm_n[ty * 12u + tx] = sn;
         }
-        GroupMemoryBarrierWithGroupSync();
     }
+    GroupMemoryBarrierWithGroupSync();
 
     if (!in_bounds) {
         return;
