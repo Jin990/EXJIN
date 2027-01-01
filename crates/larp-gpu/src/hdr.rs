@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_HDR_METADATA_HDR10, DXGI_HDR_METADATA_TYPE_HDR10, DXGI_OUTPUT_DESC1,
+    CreateDXGIFactory1, DXGI_HDR_METADATA_HDR10, DXGI_HDR_METADATA_TYPE_HDR10, DXGI_HDR_METADATA_TYPE_NONE, DXGI_OUTPUT_DESC1,
     IDXGIFactory1, IDXGIOutput6, IDXGISwapChain3, IDXGISwapChain4,
 };
 use windows::core::Interface;
@@ -318,25 +318,44 @@ fn display_query() -> Result<[f32; 3], NoHdr10> {
     })
 }
 
+/// At creation/resize, retry HDR once and then explicitly request SDR.
+fn negotiate_color_space(want_hdr: bool, mut set: impl FnMut(bool) -> bool) -> (bool, bool) {
+    if want_hdr && (set(true) || set(true)) {
+        (true, false)
+    } else {
+        (false, set(false))
+    }
+}
+
 /// Configures the swap chain color space for HDR10 when HDR10 is active
 /// and the back buffer is 10-bit (`DXGI_FORMAT_R10G10B10A2_UNORM`).
 pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT) {
     let display = display_info();
     let ten_bit = format == DXGI_FORMAT_R10G10B10A2_UNORM;
     let want_hdr = display.is_some() && ten_bit;
-    let cs = if want_hdr {
-        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
-    } else {
-        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
-    };
-    // The title draws SDR for the rest of the run after a refusal, so one
-    // passing failure must not decide it.
-    let set = || unsafe { swap_chain.SetColorSpace1(cs) }.is_ok();
-    let ok = set() || (want_hdr && set());
     let before = SWAP_CHAIN.load(Ordering::Relaxed);
-    SWAP_CHAIN.store(chain_after(before, display.is_some(), ten_bit, ok), Ordering::Relaxed);
+    let (hdr_ok, sdr_ok) = negotiate_color_space(want_hdr, |hdr| {
+        let cs = if hdr { DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 }
+            else { DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 };
+        // SAFETY: the live swap chain is controlled by the presenter.
+        unsafe { swap_chain.SetColorSpace1(cs) }.is_ok()
+    });
+    SWAP_CHAIN.store(chain_after(before, display.is_some(), ten_bit, hdr_ok), Ordering::Relaxed);
+    // Resizing a previously HDR chain must not leave its HDR metadata in an
+    // SDR fallback. No extra work on normal SDR frames or successful HDR.
+    if sdr_ok && (before == ACTIVE || before == REFUSED || want_hdr)
+        && let Ok(sc4) = swap_chain.cast::<IDXGISwapChain4>()
+    {
+        // SAFETY: NONE explicitly clears metadata; no data buffer is supplied.
+        if let Err(e) = unsafe { sc4.SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, None) } {
+            tracing::debug!(error = %e, "swap chain: stale HDR metadata could not be cleared");
+        }
+    }
+    if !hdr_ok && !sdr_ok {
+        tracing::warn!("swap chain: SDR color space could not be confirmed");
+    }
     if want_hdr {
-        if ok {
+        if hdr_ok {
             if let (Some(info), Ok(sc4)) = (display, swap_chain.cast::<IDXGISwapChain4>()) {
                 let m = metadata(info);
                 // SAFETY: our live swap chain; the struct's own bytes (plain integers).
@@ -356,7 +375,7 @@ pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT
                 "swap chain: HDR10 (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) active"
             );
         } else {
-            tracing::warn!("swap chain: SetColorSpace1(HDR10) failed; presenting SDR");
+            tracing::warn!(sdr_confirmed = sdr_ok, "swap chain: HDR10 negotiation failed; SDR fallback requested");
         }
     }
 }
@@ -364,6 +383,20 @@ pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_space_negotiation_falls_back_explicitly() {
+        let mut calls = Vec::new();
+        assert_eq!(negotiate_color_space(true, |hdr| { calls.push(hdr); !hdr }), (false, true));
+        assert_eq!(calls, [true, true, false]);
+        calls.clear();
+        assert_eq!(negotiate_color_space(true, |hdr| { calls.push(hdr); hdr }), (true, false));
+        assert_eq!(calls, [true]);
+        calls.clear();
+        assert_eq!(negotiate_color_space(false, |hdr| { calls.push(hdr); !hdr }), (false, true));
+        assert_eq!(calls, [false]);
+        assert_eq!(negotiate_color_space(true, |_| false), (false, false));
+    }
 
     #[test]
     fn pq_ends_and_order() {

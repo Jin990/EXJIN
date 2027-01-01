@@ -102,15 +102,19 @@ fn queue_taa_for_switch(opts: &mut [Opt]) -> bool {
     false
 }
 
-/// Dynamic floor (`2..=3`) for `lens_flares_screen_res_div_exponent` so BrightPass
-/// stays `<= 270px` tall at >1080p or with external upscalers running at output
+/// Dynamic floor (`2..=4`) for `lens_flares_screen_res_div_exponent` to keep BrightPass
+/// at most 270px tall through supported 8K output or with external upscalers running at output
 /// resolution (prevents oversized starburst night flares; NOT a glare intensity control).
 /// Adapted from Tequila v0.8.2 / Issue #129 (wbkepler), larp-more-better
 /// (ce391be, fb6174f, 9fc9098), and neon-flamingo (534a9de, 55dab14), GPL-3.0-or-later.
 fn lens_flares_min_div((out_w, out_h): (u32, u32), external_upscaler: bool) -> u32 {
-    let (pw, ph) = if external_upscaler { (out_w, out_h) } else { (out_w * 2 / 3, out_h * 2 / 3) };
+    // Compute in a wider type: never overflow the intermediate size.
+    // Use the full available range (up to 4) instead of stopping at 3
+    // when a 5K/8K display would still exceed the desired buffer height.
+    let scale = |n: u32| if external_upscaler { u64::from(n) } else { u64::from(n) * 2 / 3 };
+    let (pw, ph) = (scale(out_w), scale(out_h));
     let mut div = 2u32;
-    while div < 3 && (ph >> div) > 270 {
+    while div < 4 && (ph >> div) > 270 {
         div += 1;
     }
     while div > 2 && (pw.max(ph) >> div) < 128 {
@@ -130,7 +134,7 @@ fn clamp_lens_flares(
     if key != "lens_flares_screen_res_div_exponent" || allow_above_retail {
         return written;
     }
-    let Some(size) = output else { return written };
+    let Some(size) = output.filter(|&(w, h)| w != 0 && h != 0) else { return written };
     let Some(want) = written.or(title) else { return written };
     let floor = f64::from(lens_flares_min_div(size, external_upscaler));
     if want < floor {
@@ -3298,6 +3302,11 @@ mod tests {
         assert_eq!(lens_flares_min_div((1920, 1080), true), 2);
         assert_eq!(lens_flares_min_div((2560, 1440), true), 3);
         assert_eq!(lens_flares_min_div((3840, 2160), true), 3);
+        // 5K/8K: the setting has a fourth divisor, previously never used automatically.
+        assert_eq!(lens_flares_min_div((5120, 2880), true), 4);
+        assert_eq!(lens_flares_min_div((7680, 4320), true), 4);
+        assert_eq!(lens_flares_min_div((7680, 4320), false), 4);
+        assert_eq!(lens_flares_min_div((u32::MAX, u32::MAX), false), 4);
         // Internal 2/3 dynamic scale at 1440p: (960 >> 2) = 240 <= 270 -> floor=2.
         assert_eq!(lens_flares_min_div((2560, 1440), false), 2);
         // 4K internal: (1440 >> 2) = 360 > 270 -> floor=3.
@@ -3309,6 +3318,8 @@ mod tests {
         assert_eq!(clamp_lens_flares(key, Some(4.0), Some(1.0), Some((2560, 1440)), true, false), Some(4.0));
         assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), Some((2560, 1440)), true, true), Some(0.0));
         assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), None, true, false), Some(0.0));
+        assert_eq!(clamp_lens_flares(key, Some(0.0), Some(0.0), Some((0, 1440)), true, false), Some(0.0));
+        assert_eq!(clamp_lens_flares(key, Some(2.0), Some(0.0), Some((5120, 2880)), true, false), Some(4.0));
         assert_eq!(clamp_lens_flares("other_key", Some(0.0), Some(0.0), Some((3840, 2160)), true, false), Some(0.0));
     }
 }

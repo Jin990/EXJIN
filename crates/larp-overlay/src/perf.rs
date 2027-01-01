@@ -209,17 +209,29 @@ mod tests {
         };
         let layout = Layout::new(&v);
         assert!(matches!(layout.blocks.as_slice(), [
-            (_, Block::Header(_)), (_, Block::Rate { displayed: 1248.0, real: Some(312.0) }),
+            (_, Block::Header(_)), (_, Block::Rate { displayed: 1248.0, real: Some(312.0), generated: true }),
             (_, Block::Resolution(None, Some(_))), (_, Block::Graph(_)),
         ]));
         check_size(&v, 11.0 / 13.5);
         v.frame_generation = None;
         assert!(matches!(Layout::new(&v).blocks.as_slice(), [
-            (_, Block::Header(_)), (_, Block::Rate { displayed: 312.0, real: None }), (_, Block::Graph(_)),
+            (_, Block::Header(_)), (_, Block::Rate { displayed: 312.0, real: None, generated: false }), (_, Block::Graph(_)),
         ]));
         v.full = Some(Box::default());
         let full = Layout::new(&v);
         assert!(matches!(&full.blocks[2], (r, Block::Graph(_)) if r.height == 105.0 && r.y == 89.0));
+    }
+
+    #[test]
+    fn missing_real_fps_never_relabels_generated_presents_as_native() {
+        let v = PerfView {
+            fps: None,
+            frame_generation: Some(FrameGeneration { backend: "XeSS".into(), ratio: 2.0, fps: 46.0 }),
+            ..Default::default()
+        };
+        let layout = Layout::new(&v);
+        assert!(matches!(&layout.blocks[1], (_, Block::Rate { displayed: 46.0, real: None, generated: true })));
+        check_size(&v, 1.0);
     }
 
     #[test]

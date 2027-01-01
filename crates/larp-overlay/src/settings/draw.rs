@@ -37,8 +37,14 @@ fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     widgets::logo(c, t, Point::new(LOGO.x, LOGO.y), LOGO.width);
     for (i, rect) in tabs(view) {
         let colour = if i == view.tab {
-            c.rounded(slab(rect), 7.0, t.accent);
-            t.on_accent
+            // A distinct machined-glass selection rather than a full-bright
+            // accent fill. Keep the same tab/hover hit targets.
+            let selected = slab(rect);
+            c.rounded(selected, 7.0, t.surface.mix(t.accent, 0.18));
+            c.outline(selected, 7.0, 1.0, t.line_strong);
+            c.rounded(Rect::new(selected.x + 8.0, selected.bottom() - 4.0,
+                (selected.width - 16.0).max(0.0), 2.0), 1.0, t.accent);
+            t.fg
         } else if view.hover == Some(Target::Tab(i)) {
             t.fg
         } else {
@@ -129,7 +135,8 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
     let selected = view.selected == i;
     if selected {
         c.surface(rect, 8.0, t.surface);
-        c.rounded(Rect::new(rect.x + 2.0, rect.y + 8.0, 3.0, (rect.height - 16.0).max(0.0)), 1.5, t.accent);
+        c.outline(rect, 8.0, 1.0, t.line);
+        c.rounded(Rect::new(rect.x + 2.0, rect.y + 8.0, 2.0, (rect.height - 16.0).max(0.0)), 1.0, t.accent);
     }
     let y = rect.center().y;
     let control = control_rect(&setting.control, y);

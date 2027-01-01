@@ -112,6 +112,7 @@ import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
 import './exjin.css'
+import './signature.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {

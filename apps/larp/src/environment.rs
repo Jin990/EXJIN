@@ -375,7 +375,7 @@ struct EnvController {
     logged_unsupported_weather: Option<WeatherMode>,
     last_logged_time_key: Option<(TimeMode, u32, bool)>,
     save_suspended: bool,
-    last_ack_key: Option<(Option<(WeatherMode, SettingAckState)>, Option<(TimeMode, u32, bool, SettingAckState)>)>,
+    last_ack_key: Option<(u64, Option<(WeatherMode, SettingAckState)>, Option<(TimeMode, u32, bool, SettingAckState)>)>,
 }
 
 fn hour_key(hour: f32) -> u32 {
@@ -396,6 +396,20 @@ fn circular_unit_diff(a: f32, b: f32) -> f32 {
 }
 
 impl EnvController {
+    fn remember_ack(&mut self, revision: u64, plan: &EnvPlan) -> bool {
+        // A repeated UI request is still a new acknowledgement transaction.
+        // Do not leave it stuck at Received because the plan matches the last
+        // one; the revision distinguishes requests without forcing more writes.
+        let key = (revision, plan.weather_ack, plan.time_ack
+            .map(|(tm, h, freeze, state)| (tm, hour_key(h), freeze, state)));
+        if self.last_ack_key == Some(key) {
+            false
+        } else {
+            self.last_ack_key = Some(key);
+            true
+        }
+    }
+
     fn owns_weather_lock(&self) -> bool {
         self.weather_baseline.is_some()
     }
@@ -638,6 +652,7 @@ static CONTROLLER: Mutex<EnvController> = Mutex::new(EnvController {
 
 // Lock-free requested state (read first on every weather tick).
 static REQ_WEATHER: AtomicU8 = AtomicU8::new(0);
+static REQUEST_REVISION: AtomicU64 = AtomicU64::new(0);
 // Mode and hour are one transaction: a tick cannot see a mode from one
 // request and a custom hour from another.
 static REQ_TIME: AtomicU64 = AtomicU64::new(0x4140_0000); // Auto, 12.0f32
@@ -706,6 +721,7 @@ pub fn set_weather(mode: WeatherMode) {
         SettingAckState::Received
     };
     record_setting_ack_state("env_weather", mode.as_str(), state);
+    REQUEST_REVISION.fetch_add(1, Ordering::Release);
 }
 
 /// Live setter for time-of-day mode and optional custom hour.
@@ -729,6 +745,7 @@ pub fn set_time(mode: TimeMode, custom_hour: f32) {
     };
     record_setting_ack_state("env_time_mode", mode.as_str(), state);
     record_setting_ack_state("env_time_hour", format!("{clamped:.3}"), hour_state);
+    REQUEST_REVISION.fetch_add(1, Ordering::Release);
 }
 
 /// Live setter for time freeze (via continuous `time_offset` holding).
@@ -742,6 +759,7 @@ pub fn set_time_freeze(freeze: bool) {
         SettingAckState::Received
     };
     record_setting_ack_state("env_time_freeze", if freeze { "1" } else { "0" }, state);
+    REQUEST_REVISION.fetch_add(1, Ordering::Release);
 }
 
 /// Reset all environmental overrides to Original/Dynamic/Automatic.
@@ -1049,6 +1067,7 @@ pub fn install(blake3_hex: &str, base: usize, size: usize, save_hooks_active: bo
 /// after `update_dynamic` (and before `crate::rain::tick()`).
 pub(crate) unsafe fn tick() {
     let Some(site) = SITE.get() else { return };
+    let revision = REQUEST_REVISION.load(Ordering::Acquire);
     let req = current_request();
     if req.is_default() && !ACTIVE_OVERRIDE.load(Ordering::Relaxed) {
         return;
@@ -1091,15 +1110,7 @@ pub(crate) unsafe fn tick() {
             }
         }
         let plan = ctrl.step(req, obs);
-        let ack_key = (
-            plan.weather_ack,
-            plan.time_ack
-                .map(|(tm, h, f, st)| (tm, hour_key(h), f, st)),
-        );
-        let ack_changed = ctrl.last_ack_key != Some(ack_key);
-        if ack_changed {
-            ctrl.last_ack_key = Some(ack_key);
-        }
+        let ack_changed = ctrl.remember_ack(revision, &plan);
         let owns = ctrl.owns_weather_lock();
         OWNS_WEATHER_LOCK.store(owns, Ordering::Relaxed);
         ACTIVE_OVERRIDE.store(owns || ctrl.time_baseline.is_some(), Ordering::Relaxed);
@@ -1310,6 +1321,17 @@ mod tests {
         let p = ctrl.step(reset, sample);
         assert!(p.write_weather.is_some());
         assert_eq!(p.write_time_offset, Some(0.1));
+    }
+
+    #[test]
+    fn same_setting_new_request_republishes_ack_without_rewriting() {
+        let mut ctrl = EnvController::default();
+        let plan = EnvPlan { weather_ack: Some((WeatherMode::Rain, SettingAckState::Written)),
+            ..EnvPlan::default() };
+        assert!(ctrl.remember_ack(1, &plan));
+        assert!(!ctrl.remember_ack(1, &plan));
+        assert!(ctrl.remember_ack(2, &plan));
+        assert!(!ctrl.remember_ack(2, &plan));
     }
 
     #[test]

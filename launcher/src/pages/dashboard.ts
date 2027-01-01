@@ -20,6 +20,7 @@ import { state } from '../state'
 import { esc } from '../ui'
 import { currentFit } from '../vram-fit'
 import { firstRunReady } from './first-run'
+import { memoryBudgetBar } from '../exjin/premium-layout'
 import { consoleField } from './settings/presets'
 
 function renderBrandWordmark(extraClass = ''): string {
@@ -42,7 +43,7 @@ function ramSummary(): string {
 }
 
 function updateStatusCopy(): { label: string; detail: string; tone: 'ok' | 'warn' | 'idle'; actionLabel: string } {
-  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : 'v0.1.9'
+  const version = state.boot?.appVersion ? `v${state.boot.appVersion}` : t('Version unavailable')
   if (state.updateChecking) {
     return { label: t('Checking…'), detail: `EXJIN ${version}`, tone: 'idle', actionLabel: t('Checking…') }
   }
@@ -64,7 +65,7 @@ function updateStatusCopy(): { label: string; detail: string; tone: 'ok' | 'warn
   if (info) {
     return {
       label: t('Up to date'),
-      detail: `EXJIN v${info.currentVersion || version.replace(/^v/, '')}`,
+      detail: `EXJIN ${info.currentVersion ? 'v' + info.currentVersion : version}`,
       tone: 'ok',
       actionLabel: t('Check again'),
     }
@@ -119,10 +120,7 @@ function renderDashboard(): string {
   const fmtGb = (v: number) => `${v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} GB`
   const budgetGb = fit.budget_gb || 0
   const estGb = fit.estimated_gb || 0
-  const vramPct = budgetGb > 0 ? Math.min(100, Math.round((estGb / Math.max(budgetGb, estGb, 0.1)) * 100)) : 0
-  const budgetPct = budgetGb > 0 && fit.total_vram_gb > 0
-    ? Math.min(100, Math.round((budgetGb / Math.max(fit.total_vram_gb, estGb, 0.1)) * 100))
-    : 0
+  const { usage: vramPct, limit: budgetPct } = memoryBudgetBar(estGb, budgetGb, fit.total_vram_gb)
 
   const playing = !!state.process?.active && state.process.kind === 'play'
   const preparing = !!state.process?.active && state.process.kind === 'shaders'
@@ -171,26 +169,28 @@ function renderDashboard(): string {
     .map(c => `<span class="dash-swatch-dot" style="background:${c}"></span>`).join('')
 
   return `
-  <section class="exjin-dashboard" aria-label="${tx('Play Dashboard')}">
+  <section class="exjin-dashboard exjin-signature-dashboard" aria-label="${tx('Play Dashboard')}">
     <div class="dash-hero glass-surface">
       <div class="dash-hero-glow" aria-hidden="true"></div>
       <div class="dash-hero-top">
         <div class="dash-hero-brand">
-          <img class="dash-hero-logo" src="/brand/exjin-logo.png" width="60" height="60" alt="EXJIN" draggable="false">
+          <img class="dash-hero-logo" src="/brand/exjin-logo.png" width="60" height="60" alt="" draggable="false">
           <div class="dash-hero-copy">
             <div class="dash-hero-kicker">
               <span class="dash-status-pill ${heroTone}"><span class="dot" aria-hidden="true"></span>${esc(heroStatus)}</span>
-              <span class="dash-version-pill">v${esc(state.boot?.appVersion ?? '0.1.9')}</span>
+              ${state.boot?.appVersion ? `<span class="dash-version-pill">v${esc(state.boot.appVersion)}</span>` : ''}
             </div>
-            <h1>${renderBrandWordmark()} <span class="dash-title-sub">${tx('Control Center')}</span></h1>
+            <h1>${renderBrandWordmark()}</h1>
             <p class="dash-hero-meta">
-              <bdi>${esc(gpuName)}</bdi>
-              <span class="dash-sep">·</span>
               <span>${esc(resolution)}</span>
               <span class="dash-sep">·</span>
               <span>${esc(upscalerSummary)}</span>
             </p>
           </div>
+        </div>
+        <div class="dash-hero-actions">
+          <button type="button" class="btn ghost dash-secondary-cta" data-jump-settings="graphics">${icons.settings}<span>${tx('Graphics')}</span></button>
+          <button type="button" class="btn ghost dash-secondary-cta" data-tab="System">${icons.shieldCheck}<span>${tx('System')}</span></button>
         </div>
       </div>
 

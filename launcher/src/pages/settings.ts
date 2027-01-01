@@ -9,12 +9,13 @@ import { currentFit, renderFitBar } from '../vram-fit'
 import { chosenDisplay, gameDisplayOptions, refreshDisplays } from '../displays'
 import { setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
-import { saveConfig, saveTitleSetting } from '../persistence'
+import { saveConfig, saveTitleSetting, saveTitleSettingsBatch } from '../persistence'
 import {
   el, focusPath, formatChoiceLabel, formatSliderReadout, isBusyProcess, launchChoiceLabel, neuralRenderingWarning,
   replaceContent, runtimeNote, selectedFrameGenProvider, settingValue, tx,
 } from '../render'
-import { renderLightingPostProcessingCard } from '../exjin/lighting-contract'
+import { FLARE_RESOLUTION_KEY, renderLightingPostProcessingCard } from '../exjin/lighting-contract'
+import { validateAdvancedSettingValue } from '../exjin/advanced-settings-schema'
 import { state } from '../state'
 import type { LaunchOptions, SettingsTab } from '../types'
 import { esc } from '../ui'
@@ -399,18 +400,39 @@ function drawSettingsTabContent(): void {
   drawGraphicsTop(fit, top)
   const selected = replaceSettingsRows(host, fragment, fallback)
   if (top && typeof host.insertAdjacentHTML === 'function') {
-    host.insertAdjacentHTML('beforeend', renderLightingPostProcessingCard(state.values, isBusyProcess()))
+    const available = () => state.settingsLoaded && !!state.config.paths.dataDir
+      && state.definitions.has(FLARE_RESOLUTION_KEY)
+      && !Object.hasOwn(state.config.linux?.pins ?? {}, FLARE_RESOLUTION_KEY)
+    const blocked = () => isBusyProcess() || state.savingCount > 0 || !!state.editingProfile || !available()
+    host.insertAdjacentHTML('beforeend', renderLightingPostProcessingCard(state.values, blocked(), available()))
+    const commitFlare = async (requested: string) => {
+      if (blocked()) return
+      const result = validateAdvancedSettingValue(FLARE_RESOLUTION_KEY, requested)
+      if (!result.ok) {
+        setNotice(result.error, true)
+        return
+      }
+      const selector = el<HTMLSelectElement>('lighting-flare-resolution')
+      const restore = el<HTMLButtonElement>('lighting-restore-btn')
+      if (selector) selector.disabled = true
+      if (restore) restore.disabled = true
+      try {
+        await saveTitleSettingsBatch({ [FLARE_RESOLUTION_KEY]: result.value })
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : String(error), true)
+      } finally {
+        if (state.tab === 'Settings' && state.settingsTab === 'graphics') drawSettingsTabContent()
+      }
+    }
+    const select = el<HTMLSelectElement>('lighting-flare-resolution')
+    if (select) select.onchange = () => { void commitFlare(select.value) }
     const openBtn = el<HTMLButtonElement>('lighting-open-overrides-btn')
     if (openBtn) openBtn.onclick = () => {
       state.settingsTab = 'experimental'
       drawSettingsTabContent()
     }
     const restoreBtn = el<HTMLButtonElement>('lighting-restore-btn')
-    if (restoreBtn) restoreBtn.onclick = () => {
-      if (isBusyProcess()) return
-      saveTitleSetting('lens_flares_screen_res_div_exponent', 'default')
-      drawSettingsTabContent()
-    }
+    if (restoreBtn) restoreBtn.onclick = () => { void commitFlare('default') }
   }
   syncSettingsCounts()
   // Start on the current mix and follow keyboard focus through preset changes.
