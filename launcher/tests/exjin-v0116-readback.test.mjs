@@ -91,3 +91,20 @@ test('environment limitations are explicit rather than equating clock hold with 
   const report = validateConfiguration({values: {}, launch: {}, runtimePrefs: {timeFreeze: true}})
   assert.ok(report.findings.some(f => f.id === 'environment-visual-unverified'))
 })
+
+test('custom clock readback preserves thousandths and never treats midnight overflow as a match', async () => {
+  const { runtimeValuesMatch } = await import('../src/exjin/settings-readback.ts')
+  const next = buildNextPrefs({timeMode: 'custom'}, 'env_time_hour', '23.999')
+  assert.equal(next.timeHour, 23.999)
+  assert.equal(runtimeValuesMatch('env_time_hour', '23.999', '23.999'), true)
+  assert.equal(runtimeValuesMatch('env_time_hour', '24.00', '23.999'), false)
+  assert.equal(runtimeValuesMatch('env_time_hour', '12.001', '12.002'), false)
+  const report = validateConfiguration({
+    values: {}, launch: {}, runtimePrefs: {...prefs, timeMode: 'custom', timeHour: 23.999},
+    runtimeAck: {env_time_hour: {value: '23.999', state: 'written'}},
+  })
+  const row = report.readback.find(r => r.key === 'env_time_hour')
+  assert.equal(row.saved, '23.999')
+  // Written is not proof that the rendered scene matches the requested time.
+  assert.equal(row.matches, false)
+})

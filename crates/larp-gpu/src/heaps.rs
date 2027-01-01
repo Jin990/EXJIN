@@ -68,6 +68,7 @@ const STEP: u64 = 64 << 10;
 const SPARE_IDLE_MS: u64 = 5_000;
 /// VGLALALA's vodka-rdna 9cd83d07: one sweep interval past the budget.
 const OVER_BUDGET_IDLE_MS: u64 = 1_000;
+const NEAR_BUDGET_IDLE_MS: u64 = 2_500;
 
 /// A heap's size for [`Kind::CardTilesFixed`]. Port of the standalone
 /// fixed-heap sizing of LarpCity PR #5692 (commit `15e0c686`), without the
@@ -502,18 +503,29 @@ fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]
     if card_short(video) {
         return 0; // Preserve the shared video memory budget guard.
     }
-    if !ram {
-        return if keeps(headroom, video) {
-            UPLOAD_KEPT
-        } else if ample(headroom, video) {
-            UPLOAD_AMPLE
-        } else {
-            UPLOAD_LIMIT
-        };
+    // A missing sample is not recovery. Keep the previously measured cap,
+    // including a zero cap set in response to shared-memory pressure.
+    let Some((commit, physical)) = headroom else {
+        return if ram { previous.min(1) } else { previous.min(UPLOAD_LIMIT) };
+    };
+    if commit.min(physical) < (1 << 30) {
+        return 0;
     }
-    // Match the pipeline workers' critical floor. A failed sample must
-    // not relax an existing critical limit.
-    headroom.map_or(previous.min(1), |(commit, physical)| usize::from(commit.min(physical) >= 1 << 30))
+    // Limit only idle host upload reserves before the hard RAM governor
+    // intervenes. A single warm spare remains available to foreground uploads.
+    // Recover with an extra 512 MiB on both host headroom readings.
+    let recovering = previous < UPLOAD_LIMIT;
+    let margin = if recovering { 512 << 20 } else { 0 };
+    if ram || physical < (4 << 30) + margin || commit < (3 << 30) + margin {
+        return 1;
+    }
+    if keeps(headroom, video) {
+        UPLOAD_KEPT
+    } else if ample(headroom, video) {
+        UPLOAD_AMPLE
+    } else {
+        UPLOAD_LIMIT
+    }
 }
 
 /// Whether a heap may be made ahead of need. Not from the first second the PC
@@ -632,7 +644,7 @@ pub(crate) fn second() {
 
 fn trim_upload_spares(ram: bool, limit: usize) {
     let now = crate::host::now_ms();
-    let defer = ram && reaper().is_some();
+    let defer = (ram || limit < UPLOAD_LIMIT) && reaper().is_some();
     let mut retired = Vec::new();
     {
         let mut pool = pool(Kind::Upload);
@@ -1028,7 +1040,9 @@ fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
     let limit = UPLOAD_SPARES.load(Ordering::Relaxed);
     // A frame can wait for this thread. Short of RAM a heap the release
     // thread has no room for stays, for the next buffers or the next sweep.
-    let defer = !kind.on_card() && low_ram() && reaper().is_some();
+    let defer = !kind.on_card()
+        && (low_ram() || (kind == Kind::Upload && limit < UPLOAD_LIMIT))
+        && reaper().is_some();
     let released = {
         let mut pool = pool(kind);
         let extra = return_piece(&mut pool.heaps, kind, heap, at, len, (limit, retain), crate::host::now_ms);
@@ -1062,8 +1076,17 @@ fn release(kind: Kind, released: Option<Heap>) {
 fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
     if f.over_budget() {
         Some(OVER_BUDGET_IDLE_MS)
-    } else if tight && f.budget != 0 && f.used >= f.target() {
-        Some(SPARE_IDLE_MS)
+    } else if tight && f.budget != 0
+        && (f.used >= f.target() || f.budget.saturating_sub(f.used) <= (128 << 20))
+    {
+        // Small cards should retire cold, fully empty heaps before crossing
+        // the budget, not wait for the over-budget branch. Never touch live
+        // allocations or lower texture quality.
+        Some(if f.budget.saturating_sub(f.used) <= (128 << 20) {
+            NEAR_BUDGET_IDLE_MS
+        } else {
+            SPARE_IDLE_MS
+        })
     } else {
         None
     }
@@ -1385,8 +1408,23 @@ mod tests {
         assert_eq!(upload_spares(true, None, None, 0), 0);
         assert_eq!(upload_spares(true, None, None, 1), 1);
         assert_eq!(upload_spares(false, None, Some([0, 0, 100, 76]), 1), 0);
-        assert_eq!(upload_spares(false, None, Some([0, 0, 100, 75]), 1), UPLOAD_LIMIT);
-        assert_eq!(upload_spares(false, None, Some([0, 0, 0, 76]), 1), UPLOAD_LIMIT);
+        assert_eq!(upload_spares(false, None, Some([0, 0, 100, 75]), 1), 1);
+        assert_eq!(upload_spares(false, None, Some([0, 0, 0, 76]), 1), 1);
+    }
+
+    #[test]
+    fn idle_upload_reserve_tightens_before_critical_and_recovers_only_with_headroom() {
+        let gib = 1_u64 << 30;
+        let half = gib / 2;
+        assert_eq!(upload_spares(false, Some((6 * gib, 3 * gib)), None, 2), 1);
+        assert_eq!(upload_spares(false, Some((2 * gib, 8 * gib)), None, 2), 1);
+        assert_eq!(upload_spares(false, Some((gib - 1, 8 * gib)), None, 2), 0);
+        assert_eq!(upload_spares(false, None, None, 0), 0);
+        assert_eq!(upload_spares(false, None, None, 1), 1);
+        assert_eq!(upload_spares(false, None, None, UPLOAD_KEPT), UPLOAD_LIMIT);
+        assert_eq!(upload_spares(false, Some((3 * gib, 4 * gib)), None, 1), 1);
+        assert_eq!(upload_spares(false, Some((3 * gib + half, 4 * gib + half)), None, 1), 2);
+        assert!(!growth_ahead(1, false));
     }
 
     #[test]
@@ -1397,7 +1435,9 @@ mod tests {
             let normal = tight.then_some(SPARE_IDLE_MS);
             assert_eq!(card_spare_idle_ms(Figures { used: f.target() - 1, ..f }, tight), None);
             assert_eq!(card_spare_idle_ms(Figures { used: f.target(), ..f }, tight), normal);
-            assert_eq!(card_spare_idle_ms(Figures { used: budget, ..f }, tight), normal);
+            assert_eq!(card_spare_idle_ms(Figures { used: budget - (129 << 20), ..f }, tight), normal);
+            assert_eq!(card_spare_idle_ms(Figures { used: budget - (128 << 20), ..f }, tight), tight.then_some(NEAR_BUDGET_IDLE_MS));
+            assert_eq!(card_spare_idle_ms(Figures { used: budget, ..f }, tight), tight.then_some(NEAR_BUDGET_IDLE_MS));
             assert_eq!(card_spare_idle_ms(Figures { used: budget + 1, ..f }, tight), Some(OVER_BUDGET_IDLE_MS));
         }
         assert_eq!(card_spare_idle_ms(Figures { budget: 0, system: 0, used: 1 }, true), None);

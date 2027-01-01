@@ -24,7 +24,7 @@
 //! are pinned by `v072_cache_compat` and lack modifiable per-frame intensity
 //! root constants.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use larp_game::hooks::Weather;
@@ -38,6 +38,8 @@ const FIRST_CYCLE_TYPE: usize = 17;
 
 /// Minimum `time_offset` delta (fraction of day, ~8.6s) before rewriting.
 const TIME_OFFSET_EPS: f32 = 1e-4;
+/// Explicit changes use a tighter tolerance than continuous clock holding.
+const TIME_REQUEST_EPS: f32 = 1e-5;
 
 /// Supported runtime weather override categories.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -322,7 +324,7 @@ impl EnvRequest {
 
     fn time_key(self) -> (TimeMode, u32, bool) {
         let hour_bits = if self.time_mode == TimeMode::Custom {
-            (sanitize_hour(self.custom_hour) * 100.0).round() as u32
+            hour_key(self.custom_hour)
         } else {
             0
         };
@@ -344,7 +346,7 @@ struct ObservedGlobals {
     weather: WeatherBaseline,
     over_type_idx: i32,
     time_offset: f32,
-    clock_frac: f32,
+    clock_frac: Option<f32>,
     mission_or_cutscene: bool,
 }
 
@@ -376,6 +378,10 @@ struct EnvController {
     last_ack_key: Option<(Option<(WeatherMode, SettingAckState)>, Option<(TimeMode, u32, bool, SettingAckState)>)>,
 }
 
+fn hour_key(hour: f32) -> u32 {
+    ((sanitize_hour(hour) * 1000.0).round() as u32).min(23_999)
+}
+
 fn wrap_unit(x: f32) -> f32 {
     if !x.is_finite() {
         return 0.0;
@@ -402,6 +408,14 @@ impl EnvController {
         self.computed_time_offset = None;
         self.freeze_anchor_frac = None;
         self.save_suspended = false;
+        // A loaded world may have a different category table, even when the
+        // previous lookup used the same request. Discard cached discovery.
+        self.last_table_root = (0, 0);
+        self.discovered = DiscoveredWeather::default();
+        self.table_scanned = false;
+        self.logged_unsupported_weather = None;
+        self.last_logged_time_key = None;
+        self.last_ack_key = None;
     }
 
     fn before_save(&mut self) -> EnvPlan {
@@ -414,6 +428,7 @@ impl EnvController {
         self.applied_time_key = None;
         self.computed_time_offset = None;
         self.freeze_anchor_frac = None;
+        self.last_ack_key = None;
     }
 
     fn restore_weather_plan(&mut self) -> (Option<WeatherBaseline>, bool) {
@@ -519,24 +534,39 @@ impl EnvController {
                 SettingAckState::Applied,
             ));
         } else {
+            // Weather, mission yields, and reset are independent of the
+            // clock. A temporarily unavailable clock must not block them;
+            // wait for valid time data before taking a baseline or writing.
+            let Some(clock_frac) = obs.clock_frac.filter(|c| c.is_finite() && (0.0..1.0).contains(c))
+                .filter(|_| obs.time_offset.is_finite()) else {
+                plan.time_ack = Some((
+                    req.time_mode,
+                    sanitize_hour(req.custom_hour),
+                    req.freeze,
+                    SettingAckState::Received,
+                ));
+                return plan;
+            };
             if self.time_baseline.is_none() {
                 self.time_baseline = Some(obs.time_offset);
             }
             let key = req.time_key();
+            let changed = self.applied_time_key != Some(key);
+            let epsilon = if changed { TIME_REQUEST_EPS } else { TIME_OFFSET_EPS };
             if req.freeze {
                 let target_frac = if let Some(h) = req.time_mode.target_hour(req.custom_hour) {
                     self.freeze_anchor_frac = Some(wrap_unit(h / 24.0));
                     wrap_unit(h / 24.0)
                 } else if self.applied_time_key != Some(key) {
-                    let anchor = wrap_unit(obs.clock_frac + obs.time_offset);
+                    let anchor = wrap_unit(clock_frac + obs.time_offset);
                     self.freeze_anchor_frac = Some(anchor);
                     anchor
                 } else {
                     self.freeze_anchor_frac
-                        .unwrap_or_else(|| wrap_unit(obs.clock_frac + obs.time_offset))
+                        .unwrap_or_else(|| wrap_unit(clock_frac + obs.time_offset))
                 };
-                let desired = wrap_unit(target_frac - obs.clock_frac);
-                if circular_unit_diff(obs.time_offset, desired) > TIME_OFFSET_EPS {
+                let desired = wrap_unit(target_frac - clock_frac);
+                if circular_unit_diff(obs.time_offset, desired) > epsilon {
                     plan.write_time_offset = Some(desired);
                 }
                 self.applied_time_key = Some(key);
@@ -550,14 +580,14 @@ impl EnvController {
                             .unwrap_or(12.0)
                             / 24.0,
                     );
-                    let off = wrap_unit(target_frac - obs.clock_frac);
+                    let off = wrap_unit(target_frac - clock_frac);
                     self.applied_time_key = Some(key);
                     self.computed_time_offset = Some(off);
                     off
                 } else {
                     self.computed_time_offset.unwrap_or(0.0)
                 };
-                if circular_unit_diff(obs.time_offset, desired) > TIME_OFFSET_EPS {
+                if circular_unit_diff(obs.time_offset, desired) > epsilon {
                     plan.write_time_offset = Some(desired);
                 }
             }
@@ -608,17 +638,27 @@ static CONTROLLER: Mutex<EnvController> = Mutex::new(EnvController {
 
 // Lock-free requested state (read first on every weather tick).
 static REQ_WEATHER: AtomicU8 = AtomicU8::new(0);
-static REQ_TIME_MODE: AtomicU8 = AtomicU8::new(0);
-static REQ_TIME_HOUR_BITS: AtomicU32 = AtomicU32::new(0x4140_0000); // 12.0f32
+// Mode and hour are one transaction: a tick cannot see a mode from one
+// request and a custom hour from another.
+static REQ_TIME: AtomicU64 = AtomicU64::new(0x4140_0000); // Auto, 12.0f32
+
+fn pack_time(mode: TimeMode, hour: f32) -> u64 {
+    ((mode as u64) << 32) | u64::from(sanitize_hour(hour).to_bits())
+}
+
+fn unpack_time(value: u64) -> (TimeMode, f32) {
+    (TimeMode::from_u8((value >> 32) as u8), sanitize_hour(f32::from_bits(value as u32)))
+}
 static REQ_TIME_FREEZE: AtomicBool = AtomicBool::new(false);
 static OWNS_WEATHER_LOCK: AtomicBool = AtomicBool::new(false);
 static ACTIVE_OVERRIDE: AtomicBool = AtomicBool::new(false);
 
 fn current_request() -> EnvRequest {
+    let (time_mode, custom_hour) = unpack_time(REQ_TIME.load(Ordering::Relaxed));
     EnvRequest {
         weather: WeatherMode::from_u8(REQ_WEATHER.load(Ordering::Relaxed)),
-        time_mode: TimeMode::from_u8(REQ_TIME_MODE.load(Ordering::Relaxed)),
-        custom_hour: sanitize_hour(f32::from_bits(REQ_TIME_HOUR_BITS.load(Ordering::Relaxed))),
+        time_mode,
+        custom_hour,
         freeze: REQ_TIME_FREEZE.load(Ordering::Relaxed),
     }
 }
@@ -671,8 +711,7 @@ pub fn set_weather(mode: WeatherMode) {
 /// Live setter for time-of-day mode and optional custom hour.
 pub fn set_time(mode: TimeMode, custom_hour: f32) {
     let clamped = sanitize_hour(custom_hour);
-    REQ_TIME_HOUR_BITS.store(clamped.to_bits(), Ordering::Relaxed);
-    REQ_TIME_MODE.store(mode as u8, Ordering::Relaxed);
+    REQ_TIME.store(pack_time(mode, clamped), Ordering::Relaxed);
     let idle = !ACTIVE_OVERRIDE.load(Ordering::Relaxed);
     let state = if SITE.get().is_none() {
         SettingAckState::Unsupported
@@ -689,7 +728,7 @@ pub fn set_time(mode: TimeMode, custom_hour: f32) {
         SettingAckState::Applied
     };
     record_setting_ack_state("env_time_mode", mode.as_str(), state);
-    record_setting_ack_state("env_time_hour", format!("{clamped:.2}"), hour_state);
+    record_setting_ack_state("env_time_hour", format!("{clamped:.3}"), hour_state);
 }
 
 /// Live setter for time freeze (via continuous `time_offset` holding).
@@ -739,8 +778,7 @@ fn load_env_defaults() {
     let freeze = parse_bool_flag(std::env::var("EXJIN_TIME_FREEZE").ok().as_deref());
 
     REQ_WEATHER.store(weather as u8, Ordering::Relaxed);
-    REQ_TIME_MODE.store(time_mode as u8, Ordering::Relaxed);
-    REQ_TIME_HOUR_BITS.store(hour.to_bits(), Ordering::Relaxed);
+    REQ_TIME.store(pack_time(time_mode, hour), Ordering::Relaxed);
     REQ_TIME_FREEZE.store(freeze, Ordering::Relaxed);
 }
 
@@ -755,7 +793,7 @@ fn publish_acks(req: EnvRequest, plan: &EnvPlan) {
         } else {
             SettingAckState::Applied
         };
-        record_setting_ack_state("env_time_hour", format!("{hour:.2}"), hour_state);
+        record_setting_ack_state("env_time_hour", format!("{hour:.3}"), hour_state);
         let freeze_state = if freeze {
             state
         } else {
@@ -781,7 +819,7 @@ fn publish_acks(req: EnvRequest, plan: &EnvPlan) {
             record_setting_ack_state("env_time_mode", req.time_mode.as_str(), st);
             record_setting_ack_state(
                 "env_time_hour",
-                format!("{:.2}", sanitize_hour(req.custom_hour)),
+                format!("{:.3}", sanitize_hour(req.custom_hour)),
                 if req.time_mode == TimeMode::Custom {
                     SettingAckState::Received
                 } else {
@@ -1018,9 +1056,7 @@ pub(crate) unsafe fn tick() {
 
     let g = &site.w.globals;
     let clk = unsafe { read_u::<DateTime>(site.base + g.clock) };
-    let Some(clock_frac) = clock_fraction(&clk) else {
-        return;
-    };
+    let clock_frac = clock_fraction(&clk);
     let on_mission = unsafe { read_u::<u8>(site.base + g.on_mission_flag) } != 0;
     let atmos_mgr = unsafe { read_u::<usize>(site.base + g.atmos_preset_mgr_ptr) };
     let cutscene_presets = atmos_mgr != 0 && unsafe { crate::rain::has_active_atmos_presets(atmos_mgr) };
@@ -1058,7 +1094,7 @@ pub(crate) unsafe fn tick() {
         let ack_key = (
             plan.weather_ack,
             plan.time_ack
-                .map(|(tm, h, f, st)| (tm, (h * 100.0).round() as u32, f, st)),
+                .map(|(tm, h, f, st)| (tm, hour_key(h), f, st)),
         );
         let ack_changed = ctrl.last_ack_key != Some(ack_key);
         if ack_changed {
@@ -1111,7 +1147,7 @@ pub(crate) unsafe fn tick() {
             target_hour = ?req.time_mode.target_hour(req.custom_hour),
             time_freeze = req.freeze,
             time_offset = off,
-            clock_frac,
+            clock_frac = ?clock_frac,
             save_hooks_active = site.save_hooks_active,
             "environment: time_offset written (verify sun/sky angle on Windows build 1.0.2.1)"
         );
@@ -1174,7 +1210,7 @@ mod tests {
             },
             over_type_idx: -1,
             time_offset,
-            clock_frac,
+            clock_frac: Some(clock_frac),
             mission_or_cutscene: false,
         }
     }
@@ -1247,6 +1283,55 @@ mod tests {
         assert_eq!(d.storm, Some(10));
         assert_eq!(d.cloudy, None);
         assert_eq!(d.fog, None);
+    }
+
+    #[test]
+    fn invalid_clock_does_not_block_weather_or_reset() {
+        let mut ctrl = EnvController::default();
+        ctrl.discovered.rain = Some(8);
+        let req = EnvRequest { weather: WeatherMode::Rain, time_mode: TimeMode::Night,
+            custom_hour: 12.0, freeze: false };
+        let mut sample = obs(-1, -1, 0, 0.1, 0.5);
+        sample.clock_frac = None;
+        let p = ctrl.step(req, sample);
+        assert!(p.write_weather.is_some());
+        assert_eq!(p.write_time_offset, None);
+        assert_eq!(ctrl.time_baseline, None);
+        assert_eq!(p.time_ack.unwrap().3, SettingAckState::Received);
+
+        sample.clock_frac = Some(0.5);
+        sample.time_offset = f32::NAN;
+        assert!(ctrl.step(req, sample).write_time_offset.is_none());
+        assert_eq!(ctrl.time_baseline, None);
+        sample.time_offset = 0.1;
+        assert!(ctrl.step(req, sample).write_time_offset.is_some());
+        sample.clock_frac = None;
+        let reset = EnvRequest { weather: WeatherMode::Dynamic, time_mode: TimeMode::Auto, ..req };
+        let p = ctrl.step(reset, sample);
+        assert!(p.write_weather.is_some());
+        assert_eq!(p.write_time_offset, Some(0.1));
+    }
+
+    #[test]
+    fn custom_clock_precision_and_load_invalidation() {
+        let mut ctrl = EnvController::default();
+        ctrl.discovered.rain = Some(8);
+        ctrl.table_scanned = true;
+        ctrl.last_table_root = (1, 4);
+        let req = EnvRequest { weather: WeatherMode::Dynamic, time_mode: TimeMode::Custom,
+            custom_hour: 12.001, freeze: false };
+        let p = ctrl.step(req, obs(-1, -1, 0, 0.0, 0.25));
+        let req2 = EnvRequest { custom_hour: 12.002, ..req };
+        assert_ne!(req.time_key(), req2.time_key());
+        assert!(ctrl.step(req2, obs(-1, -1, 0, p.write_time_offset.unwrap(), 0.25)).write_time_offset.is_some());
+        assert_eq!(hour_key(23.999), 23_999);
+        assert_eq!(unpack_time(pack_time(TimeMode::Custom, 23.999)), (TimeMode::Custom, 23.999));
+        assert_eq!(unpack_time(0x4140_0000), (TimeMode::Auto, 12.0));
+        ctrl.on_load();
+        assert!(!ctrl.table_scanned);
+        assert_eq!(ctrl.last_table_root, (0, 0));
+        assert_eq!(ctrl.discovered.rain, None);
+        assert_eq!(ctrl.time_baseline, None);
     }
 
     #[test]

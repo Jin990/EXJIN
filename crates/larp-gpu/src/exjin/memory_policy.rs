@@ -954,8 +954,8 @@ impl ResourceBudgetCoordinator {
         let host_low = host_headroom_mb.is_some_and(|h| h < DEFAULT_COMMIT_FLOOR_MB);
         let ram_below_floor = input.ram_free_mb.is_some_and(|r| r < DEFAULT_RAM_FLOOR_MB);
 
-        // Only emit spare recommendations when host headroom or usable shared telemetry exists.
-        // Never invent restrictive overrides or advance hysteresis from missing signals.
+        // Only establish a recommendation from measured pressure. A missing
+        // sample cannot remove an already established restrictive cap.
         let target_spares = if host_headroom_mb.is_none() && !shared_usable {
             None
         } else if shared_short || host_headroom_mb.is_some_and(|h| h < 1_024) {
@@ -975,7 +975,10 @@ impl ResourceBudgetCoordinator {
 
         // Tightening applies immediately; recovery steps up one tier after 2 calm ticks.
         let recommended_upload_spares = match target_spares {
-            None => None,
+            None => {
+                self.calm_ticks = 0;
+                self.last_spares.filter(|&n| n < 2)
+            }
             Some(target) => {
                 let next = match self.last_spares {
                     None => target,
@@ -1189,8 +1192,10 @@ mod coordinator_tests {
             process_commit_mb: Some(9_000),
         };
         assert_eq!(c.plan(ample).recommended_upload_spares, Some(0)); // calm 1
-        // Unknown sample in between must NOT advance calm_ticks or overwrite last_spares.
-        assert_eq!(c.plan(BudgetInput::default()).recommended_upload_spares, None);
+        // Unknown sample in between retains the restrictive cap and breaks
+        // the calm streak. Two consecutive measured samples are required.
+        assert_eq!(c.plan(BudgetInput::default()).recommended_upload_spares, Some(0));
+        assert_eq!(c.plan(ample).recommended_upload_spares, Some(0)); // new calm 1
         assert_eq!(c.plan(ample).recommended_upload_spares, Some(1)); // calm 2 -> step 0->1
         assert_eq!(c.plan(ample).recommended_upload_spares, Some(1));
         assert_eq!(c.plan(ample).recommended_upload_spares, Some(2));
