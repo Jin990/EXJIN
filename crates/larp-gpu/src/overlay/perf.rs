@@ -431,7 +431,7 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
 
 mod sampler {
     use std::collections::VecDeque;
-    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
     use std::time::{Duration, Instant};
 
     use larp_overlay::perf::{FrameGeneration, FrameWarp, Full, Pipelines};
@@ -442,6 +442,8 @@ mod sampler {
 
     const GRAPH_OVER_MS: f64 = 12_000.0;
     const GRAPH_MAX: usize = 3072;
+    // 60 seconds even at 1,000 FPS; bound pathological uncapped intervals.
+    const LOWS_MAX: usize = 60_000;
     /// How often the panel is made anew.
     const REFRESH: Duration = Duration::from_millis(250);
     /// The frames the rate and the time are of: the last second's.
@@ -476,7 +478,7 @@ mod sampler {
                 last: now,
                 times: VecDeque::with_capacity(GRAPH_MAX + 1),
                 times_ms: 0.0,
-                minute: VecDeque::new(),
+                minute: VecDeque::with_capacity(4096),
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
@@ -484,6 +486,11 @@ mod sampler {
         }
 
         fn record(&mut self, ms: f32) {
+            if !ms.is_finite() || ms <= 0.0 { return; }
+            // A single stall spanning the entire window supersedes older
+            // intervals. Clear in O(1) rather than pop thousands on present.
+            if f64::from(ms) >= GRAPH_OVER_MS { self.times.clear(); self.times_ms = 0.0; }
+            if f64::from(ms) >= LOWS_OVER_MS { self.minute.clear(); self.minute_ms = 0.0; }
             self.times.push_back(ms);
             self.times_ms += f64::from(ms);
             // Keep the frame straddling the start of each window.
@@ -494,7 +501,8 @@ mod sampler {
             }
             self.minute.push_back(ms);
             self.minute_ms += f64::from(ms);
-            while self.minute.len() > 1 && self.minute_ms - f64::from(self.minute[0]) >= LOWS_OVER_MS {
+            while self.minute.len() > LOWS_MAX
+                || (self.minute.len() > 1 && self.minute_ms - f64::from(self.minute[0]) >= LOWS_OVER_MS) {
                 self.minute_ms -= f64::from(self.minute.pop_front().unwrap_or(0.0));
             }
         }
@@ -540,7 +548,7 @@ mod sampler {
             match std::thread::Builder::new().name("larp-perf-overlay".into()).spawn(sample_panels) {
                 Ok(_) => true,
                 Err(error) => {
-                    tracing::warn!(%error, "performance overlay: falling back to sampling on present");
+                    tracing::warn!(%error, "performance overlay: full sampling unavailable; using native FPS only");
                     false
                 }
             }
@@ -552,12 +560,23 @@ mod sampler {
     }
 
     fn stage(sampler: &Sampler) {
-        let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+        if stage_on(&WORK, sampler) { WAKE.notify_one(); }
+    }
+
+    fn stage_on(mailbox: &Mutex<Work>, sampler: &Sampler) -> bool {
+        // The overlay worker may be publishing or blocked on its renderer.
+        // A missed UI refresh is harmless; a blocked game present is not.
+        // All frame history remains in SAMPLER for the next snapshot.
+        let mut work = match mailbox.try_lock() {
+            Ok(work) => work,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
         let mut figures = work.pending.take().or_else(|| work.spare.take())
             .unwrap_or_else(|| Sampler::new(sampler.toggles, sampler.last));
         figures.copy_from(sampler);
         work.pending = Some(figures);
-        WAKE.notify_one();
+        true
     }
 
     fn sample_panels() {
@@ -613,7 +632,9 @@ mod sampler {
         if start_worker() {
             stage(s);
         } else {
-            overlay::show_perf(s.view());
+            // Never run system/process, memory, advisor or pipeline queries
+            // on the presenting thread just because worker creation failed.
+            overlay::show_perf(s.basic_view());
         }
     }
 
@@ -696,6 +717,17 @@ mod sampler {
             // many pictures it shows. Other backends already count them.
             let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
             frame_generation(fg.backend(), rate * f64::from(fg.xess.unwrap_or(1)), title)
+        }
+
+        fn basic_view(&self) -> PerfView {
+            let rate = self.rate();
+            PerfView {
+                version: overlay::version().into(),
+                fps: rate.map(|(fps, _)| fps as f32),
+                frame_ms: rate.map(|(_, ms)| ms),
+                frames_ms: self.times.iter().copied().collect(),
+                frame_generation: None, render: None, lows: None, limiter: None, full: None,
+            }
         }
 
         fn view(&self) -> PerfView {
@@ -864,6 +896,38 @@ mod sampler {
             assert_eq!(s.times, [13_000.0]);
             assert_eq!(s.times_ms, 13_000.0);
             assert_eq!(s.minute.len(), GRAPH_MAX + 2);
+        }
+
+        #[test]
+        fn busy_overlay_mailbox_drops_refresh_not_frame_history() {
+            let mailbox = Mutex::new(Work::default());
+            let mut s = Sampler::new(Size::Full as u32, Instant::now());
+            s.record(72.0);
+            let guard = mailbox.lock().unwrap();
+            assert!(!stage_on(&mailbox, &s));
+            drop(guard);
+            s.record(50.0);
+            assert!(stage_on(&mailbox, &s));
+            let work = mailbox.lock().unwrap();
+            assert_eq!(work.pending.as_ref().unwrap().times, [72.0, 50.0]);
+        }
+
+        #[test]
+        fn sampling_is_bounded_and_invalid_intervals_do_not_poison_history() {
+            let mut s = Sampler::new(Size::Full as u32, Instant::now());
+            for _ in 0..(LOWS_MAX + 10) { s.record(0.1); }
+            assert_eq!(s.minute.len(), LOWS_MAX);
+            let before = (s.minute.len(), s.minute_ms, s.times_ms);
+            for invalid in [f32::NAN, f32::INFINITY, -1.0, 0.0] { s.record(invalid); }
+            assert_eq!((s.minute.len(), s.minute_ms, s.times_ms), before);
+            s.record(61_000.0);
+            assert_eq!(s.minute, [61_000.0]);
+            assert_eq!(s.times, [61_000.0]);
+            assert_eq!(s.minute_ms, 61_000.0);
+            let basic = s.basic_view();
+            assert!(basic.full.is_none());
+            assert!(basic.frame_generation.is_none());
+            assert!(basic.lows.is_none());
         }
 
         #[test]

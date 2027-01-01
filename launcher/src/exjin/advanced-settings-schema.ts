@@ -221,14 +221,14 @@ export const ADVANCED_SETTINGS_SCHEMA: readonly AdvancedSettingDef[] = [
     visualImpact: 'None. Never modifies graphics quality, shaders, or resolution.',
     perfImpact: 'Unknown on unmeasured scenes; Low Latency may trade smoothness for lower input delay.',
     recommendedUse: 'Keep Default unless troubleshooting uneven frame delivery or presentation wait spikes.',
-    compatibilityNote: 'Default, Balanced and Adaptive yield optional presentation holds when an effective Frame Generation backend owns pacing. The selected native FPS cap is unchanged.',
+    compatibilityNote: 'Default, Balanced and Adaptive yield optional presentation holds when an effective Frame Generation backend or active Reflex limiter owns pacing. The selected native FPS cap is unchanged.',
     options: [
       {
         value: 'default',
         optionName: 'Default',
-        explanation: 'Uses baseline pacing for ordinary presentation and yields optional presentation holds to an effective Frame Generation backend.',
+        explanation: 'Uses baseline pacing for ordinary presentation and yields optional presentation holds to an effective Frame Generation backend or active Reflex limiter.',
         visualImpact: 'None.',
-        perfImpact: 'Avoids an optional second-stage hold with active frame generation; performance benefit needs hardware validation.',
+        perfImpact: 'Avoids an optional second-stage hold with active frame generation or an active Reflex limiter; performance benefit needs hardware validation.',
         recommendedFor: 'Daily gameplay and baseline benchmark comparisons.',
       },
       {

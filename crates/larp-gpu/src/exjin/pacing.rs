@@ -46,7 +46,7 @@ impl PolicyMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FramePacingMode {
     /// Preserve ordinary presentation baseline and swap-chain options;
-    /// yield optional holds while an effective FG backend owns presentation.
+    /// yield optional holds while an effective FG backend or Reflex limiter owns presentation.
     #[default]
     Default,
     /// Consistent frame delivery via blocking-flip `Pacer` + `LARP_PRESENT_GATE`,
@@ -268,7 +268,7 @@ pub fn effective_from_code(code: u8) -> &'static str {
 /// presentation pacing, **both** `allow_adaptive_flip` and `allow_present_gate` yield so
 /// EXJIN Flow never stacks a redundant wait ahead of `Present()` / `xell_sleep()`.
 /// Default preserves baseline controls for plain presentation, but yields its
-/// optional holds to effective external frame generation. The native frame cap
+/// optional holds to effective external frame generation or an active Reflex limiter. The native frame cap
 /// and the external backend's own latency and presentation calls are untouched.
 pub fn resolve_pacing_controls(
     mode: FramePacingMode,
@@ -291,13 +291,20 @@ pub fn resolve_pacing_controls(
             owner: LimiterOwner::XessFgProxy,
             effective: "yielded_to_fg",
         },
+        FramePacingMode::Default if sl_reflex_limit => PacingControls {
+            // The caller supplies reflex::sl_limit_active(), not merely a
+            // preference. Do not stack optional holds in front of this limiter.
+            allow_adaptive_flip: false,
+            allow_present_gate: false,
+            swapchain_buffers_hint: None,
+            owner: LimiterOwner::ReflexLimit,
+            effective: "yielded_to_reflex_limit",
+        },
         FramePacingMode::Default => PacingControls {
             allow_adaptive_flip: base_adaptive,
             allow_present_gate: base_gate,
             swapchain_buffers_hint: None,
-            owner: if sl_reflex_limit {
-                LimiterOwner::ReflexLimit
-            } else if base_adaptive {
+            owner: if base_adaptive {
                 LimiterOwner::EngineFlipPacer
             } else {
                 LimiterOwner::None
@@ -922,7 +929,12 @@ mod tests {
                 let plain = resolve_pacing_controls(
                     FramePacingMode::Default, true, true, false, reflex, false, telemetry,
                 );
-                assert_eq!((plain.allow_adaptive_flip, plain.allow_present_gate), (true, true));
+                assert_eq!((plain.allow_adaptive_flip, plain.allow_present_gate), (!reflex, !reflex));
+                assert_eq!((plain.owner, plain.effective), if reflex {
+                    (LimiterOwner::ReflexLimit, "yielded_to_reflex_limit")
+                } else {
+                    (LimiterOwner::EngineFlipPacer, "baseline")
+                });
             }
         }
 

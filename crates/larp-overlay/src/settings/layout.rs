@@ -23,25 +23,42 @@ pub(super) const VALUE: TextStyle = TextStyle::new(Face::SemiBold, 15.5);
 pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.5);
 pub(super) const RESET: &str = "Reset to default";
 
+// Divide the available strip proportionally when labels cannot fit at their
+// normal size. Both drawing and hit-testing consume these same rectangles.
+fn tab_width(label: f32, total: f32, count: usize, available: f32) -> f32 {
+    if count == 0 { return 0.0; }
+    const PAD: f32 = 32.0;
+    let ideal = total + PAD * count as f32;
+    let padding = ((available - total) / count as f32).min(PAD);
+    if padding >= 20.0 { label + padding }
+    else if ideal > 0.0 { available.max(0.0) * (label + PAD) / ideal }
+    else { 0.0 }
+}
+
 pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> + '_ {
     const GAP: f32 = 2.0;
-    const SIDES: f32 = 32.0;
     let mut x = LOGO.right() + 16.0;
-    // Closer together rather than the last one cut off: every tab stays in sight.
+    let count = view.tabs.len();
     let names: f32 = view.tabs.iter().map(|name| measure(name, TAB)).sum();
-    let sides = ((CLOSE.x - x - names) / view.tabs.len().max(1) as f32 - GAP).min(SIDES);
-    let fits = sides >= 20.0;
+    let available = (CLOSE.x - x - GAP * count as f32).max(0.0);
     view.tabs.iter().enumerate().map(move |(i, name)| {
-        let width = if fits {
-            measure(name, TAB) + sides
-        } else {
-            let available = (CLOSE.x - x) / (view.tabs.len() - i) as f32 - GAP;
-            (measure(name, TAB) + SIDES).min(available.max(0.0))
-        };
+        let width = tab_width(measure(name, TAB), names, count, available)
+            .min((CLOSE.x - x - GAP).max(0.0));
         let rect = Rect::new(x, CLOSE.y, width, CLOSE.height);
         x = rect.right() + GAP;
         (i, rect)
     })
+}
+
+#[test]
+fn tab_layout_distributes_constrained_width_to_longer_labels() {
+    let requested = [30.0, 120.0, 60.0];
+    let total: f32 = requested.iter().sum();
+    let widths = requested.map(|label| tab_width(label, total, requested.len(), 200.0));
+    assert!((widths.iter().sum::<f32>() - 200.0).abs() < 0.01);
+    assert!(widths[1] > widths[2] && widths[2] > widths[0]);
+    assert_eq!(tab_width(30.0, total, 3, 600.0), 62.0);
+    assert_eq!(tab_width(30.0, total, 3, 0.0), 0.0);
 }
 
 const CARD_WIDTH: f32 = 296.0;

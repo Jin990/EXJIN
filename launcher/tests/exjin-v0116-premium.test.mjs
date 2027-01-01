@@ -42,3 +42,9 @@ test('lighting card honors busy and unavailable states and escapes unknown value
   assert.doesNotMatch(html, /<script>/)
   assert.match(html, /Unrecognized saved value/)
 })
+
+test('Default pacing explains both verified external limiter ownership paths', async () => {
+  const { getAdvancedSetting } = await import('../src/exjin/advanced-settings-schema.ts')
+  const option = getAdvancedSetting('frame_pacing_mode').options.find(value => value.value === 'default')
+  assert.match(option.explanation, /Frame Generation backend or active Reflex limiter/)
+})

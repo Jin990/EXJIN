@@ -647,7 +647,15 @@ fn trim_upload_spares(ram: bool, limit: usize) {
     let defer = (ram || limit < UPLOAD_LIMIT) && reaper().is_some();
     let mut retired = Vec::new();
     {
-        let mut pool = pool(Kind::Upload);
+        // This periodic trim is optional maintenance on the presenting
+        // thread. An allocator can hold this mutex during heap growth.
+        // Do not wait behind driver allocation just to trim cold spares.
+        // Admission limits already changed; retry at the next periodic tick.
+        let mut pool = match POOLS[Kind::Upload as usize].try_lock() {
+            Ok(pool) => pool,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
         let empties = pool.heaps.iter().enumerate().filter_map(|(i, h)| {
             h.as_ref().filter(|h| h.empty()).map(|h| (i, h.empty_since))
         });

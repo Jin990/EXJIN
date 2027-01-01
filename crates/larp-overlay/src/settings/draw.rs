@@ -50,7 +50,13 @@ fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
         } else {
             t.muted
         };
-        centred(c, rect.inset(5.0), &view.tabs[i], TAB, colour);
+        let inner = rect.inset(5.0);
+        if inner.width > 0.0 {
+            let label = &view.tabs[i];
+            let mut style = TAB;
+            style.size *= (inner.width / measure(label, style).max(1.0)).clamp(0.72, 1.0);
+            centred(c, inner, label, style, colour);
+        }
     }
     let hover = view.hover == Some(Target::Close);
     if hover {

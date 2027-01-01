@@ -54,7 +54,7 @@
 
 /* The original dashboard has one launch actionbar. Preserve its handlers and
    make the dashboard a clean launch brief, rather than duplicating Play. */
-.exjin-signature-dashboard { gap: 14px; }
+.exjin-signature-dashboard { gap: 14px; container-type: inline-size; }
 .exjin-signature-dashboard .dash-hero {
   display: grid;
   grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr);
@@ -218,4 +218,29 @@
 @media (max-width: 520px) {
   .exjin-signature-dashboard .dash-hw-strip { grid-template-columns: minmax(0, 1fr); }
   .exjin-signature-dashboard .dash-hw-chip + .dash-hw-chip { border-inline-start: 0; border-block-start: 1px solid var(--border); padding-inline-start: 3px; }
+}
+
+/* The workspace, not the window, determines fit after the desktop sidebar
+   expands. Avoid squeezing the hero between 821px and 1050px windows. */
+@container (max-width: 680px) {
+  .exjin-signature-dashboard .dash-hero {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    gap: 14px;
+  }
+  .exjin-signature-dashboard .dash-grid-main,
+  .exjin-signature-dashboard .dash-grid-three,
+  .exjin-signature-dashboard .dash-bottom-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .exjin-signature-dashboard .dash-hw-strip { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .exjin-signature-dashboard .dash-hw-chip + .dash-hw-chip {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+    padding-inline-start: 3px;
+  }
+}
+@container (max-width: 340px) {
+  .exjin-signature-dashboard .dash-hero-brand { flex-wrap: wrap; gap: 10px; }
+  .exjin-signature-dashboard .dash-hero-copy h1 .exjin-wordmark { font-size: 30px; }
 }
