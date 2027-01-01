@@ -185,15 +185,18 @@ mod tests {
     fn four_digit_rate_keeps_the_side_column_inside_the_padding() {
         let theme = Theme::EMBER;
         let mut canvas = Canvas::new(crate::Size::new(280.0, 40.0), 1.0, theme.bg);
-        rate(&mut canvas, &theme, Rect::new(PAD, 0.0, 280.0 - 2.0 * PAD, 40.0), 1248.0, Some(312.0));
+        let bounds = Rect::new(PAD, 0.0, 280.0 - 2.0 * PAD, 40.0);
+        rate(&mut canvas, &theme, bounds, 1248.0, Some(312.0), true);
         let picture = canvas.finish(0.0);
         let rows = picture.pixels.chunks_exact(280);
         for row in rows {
             assert!(row[264..].iter().all(|pixel| *pixel == theme.bg.0));
         }
-        // The real rate and its label both occupy the bottom line.
+        // Both left-aligned numeric columns must draw below their labels.
         let ink = |x| picture.pixels.chunks_exact(280).skip(18).any(|row| row[x] != theme.bg.0);
-        assert!((250..264).any(ink));
+        let right_start = (bounds.x + bounds.width * 0.52 + 10.0).ceil() as usize;
+        assert!((PAD as usize..right_start - 12).any(ink));
+        assert!((right_start..264).any(ink));
     }
 
     #[test]
