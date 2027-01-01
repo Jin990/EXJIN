@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16 — EXJIN Performance and Signature Validation Candidate
+
+- Integrate presentation, scheduling, memory retention, streaming and launcher overhead improvements.
+- Refine Signature launcher, F9 and F10 layouts, quality inheritance and weather/time request handling.
+- Physical GPU performance, rendering and world-control validation remain pending. Independent native backend and bloom intensity are not included.
+
 ## 0.1.15 — EXJIN Runtime & Environmental Controls Candidate
 
 - Integrate independent telemetry and optimization authority, session-aware setting acknowledgments and experimental memory/streaming controls with bounded idle reclamation.
